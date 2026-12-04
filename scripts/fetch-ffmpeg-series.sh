@@ -33,7 +33,9 @@
 #      holds, over every file it lists, the tarball among them;
 #   4. `gh attestation verify` of the tarball: SLSA provenance signed by that
 #      workflow on a GitHub-hosted runner, built from refs/tags/<tag> at
-#      FFMPEG_SERIES_COMMIT;
+#      FFMPEG_SERIES_COMMIT; looked up by the owner of FFMPEG_SERIES_REPO,
+#      because the repository-scoped lookup answers 404 once the repository
+#      has moved to another owner (CI run 44437030385);
 #   5. the unpacked base.env names the FFmpeg remote, tag and commit of
 #      build-config.env, and every patch series.txt lists is present.
 #
@@ -79,6 +81,7 @@ TARBALL="${SERIES_NAME}.tar.gz"
 RELEASE_FILES=("$TARBALL" "${SERIES_NAME}.spdx.json" SHA256SUMS SHA256SUMS.sigstore.json)
 RELEASE_URL="https://github.com/${FFMPEG_SERIES_REPO}/releases/download/${FFMPEG_SERIES_TAG}"
 SIGNER_WORKFLOW="github.com/${FFMPEG_SERIES_REPO}/.github/workflows/release-build.yml"
+SERIES_OWNER="${FFMPEG_SERIES_REPO%%/*}"
 OIDC_ISSUER="https://token.actions.githubusercontent.com"
 OWNED_DIR=""
 
@@ -169,7 +172,7 @@ verify() {
     run_check "sha256sum --check SHA256SUMS" "$dir/sha256sum.log" check_sums "$dir" ||
         return 1
     run_check "gh attestation verify $TARBALL" "$dir/attestation.log" \
-        gh attestation verify "$dir/$TARBALL" --repo "$FFMPEG_SERIES_REPO" \
+        gh attestation verify "$dir/$TARBALL" --owner "$SERIES_OWNER" \
         --signer-workflow "$SIGNER_WORKFLOW" \
         --source-ref "refs/tags/${FFMPEG_SERIES_TAG}" --source-digest "$commit" \
         --cert-oidc-issuer "$OIDC_ISSUER" --deny-self-hosted-runners || return 1
