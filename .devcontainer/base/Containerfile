@@ -19,7 +19,7 @@
 # .github/workflows/devcontainer-image.yml builds it on pull requests and
 # publishes ghcr.io/vmafx/pelorus-dev from master. The bundle names the
 # published digest only after a separate re-render (docs/development/build.md#dev-container).
-FROM ubuntu:26.04@sha256:065aa8626841f16057b78b027b464cd59c4fac36c204c72dcbf48d66f5fa8a96 AS assembled
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS assembled
 
 ARG ACTIONLINT_VERSION=1.7.12
 ARG ACTIONLINT_SHA256=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
