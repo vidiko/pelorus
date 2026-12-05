@@ -407,7 +407,7 @@ The script fails, and removes its output, when any of these does not hold:
 | sha256 pin | `sha256sum` against `FFMPEG_SERIES_SHA256` | the tarball is the pinned one, byte for byte |
 | signature | `cosign verify-blob --bundle SHA256SUMS.sigstore.json`, identity `release-build.yml@refs/tags/<tag>` | the series repository's release workflow signed the checksums |
 | checksums | `sha256sum --check --strict SHA256SUMS` | the tarball is the one the signed checksums list |
-| provenance | `gh attestation verify`, source ref and commit pinned | the tarball was built from `FFMPEG_SERIES_COMMIT` at that tag on a GitHub-hosted runner |
+| provenance | `gh attestation verify --owner <owner of FFMPEG_SERIES_REPO>`, signer workflow, source ref and commit pinned | the series repository's release workflow built the tarball from `FFMPEG_SERIES_COMMIT` at that tag on a GitHub-hosted runner |
 | base | `base.env` of the tarball against `build-config.env` | the series was made for the pinned FFmpeg release |
 
 The script also refuses a tarball whose members leave its top-level directory
@@ -416,6 +416,13 @@ test `fetch-ffmpeg-series-fail-closed` (`scripts/test-fetch-ffmpeg-series.py`)
 plants those defects and the sha256 and base ones without network; the
 signature and provenance defects are planted by `--self-test`, which the
 `ffmpeg-stack` CI job runs.
+
+The provenance check looks the attestation up by owner, not by repository:
+once a repository moves to another owner, GitHub answers 404 for the
+repository-scoped lookup (`--repo`) of attestations made before the move, while
+the owner that made them still serves them (CI run 44437030385). The signer
+workflow, source ref and source commit stay pinned, so an attestation from any
+other repository of that owner still fails.
 
 Apply order, wherever FFmpeg is patched: the series in its own `series.txt`
 order, then `ffmpeg-patches/series.txt`. To do it by hand, in an FFmpeg
