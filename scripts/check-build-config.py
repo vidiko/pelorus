@@ -4438,6 +4438,11 @@ FLOW_ACTION_PIN_MEMBER_RE = re.compile(rf"[ \t]*{ACTION_PIN_PAIR_PATTERN}[ \t]*"
 _FLOW_DEPTH_DELTA = {"{": 1, "[": 1, "}": -1, "]": -1}
 
 
+def _opens_flow_quote(prev: str, gap: bool, quoted_end: bool) -> bool:
+    """Return True when a quote opens a flow scalar (YAML 1.2.2 section 7.3)."""
+    return prev in ("{", "[", ",") or (prev == ":" and (gap or quoted_end))
+
+
 def _skip_quoted_flow(line: str, start: int) -> int:
     """Return the index past a quoted flow scalar, or len(line) + 1 if unclosed."""
     quote = line[start]
@@ -4445,6 +4450,8 @@ def _skip_quoted_flow(line: str, start: int) -> int:
     while index < len(line):
         ch = line[index]
         if quote == '"' and ch == "\\":
+            index += 2
+        elif quote == "'" and line[index : index + 2] == "''":
             index += 2
         elif ch == quote:
             return index + 1
@@ -4458,13 +4465,23 @@ def _flow_mapping_members(line: str, body_start: int) -> tuple[str, ...]:
     depth = 1
     member_start = body_start
     index = body_start
+    prev = "{"
+    gap = False
+    quoted_end = False
     members: list[str] = []
     while index < len(line):
         ch = line[index]
-        if ch in ("'", '"'):
-            index = _skip_quoted_flow(line, index)
+        if ch in (" ", "\t"):
+            gap = True
+            index += 1
             continue
-        if ch == "#" and line[index - 1] in " \t":
+        if ch in ("'", '"') and _opens_flow_quote(prev, gap, quoted_end):
+            index = _skip_quoted_flow(line, index)
+            prev = ch
+            gap = False
+            quoted_end = True
+            continue
+        if ch == "#" and gap:
             return ()
         depth += _FLOW_DEPTH_DELTA.get(ch, 0)
         if depth == 0:
@@ -4472,6 +4489,9 @@ def _flow_mapping_members(line: str, body_start: int) -> tuple[str, ...]:
         if ch == "," and depth == 1:
             members.append(line[member_start:index])
             member_start = index + 1
+        quoted_end = quoted_end and ch == ":"
+        prev = ch
+        gap = False
         index += 1
     return ()
 
@@ -9530,6 +9550,13 @@ def _live_action_pin_flow_regressions() -> list[str]:
         ("e-qbrace", "org/qbrace", '- {name: "a } b", uses: org/qbrace@<digest>}'),
         ("e-qesc", "org/qesc", '- {name: "a \\"}", uses: org/qesc@<digest>}'),
         ("e-sqesc", "org/sqesc", "- {name: 'a''}', uses: org/sqesc@<digest>}"),
+        ("e-apos", "org/apos", "- {name: Don't cache, uses: org/apos@<digest>}"),
+        ("e-dqplain", "org/dqplain", '- {name: say "hi, uses: org/dqplain@<digest>}'),
+        (
+            "e-colplain",
+            "org/colplain",
+            "- {name: a:'x, uses: org/colplain@<digest>, y: z'}",
+        ),
     )
     clean = (
         (
@@ -9539,6 +9566,7 @@ def _live_action_pin_flow_regressions() -> list[str]:
         ("nested-input", "- {name: x, with: {uses: org/input@<digest>}}"),
         ("nested-mid", "- {name: x, with: {a: 1, uses: org/inmid@<digest>, b: 2}}"),
         ("quoted-uses", '- {name: "a, uses: org/qfake@<digest>, b"}'),
+        ("json-key-quote", "- {\"name\":'a, uses: org/jsonq@<digest>, b'}"),
         ("unclosed-flow", "- { uses: org/open@<digest>,\n          name: x }"),
         ("commented-flow", "- { name: x # , uses: org/commented@<digest> }"),
         ("value-quote-mismatch", "- uses: \"org/vmis@<digest>'"),
