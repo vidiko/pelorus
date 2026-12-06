@@ -7813,8 +7813,7 @@ def _go_pin_workflow_order_regressions(source: str, rel: str) -> list[str]:
     """Prove setup-go step placed before load step is rejected."""
     failures: list[str] = []
     load_step = (
-        "      - name: Load build configuration\n"
-        f"        {LOAD_CONFIG_ACTION_USES}\n"
+        f"      - name: Load build configuration\n        {LOAD_CONFIG_ACTION_USES}\n"
     )
     setup_step = _step_block(source, "name: Set up Go\n")
     reordered = _move_block_after(source, load_step, setup_step)
@@ -10084,6 +10083,19 @@ def validate_windows_tester() -> list[str]:
     return validate_windows_tester_workflow(relative, WINDOWS_TESTER_WORKFLOW.read_text(encoding="utf-8"))
 
 
+def _windows_tester_pin_cases(text: str) -> dict[str, tuple[str, str]]:
+    """Planted checkout pin mutations: a floating tag and a digest without its release comment."""
+    pin_re = re.compile(r"(actions/checkout@[0-9a-f]{40}) # v\d+\.\d+\.\d+")
+    expected = "must be pinned by full commit digest"
+    return {
+        "floating action pin": (
+            pin_re.sub("actions/checkout@v7.0.1", text, count=1),
+            expected,
+        ),
+        "pin without release comment": (pin_re.sub(r"\1", text, count=1), expected),
+    }
+
+
 def windows_tester_workflow_cases(text: str) -> dict[str, tuple[str, str]]:
     """Planted mutations of windows-tester.yml and their expected error substrings."""
     autocrlf_step = (
@@ -10093,14 +10105,7 @@ def windows_tester_workflow_cases(text: str) -> dict[str, tuple[str, str]]:
     )
     checkout_step = _step_block(text, "uses: actions/checkout@")
     cases: dict[str, tuple[str, str]] = {
-        "floating action pin": (
-            re.sub(r"actions/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+", "actions/checkout@v7.0.1", text, count=1),
-            "must be pinned by full commit digest",
-        ),
-        "pin without release comment": (
-            re.sub(r"(actions/checkout@[0-9a-f]{40}) # v\d+\.\d+\.\d+", r"\1", text, count=1),
-            "must be pinned by full commit digest",
-        ),
+        **_windows_tester_pin_cases(text),
         "missing core.autocrlf false": (
             text.replace("git config --global core.autocrlf false", "true", 1),
             "missing git config --global core.autocrlf false step",
@@ -10118,7 +10123,11 @@ def windows_tester_workflow_cases(text: str) -> dict[str, tuple[str, str]]:
             "pull_request needs a paths filter",
         ),
         "paths match docs-only": (
-            text.replace("      - 'scripts/windows/**'\n", "      - 'scripts/windows/**'\n      - 'docs/**'\n", 1),
+            text.replace(
+                "      - 'scripts/windows/**'\n",
+                "      - 'scripts/windows/**'\n      - 'docs/**'\n",
+                1,
+            ),
             "pull_request paths match docs-only path docs/usage/tester.md",
         ),
         "paths miss patch input": (
