@@ -1384,7 +1384,10 @@ GitHub Actions commit digests follow the same rule. `read_live_action_pins()`
 reads every 40-hex digest pinned by a `uses: <owner>/<repo>[/<path>]@<40-hex>`
 line across `.github/workflows/*.{yml,yaml}` and
 `.github/actions/*/action.{yml,yaml}`, with or without a `# vX.Y.Z` release
-comment, reporting any unreadable file through `read_scanned_text()`.
+comment, reporting any unreadable file through `read_scanned_text()`. Quoted
+keys (`"uses":`, `'uses':`), a blank before the colon (`uses :`) and
+single-line flow steps (`- { uses: ... }`, `- { name: x, uses: ... }`) count as
+`uses:` lines (`LIVE_ACTION_PIN_RE`).
 `validate_script_pin_literals()` (via `validate_script_content_action_pins()`)
 refuses any `.py`, `.sh` or `.bash` file under `scripts/`, `tools/` or
 `ffmpeg-patches/` that contains one of those standalone digests, while allowing

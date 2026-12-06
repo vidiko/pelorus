@@ -4423,9 +4423,10 @@ MAX_ACTION_PIN_FILES = 1024
 MAX_ACTION_PIN_FILE_BYTES = 1 << 20
 MAX_ACTION_PINS_PER_FILE = 512
 LIVE_ACTION_PIN_RE = re.compile(
-    r"^[ \t]*(?:-[ \t]+)?uses:[ \t]*['\"]?"
+    r"(?:^[ \t]*(?:-[ \t]+)?|\{(?:[^\n{}]*,)?[ \t]*)"
+    r"(?:uses|'uses'|\"uses\")[ \t]*:[ \t]*['\"]?"
     r"(?P<action>[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)"
-    r"@(?P<digest>[0-9A-Fa-f]{40})['\"]?[ \t]*(?:#[^\n]*)?$",
+    r"@(?P<digest>[0-9A-Fa-f]{40})['\"]?[ \t]*(?:[,}]|(?:#[^\n]*)?$)",
     re.MULTILINE,
 )
 
@@ -9392,6 +9393,61 @@ def _live_action_pin_shape_regressions() -> list[str]:
     return failures
 
 
+def _live_action_pin_key_regressions() -> list[str]:
+    """Prove quoted, spaced and flow uses: keys are scanned while lookalikes pass."""
+    hdr = "jobs:\n  j:\n    steps:\n      - "
+    pinned = (
+        ("a-dquote", "org/dquote", '"uses": org/dquote@{}'),
+        ("b-squote", "org/squote", "'uses': org/squote@{}"),
+        ("c-spaced", "org/spaced", "uses : org/spaced@{}"),
+        ("d-flow", "org/flow", "{{ uses: org/flow@{} }}"),
+        ("d-named", "org/named", '{{name: x, uses: "org/named@{}"}}'),
+    )
+    clean = (
+        ("xuses", "xuses: org/tool@{}"),
+        ("uses-x", "uses_x: org/tool@{}"),
+        ("usesx-q", '"usesx": org/tool@{}'),
+        ("mismatched", "\"uses': org/tool@{}"),
+        ("flow-xuses", "{{ xuses: org/tool@{} }}"),
+    )
+    split = len(pinned)
+    digests = _unused_hex_digests((), split + len(clean))
+    expected: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp_str:
+        root = Path(tmp_str)
+        wf_dir = root / ".github" / "workflows"
+        scripts_dir = root / "scripts"
+        wf_dir.mkdir(parents=True)
+        scripts_dir.mkdir()
+        for (name, action, item), digest in zip(pinned, digests[:split], strict=True):
+            wf_rel = f".github/workflows/{name}.yml"
+            wf_text = f"{hdr}{item.format(digest)}\n"
+            (root / wf_rel).write_text(wf_text, encoding="utf-8")
+            (scripts_dir / f"{name}.py").write_text(
+                f'PIN = "{digest}"\n', encoding="utf-8"
+            )
+            expected.append(
+                f"scripts/{name}.py: literal action pin {action}@{digest[:12]} "
+                f"goes stale on the next Renovate bump; derive it from {wf_rel}"
+            )
+        for (name, item), digest in zip(clean, digests[split:], strict=True):
+            wf_text = f"{hdr}{item.format(digest)}\n"
+            (wf_dir / f"clean-{name}.yml").write_text(wf_text, encoding="utf-8")
+            (scripts_dir / f"clean-{name}.py").write_text(
+                f'PIN = "{digest}"\n', encoding="utf-8"
+            )
+        errs = validate_script_pin_literals(scripts_dir, {}, root / ".github")
+    failures = [
+        f"live-pin regression: {want!r} missed in {errs}"
+        for want in expected
+        if want not in errs
+    ]
+    unexpected = [err for err in errs if err not in expected]
+    if unexpected:
+        failures.append(f"live-pin regression: boundary key refused: {unexpected}")
+    return failures
+
+
 def _live_action_pin_bound_regressions() -> list[str]:
     """Prove the per-file byte and pin caps refuse past the cap and accept at it."""
     digests = _unused_hex_digests((), 1)
@@ -9460,6 +9516,7 @@ def live_pin_regressions() -> list[str]:
         + _live_action_pin_tree_regressions(values)
         + _live_action_pin_workflow_regressions()
         + _live_action_pin_shape_regressions()
+        + _live_action_pin_key_regressions()
         + _live_action_pin_bound_regressions()
         + _action_pin_bump_regressions()
     )
