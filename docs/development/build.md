@@ -1390,8 +1390,13 @@ keys (`"uses":`, `'uses':`) and blanks before the colon (`uses :`) count as
 quote. `_flow_step_action_pins()` counts a single-line flow step item
 (`- { ... }`) whose top-level `uses` member holds the pin, with nested
 mappings, sequences or quoted values before it; a quote opens a quoted scalar
-only at the start of a key or value (`_opens_flow_quote()`), so an apostrophe
-or quote inside plain text (`Don't cache`) does not hide a later `uses` member.
+only at the start of a key or value (`_opens_flow_quote()`), with a YAML
+anchor, tag or explicit-key `?` indicator between the boundary and the quote
+keeping it a boundary (`_skip_flow_node_prefix()`), so an apostrophe or quote
+inside plain text (`Don't cache`) does not hide a later `uses` member, and a
+node property (`&name`, `!!str`, verbatim `!<uri>`) before the step mapping,
+before `uses` or before its value (or an explicit-key `?` before a flow `uses`
+key) is still read as a pin.
 Braces inside `run:` text, nested `uses` inputs (`with: { uses: ... }`),
 members after an unquoted `#` comment and flow step mappings spanning lines do
 not count, unless `uses:` stands on its own line without `,` or `}`.

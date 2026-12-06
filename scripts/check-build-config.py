@@ -4422,25 +4422,47 @@ def script_paths(tree: Path) -> list[Path]:
 MAX_ACTION_PIN_FILES = 1024
 MAX_ACTION_PIN_FILE_BYTES = 1 << 20
 MAX_ACTION_PINS_PER_FILE = 512
-ACTION_PIN_KEY_PATTERN = r"(?:uses|'uses'|\"uses\")[ \t]*:[ \t]*"
+# YAML 1.2.2 section 6.9 node property: a verbatim tag `!<uri>` (the URI may hold
+# flow indicators), or an anchor or tag shorthand up to a blank or flow indicator.
+ACTION_PIN_PROP_PATTERN = r"(?:!<[^>\s]+>|[&!][^ \t\r\n,\[\]{}]*)"
+ACTION_PIN_PROPS_PATTERN = rf"(?:{ACTION_PIN_PROP_PATTERN}[ \t]+)*"
+ACTION_PIN_KEY_PATTERN = (
+    rf"{ACTION_PIN_PROPS_PATTERN}(?:uses|'uses'|\"uses\")[ \t]*:[ \t]*"
+)
 ACTION_PIN_VALUE_PATTERN = (
     r"(?P<quote>['\"]?)"
     r"(?P<action>[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)"
     r"@(?P<digest>[0-9A-Fa-f]{40})(?P=quote)"
 )
-ACTION_PIN_PAIR_PATTERN = f"{ACTION_PIN_KEY_PATTERN}{ACTION_PIN_VALUE_PATTERN}"
+ACTION_PIN_PAIR_PATTERN = (
+    f"{ACTION_PIN_KEY_PATTERN}{ACTION_PIN_PROPS_PATTERN}{ACTION_PIN_VALUE_PATTERN}"
+)
 LIVE_ACTION_PIN_RE = re.compile(
     rf"^[ \t]*(?:-[ \t]+)?{ACTION_PIN_PAIR_PATTERN}[ \t]*(?:#[^\n]*)?$",
     re.MULTILINE,
 )
-FLOW_STEP_OPEN_RE = re.compile(r"^[ \t]*-[ \t]+\{")
-FLOW_ACTION_PIN_MEMBER_RE = re.compile(rf"[ \t]*{ACTION_PIN_PAIR_PATTERN}[ \t]*")
+FLOW_STEP_OPEN_RE = re.compile(rf"^[ \t]*-[ \t]+{ACTION_PIN_PROPS_PATTERN}\{{")
+FLOW_ACTION_PIN_MEMBER_RE = re.compile(
+    rf"[ \t]*(?:\?[ \t]+)?{ACTION_PIN_PAIR_PATTERN}[ \t]*"
+)
+FLOW_NODE_PROPERTY_RE = re.compile(ACTION_PIN_PROP_PATTERN)
 _FLOW_DEPTH_DELTA = {"{": 1, "[": 1, "}": -1, "]": -1}
 
 
 def _opens_flow_quote(prev: str, gap: bool, quoted_end: bool) -> bool:
     """Return True when a quote opens a flow scalar (YAML 1.2.2 section 7.3)."""
     return prev in ("{", "[", ",") or (prev == ":" and (gap or quoted_end))
+
+
+def _skip_flow_node_prefix(line: str, index: int) -> int:
+    """Skip a flow property or `?` indicator (YAML 1.2.2 sections 6.9 and 7.4)."""
+    prop = FLOW_NODE_PROPERTY_RE.match(line, index)
+    if prop is not None:
+        return prop.end()
+    ch = line[index]
+    if ch == "?" and (index + 1 == len(line) or line[index + 1] in (" ", "\t")):
+        return index + 1
+    return index
 
 
 def _skip_quoted_flow(line: str, start: int) -> int:
@@ -4475,11 +4497,16 @@ def _flow_mapping_members(line: str, body_start: int) -> tuple[str, ...]:
             gap = True
             index += 1
             continue
-        if ch in ("'", '"') and _opens_flow_quote(prev, gap, quoted_end):
+        at_start = _opens_flow_quote(prev, gap, quoted_end)
+        if ch in ("'", '"') and at_start:
             index = _skip_quoted_flow(line, index)
             prev = ch
             gap = False
             quoted_end = True
+            continue
+        if at_start and (end := _skip_flow_node_prefix(line, index)) > index:
+            index = end
+            gap = False
             continue
         if ch == "#" and gap:
             return ()
@@ -9519,11 +9546,17 @@ def _run_action_pin_case_matrix(
 
 
 def _live_action_pin_key_regressions() -> list[str]:
-    """Prove quoted, spaced and simple flow uses: keys scan while lookalikes pass."""
+    """Prove quoted, spaced, tagged and flow uses: keys scan while lookalikes pass."""
     pinned = (
         ("a-dquote", "org/dquote", '- "uses": org/dquote@<digest>'),
         ("b-squote", "org/squote", "- 'uses': org/squote@<digest>"),
         ("c-spaced", "org/spaced", "- uses : org/spaced@<digest>"),
+        ("c-blockprop", "org/blockprop", "- uses: !!str org/blockprop@<digest>"),
+        (
+            "c-verbatim",
+            "org/verbatim",
+            "- uses: !<tag:yaml.org,2002:str> org/verbatim@<digest>",
+        ),
         ("d-flow", "org/flow", "- { uses: org/flow@<digest> }"),
         ("d-named", "org/named", '- {name: x, uses: "org/named@<digest>"}'),
     )
@@ -9570,6 +9603,45 @@ def _live_action_pin_flow_regressions() -> list[str]:
         ("unclosed-flow", "- { uses: org/open@<digest>,\n          name: x }"),
         ("commented-flow", "- { name: x # , uses: org/commented@<digest> }"),
         ("value-quote-mismatch", "- uses: \"org/vmis@<digest>'"),
+    )
+    return _run_action_pin_case_matrix(pinned, clean)
+
+
+def _live_action_pin_property_regressions() -> list[str]:
+    """Prove node properties and `? ` keys (YAML 1.2.2 6.9, 7.4) keep pins visible."""
+    pinned = (
+        (
+            "e-anchorq",
+            "org/anchorq",
+            "- {name: &label 'a } b', uses: org/anchorq@<digest>}",
+        ),
+        ("e-tagq", "org/tagq", "- {name: !!str 'a } b', uses: org/tagq@<digest>}"),
+        ("e-qkey", "org/qkey", "- {? 'a } b' : c, uses: org/qkey@<digest>}"),
+        ("e-valprop", "org/valprop", "- {name: a, uses: !!str org/valprop@<digest>}"),
+        ("e-keyprop", "org/keyprop", "- {name: a, &u uses: org/keyprop@<digest>}"),
+        ("e-quses", "org/quses", "- {name: a, ? uses : org/quses@<digest>}"),
+        (
+            "e-colamp",
+            "org/colamp",
+            "- {name: a:&b 'x, uses: org/colamp@<digest>, y: z'}",
+        ),
+        (
+            "e-stepprop",
+            "org/stepprop",
+            "- &s !!map {name: a, uses: org/stepprop@<digest>}",
+        ),
+        (
+            "e-verbq",
+            "org/verbq",
+            "- {name: !<tag:yaml.org,2002:str> 'a } b', uses: org/verbq@<digest>}",
+        ),
+    )
+    clean = (
+        (
+            "multiline-prop",
+            "- run: |\n          uses: &bg\n            org/mlprop@<digest>",
+        ),
+        ("prop-hidden-uses", "- {name: &a 'b, uses: org/prophid@<digest>, c'}"),
     )
     return _run_action_pin_case_matrix(pinned, clean)
 
@@ -9649,6 +9721,7 @@ def live_pin_regressions() -> list[str]:
         + _live_action_pin_shape_regressions()
         + _live_action_pin_key_regressions()
         + _live_action_pin_flow_regressions()
+        + _live_action_pin_property_regressions()
         + _live_action_pin_bound_regressions()
         + _action_pin_bump_regressions()
     )
