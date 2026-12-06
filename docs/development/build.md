@@ -1385,9 +1385,14 @@ reads every 40-hex digest pinned by a `uses: <owner>/<repo>[/<path>]@<40-hex>`
 line across `.github/workflows/*.{yml,yaml}` and
 `.github/actions/*/action.{yml,yaml}`, with or without a `# vX.Y.Z` release
 comment, reporting any unreadable file through `read_scanned_text()`. Quoted
-keys (`"uses":`, `'uses':`), a blank before the colon (`uses :`) and
-single-line flow steps (`- { uses: ... }`, `- { name: x, uses: ... }`) count as
-`uses:` lines (`LIVE_ACTION_PIN_RE`).
+keys (`"uses":`, `'uses':`) and blanks before the colon (`uses :`) count as
+`uses:` lines (`LIVE_ACTION_PIN_RE`); a value must open and close with the same
+quote. `_flow_step_action_pins()` counts a single-line flow step item
+(`- { ... }`) whose top-level `uses` member holds the pin, with nested
+mappings, sequences or quoted values before it. Braces inside `run:` text,
+nested `uses` inputs (`with: { uses: ... }`), members after an unquoted `#`
+comment and flow step mappings spanning lines do not count, unless `uses:`
+stands on its own line without `,` or `}`.
 `validate_script_pin_literals()` (via `validate_script_content_action_pins()`)
 refuses any `.py`, `.sh` or `.bash` file under `scripts/`, `tools/` or
 `ffmpeg-patches/` that contains one of those standalone digests, while allowing

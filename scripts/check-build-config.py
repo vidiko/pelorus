@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import tokenize
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -4422,13 +4422,70 @@ def script_paths(tree: Path) -> list[Path]:
 MAX_ACTION_PIN_FILES = 1024
 MAX_ACTION_PIN_FILE_BYTES = 1 << 20
 MAX_ACTION_PINS_PER_FILE = 512
-LIVE_ACTION_PIN_RE = re.compile(
-    r"(?:^[ \t]*(?:-[ \t]+)?|\{(?:[^\n{}]*,)?[ \t]*)"
-    r"(?:uses|'uses'|\"uses\")[ \t]*:[ \t]*['\"]?"
+ACTION_PIN_KEY_PATTERN = r"(?:uses|'uses'|\"uses\")[ \t]*:[ \t]*"
+ACTION_PIN_VALUE_PATTERN = (
+    r"(?P<quote>['\"]?)"
     r"(?P<action>[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)"
-    r"@(?P<digest>[0-9A-Fa-f]{40})['\"]?[ \t]*(?:[,}]|(?:#[^\n]*)?$)",
+    r"@(?P<digest>[0-9A-Fa-f]{40})(?P=quote)"
+)
+ACTION_PIN_PAIR_PATTERN = f"{ACTION_PIN_KEY_PATTERN}{ACTION_PIN_VALUE_PATTERN}"
+LIVE_ACTION_PIN_RE = re.compile(
+    rf"^[ \t]*(?:-[ \t]+)?{ACTION_PIN_PAIR_PATTERN}[ \t]*(?:#[^\n]*)?$",
     re.MULTILINE,
 )
+FLOW_STEP_OPEN_RE = re.compile(r"^[ \t]*-[ \t]+\{")
+FLOW_ACTION_PIN_MEMBER_RE = re.compile(rf"[ \t]*{ACTION_PIN_PAIR_PATTERN}[ \t]*")
+_FLOW_DEPTH_DELTA = {"{": 1, "[": 1, "}": -1, "]": -1}
+
+
+def _skip_quoted_flow(line: str, start: int) -> int:
+    """Return the index past a quoted flow scalar, or len(line) + 1 if unclosed."""
+    quote = line[start]
+    index = start + 1
+    while index < len(line):
+        ch = line[index]
+        if quote == '"' and ch == "\\":
+            index += 2
+        elif ch == quote:
+            return index + 1
+        else:
+            index += 1
+    return len(line) + 1
+
+
+def _flow_mapping_members(line: str, body_start: int) -> tuple[str, ...]:
+    """Split top-level members from `{`+1 to the matching `}` on the same line."""
+    depth = 1
+    member_start = body_start
+    index = body_start
+    members: list[str] = []
+    while index < len(line):
+        ch = line[index]
+        if ch in ("'", '"'):
+            index = _skip_quoted_flow(line, index)
+            continue
+        if ch == "#" and line[index - 1] in " \t":
+            return ()
+        depth += _FLOW_DEPTH_DELTA.get(ch, 0)
+        if depth == 0:
+            return (*members, line[member_start:index])
+        if ch == "," and depth == 1:
+            members.append(line[member_start:index])
+            member_start = index + 1
+        index += 1
+    return ()
+
+
+def _flow_step_action_pins(content: str) -> Iterator[re.Match[str]]:
+    """Yield top-level `uses:` pin matches from single-line flow step items."""
+    for line in content.splitlines():
+        open_match = FLOW_STEP_OPEN_RE.search(line)
+        if open_match is None:
+            continue
+        for member in _flow_mapping_members(line, open_match.end()):
+            pin_match = FLOW_ACTION_PIN_MEMBER_RE.fullmatch(member)
+            if pin_match is not None:
+                yield pin_match
 
 
 def action_pin_paths(github_dir: Path) -> list[Path]:
@@ -4459,7 +4516,11 @@ def _scan_action_pin_file(
     content, read_error = read_scanned_text(path, rel)
     if read_error is not None:
         return read_error
-    for count, match in enumerate(LIVE_ACTION_PIN_RE.finditer(content), start=1):
+    matches = itertools.chain(
+        LIVE_ACTION_PIN_RE.finditer(content),
+        _flow_step_action_pins(content),
+    )
+    for count, match in enumerate(matches, start=1):
         if count > MAX_ACTION_PINS_PER_FILE:
             return f"{rel}: more than {MAX_ACTION_PINS_PER_FILE} uses: pins exceed the pin scan cap"
         pins.setdefault(match.group("digest").lower(), (match.group("action"), rel))
@@ -9393,23 +9454,12 @@ def _live_action_pin_shape_regressions() -> list[str]:
     return failures
 
 
-def _live_action_pin_key_regressions() -> list[str]:
-    """Prove quoted, spaced and flow uses: keys are scanned while lookalikes pass."""
-    hdr = "jobs:\n  j:\n    steps:\n      - "
-    pinned = (
-        ("a-dquote", "org/dquote", '"uses": org/dquote@{}'),
-        ("b-squote", "org/squote", "'uses': org/squote@{}"),
-        ("c-spaced", "org/spaced", "uses : org/spaced@{}"),
-        ("d-flow", "org/flow", "{{ uses: org/flow@{} }}"),
-        ("d-named", "org/named", '{{name: x, uses: "org/named@{}"}}'),
-    )
-    clean = (
-        ("xuses", "xuses: org/tool@{}"),
-        ("uses-x", "uses_x: org/tool@{}"),
-        ("usesx-q", '"usesx": org/tool@{}'),
-        ("mismatched", "\"uses': org/tool@{}"),
-        ("flow-xuses", "{{ xuses: org/tool@{} }}"),
-    )
+def _run_action_pin_case_matrix(
+    pinned: tuple[tuple[str, str, str], ...],
+    clean: tuple[tuple[str, str], ...],
+) -> list[str]:
+    """Write one workflow and script copy per case; refuse only pinned digests."""
+    hdr = "jobs:\n  j:\n    steps:\n      "
     split = len(pinned)
     digests = _unused_hex_digests((), split + len(clean))
     expected: list[str] = []
@@ -9419,9 +9469,9 @@ def _live_action_pin_key_regressions() -> list[str]:
         scripts_dir = root / "scripts"
         wf_dir.mkdir(parents=True)
         scripts_dir.mkdir()
-        for (name, action, item), digest in zip(pinned, digests[:split], strict=True):
+        for (name, action, step), digest in zip(pinned, digests[:split], strict=True):
             wf_rel = f".github/workflows/{name}.yml"
-            wf_text = f"{hdr}{item.format(digest)}\n"
+            wf_text = f"{hdr}{step}\n".replace("<digest>", digest)
             (root / wf_rel).write_text(wf_text, encoding="utf-8")
             (scripts_dir / f"{name}.py").write_text(
                 f'PIN = "{digest}"\n', encoding="utf-8"
@@ -9430,8 +9480,8 @@ def _live_action_pin_key_regressions() -> list[str]:
                 f"scripts/{name}.py: literal action pin {action}@{digest[:12]} "
                 f"goes stale on the next Renovate bump; derive it from {wf_rel}"
             )
-        for (name, item), digest in zip(clean, digests[split:], strict=True):
-            wf_text = f"{hdr}{item.format(digest)}\n"
+        for (name, step), digest in zip(clean, digests[split:], strict=True):
+            wf_text = f"{hdr}{step}\n".replace("<digest>", digest)
             (wf_dir / f"clean-{name}.yml").write_text(wf_text, encoding="utf-8")
             (scripts_dir / f"clean-{name}.py").write_text(
                 f'PIN = "{digest}"\n', encoding="utf-8"
@@ -9448,16 +9498,65 @@ def _live_action_pin_key_regressions() -> list[str]:
     return failures
 
 
+def _live_action_pin_key_regressions() -> list[str]:
+    """Prove quoted, spaced and simple flow uses: keys scan while lookalikes pass."""
+    pinned = (
+        ("a-dquote", "org/dquote", '- "uses": org/dquote@<digest>'),
+        ("b-squote", "org/squote", "- 'uses': org/squote@<digest>"),
+        ("c-spaced", "org/spaced", "- uses : org/spaced@<digest>"),
+        ("d-flow", "org/flow", "- { uses: org/flow@<digest> }"),
+        ("d-named", "org/named", '- {name: x, uses: "org/named@<digest>"}'),
+    )
+    clean = (
+        ("xuses", "- xuses: org/tool@<digest>"),
+        ("uses-x", "- uses_x: org/tool@<digest>"),
+        ("usesx-q", '- "usesx": org/tool@<digest>'),
+        ("mismatched", "- \"uses': org/tool@<digest>"),
+        ("flow-xuses", "- { xuses: org/tool@<digest> }"),
+    )
+    return _run_action_pin_case_matrix(pinned, clean)
+
+
+def _live_action_pin_flow_regressions() -> list[str]:
+    """Prove nested or quoted flow steps scan while run text and inner keys pass."""
+    pinned = (
+        (
+            "e-nested",
+            "org/nested",
+            "- {with: {fetch-depth: 0}, uses: org/nested@<digest>}",
+        ),
+        ("e-seq", "org/seq", "- {with: [a, b], uses: org/seq@<digest>}"),
+        ("e-qcomma", "org/qcomma", '- {name: "a, b", uses: org/qcomma@<digest>}'),
+        ("e-qbrace", "org/qbrace", '- {name: "a } b", uses: org/qbrace@<digest>}'),
+        ("e-qesc", "org/qesc", '- {name: "a \\"}", uses: org/qesc@<digest>}'),
+        ("e-sqesc", "org/sqesc", "- {name: 'a''}', uses: org/sqesc@<digest>}"),
+    )
+    clean = (
+        (
+            "run-printf",
+            "- run: |\n          printf '%s\\n' '{ uses: org/printed@<digest> }'",
+        ),
+        ("nested-input", "- {name: x, with: {uses: org/input@<digest>}}"),
+        ("nested-mid", "- {name: x, with: {a: 1, uses: org/inmid@<digest>, b: 2}}"),
+        ("quoted-uses", '- {name: "a, uses: org/qfake@<digest>, b"}'),
+        ("unclosed-flow", "- { uses: org/open@<digest>,\n          name: x }"),
+        ("commented-flow", "- { name: x # , uses: org/commented@<digest> }"),
+        ("value-quote-mismatch", "- uses: \"org/vmis@<digest>'"),
+    )
+    return _run_action_pin_case_matrix(pinned, clean)
+
+
 def _live_action_pin_bound_regressions() -> list[str]:
     """Prove the per-file byte and pin caps refuse past the cap and accept at it."""
     digests = _unused_hex_digests((), 1)
     pin_line = f"      - uses: org/tool@{digests[0]}\n"
+    flow_line = f"      - {{ uses: org/tool@{digests[0]} }}\n"
     with tempfile.TemporaryDirectory() as tmp_str:
         github_dir = Path(tmp_str) / ".github"
         wf_dir = github_dir / "workflows"
         wf_dir.mkdir(parents=True)
         (wf_dir / "at-cap.yml").write_text(
-            pin_line * MAX_ACTION_PINS_PER_FILE, encoding="utf-8"
+            pin_line * (MAX_ACTION_PINS_PER_FILE - 1) + flow_line, encoding="utf-8"
         )
         _, at_cap = read_live_action_pins(github_dir)
         (wf_dir / "huge.yml").write_text(
@@ -9465,6 +9564,9 @@ def _live_action_pin_bound_regressions() -> list[str]:
         )
         (wf_dir / "many.yml").write_text(
             pin_line * (MAX_ACTION_PINS_PER_FILE + 1), encoding="utf-8"
+        )
+        (wf_dir / "flow-many.yml").write_text(
+            pin_line * MAX_ACTION_PINS_PER_FILE + flow_line, encoding="utf-8"
         )
         _, past_cap = read_live_action_pins(github_dir)
     failures = (
@@ -9475,6 +9577,7 @@ def _live_action_pin_bound_regressions() -> list[str]:
     for needle in (
         ".github/workflows/huge.yml: ",
         ".github/workflows/many.yml: more than ",
+        ".github/workflows/flow-many.yml: more than ",
     ):
         if not any(err.startswith(needle) and "exceed" in err for err in past_cap):
             failures.append(
@@ -9517,6 +9620,7 @@ def live_pin_regressions() -> list[str]:
         + _live_action_pin_workflow_regressions()
         + _live_action_pin_shape_regressions()
         + _live_action_pin_key_regressions()
+        + _live_action_pin_flow_regressions()
         + _live_action_pin_bound_regressions()
         + _action_pin_bump_regressions()
     )
