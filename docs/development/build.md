@@ -1380,6 +1380,43 @@ fails when any version pin has no next value. A literal that a bump would make
 live therefore fails `python3 scripts/check-build-config.py --self-test` today,
 before the bump PR opens.
 
+GitHub Actions commit digests follow the same rule. `read_live_action_pins()`
+reads every 40-hex digest pinned by a `uses: <owner>/<repo>[/<path>]@<40-hex>`
+line across `.github/workflows/*.{yml,yaml}` and
+`.github/actions/*/action.{yml,yaml}`, with or without a `# vX.Y.Z` release
+comment, reporting any unreadable file through `read_scanned_text()`. Quoted
+keys (`"uses":`, `'uses':`) and blanks before the colon (`uses :`) count as
+`uses:` lines (`LIVE_ACTION_PIN_RE`); a value must open and close with the same
+quote. `_flow_step_action_pins()` counts a single-line flow step item
+(`- { ... }`) whose top-level `uses` member holds the pin, with nested
+mappings, sequences or quoted values before it; a quote opens a quoted scalar
+only at the start of a key or value (`_opens_flow_quote()`), with a YAML
+anchor, tag or explicit-key `?` indicator between the boundary and the quote
+keeping it a boundary (`_skip_flow_node_prefix()`), so an apostrophe or quote
+inside plain text (`Don't cache`) does not hide a later `uses` member, and a
+node property (`&name`, `!!str`, verbatim `!<uri>`) before the step mapping,
+before `uses` or before its value (or an explicit-key `?` before a flow `uses`
+key) is still read as a pin. The three property forms (verbatim `!<uri>`, a tag
+shorthand whose `!` is not followed by `<`, and an `&name` anchor) are matched
+by disjoint alternatives (`ACTION_PIN_PROP_PATTERN`), so a line of many
+properties without a pin is scanned in linear time.
+Braces inside `run:` text, nested `uses` inputs (`with: { uses: ... }`),
+members after an unquoted `#` comment and flow step mappings spanning lines do
+not count, unless `uses:` stands on its own line without `,` or `}`.
+`validate_script_pin_literals()` (via `validate_script_content_action_pins()`)
+refuses any `.py`, `.sh` or `.bash` file under `scripts/`, `tools/` or
+`ffmpeg-patches/` that contains one of those standalone digests, while allowing
+40-hex values that no workflow pins and longer hex runs (41+ hex characters).
+Workflow self-tests take each step from the workflow text under test with
+`_step_block()` instead of spelling action digests, and `RENDER_PR_STEP_TEXT`
+writes `@<pin>` placeholders. `bump_action_pins()` rewrites every
+`@<40-hex> # vX.Y.Z` pin to a distinct digest and the next major version, and
+`go_pin_regressions()`, `windows_tester_regressions()`,
+`render_pr_workflow_regressions()` (`_run_with_bumped_pins()`) and
+`scripts/check-codeql-workflow.py`'s `run_self_test()` replay their workflow
+mutation checks on the bumped text so a pin-anchored self-test fails before a
+Renovate action bump opens.
+
 The two `actions/setup-python` floor pins test the declared Python minimum
 named in [Git hooks](#git-hooks-opt-in-per-clone): `floor-py` covers the Meson
 floor and `floor-py-scripts` covers the script floor. `renovate.json` disables
