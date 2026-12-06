@@ -1380,6 +1380,25 @@ fails when any version pin has no next value. A literal that a bump would make
 live therefore fails `python3 scripts/check-build-config.py --self-test` today,
 before the bump PR opens.
 
+GitHub Actions commit digests follow the same rule. `read_live_action_pins()`
+reads every 40-hex digest pinned by a `uses: <owner>/<repo>[/<path>]@<40-hex>`
+line across `.github/workflows/*.{yml,yaml}` and
+`.github/actions/*/action.{yml,yaml}`, with or without a `# vX.Y.Z` release
+comment, reporting any unreadable file through `read_scanned_text()`.
+`validate_script_pin_literals()` (via `validate_script_content_action_pins()`)
+refuses any `.py`, `.sh` or `.bash` file under `scripts/`, `tools/` or
+`ffmpeg-patches/` that contains one of those standalone digests, while allowing
+40-hex values that no workflow pins and longer hex runs (41+ hex characters).
+Workflow self-tests take each step from the workflow text under test with
+`_step_block()` instead of spelling action digests, and `RENDER_PR_STEP_TEXT`
+writes `@<pin>` placeholders. `bump_action_pins()` rewrites every
+`@<40-hex> # vX.Y.Z` pin to a distinct digest and the next major version, and
+`go_pin_regressions()`, `windows_tester_regressions()`,
+`render_pr_workflow_regressions()` (`_run_with_bumped_pins()`) and
+`scripts/check-codeql-workflow.py`'s `run_self_test()` replay their workflow
+mutation checks on the bumped text so a pin-anchored self-test fails before a
+Renovate action bump opens.
+
 The two `actions/setup-python` floor pins test the declared Python minimum
 named in [Git hooks](#git-hooks-opt-in-per-clone): `floor-py` covers the Meson
 floor and `floor-py-scripts` covers the script floor. `renovate.json` disables

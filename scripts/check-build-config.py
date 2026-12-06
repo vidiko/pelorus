@@ -3540,6 +3540,18 @@ def _step_text(block: str, start: int) -> str:
     return block[start : following.start() if following else len(block)]
 
 
+def _step_block(text: str, first_line: str, prefix: str = "      - ") -> str:
+    """The whole step whose item line is `prefix + first_line`; "" when absent.
+
+    Self-tests derive step text from the workflow under test, so a Renovate
+    action bump never strands a spelled digest (ADR-0170).
+    """
+    idx = text.find(prefix + first_line)
+    if idx < 0:
+        return ""
+    return prefix + _step_text(text, idx + len(prefix))
+
+
 LOAD_CONFIG_ACTION = (
     ROOT / ".github" / "actions" / "load-build-config" / "action.yml"
 )
@@ -4403,13 +4415,83 @@ def script_paths(tree: Path) -> list[Path]:
     )
 
 
-def validate_script_pin_literals(
-    scripts_dir: Path | None = None, values: dict[str, str] | None = None
+# Upper bound on workflow and composite-action YAML files scanned for pins (HISS-02).
+MAX_ACTION_PIN_FILES = 1024
+LIVE_ACTION_PIN_RE = re.compile(
+    r"^[ \t]*(?:-[ \t]+)?uses:[ \t]*['\"]?"
+    r"(?P<action>[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)"
+    r"@(?P<digest>[0-9a-f]{40})['\"]?[ \t]*(?:#[^\n]*)?$",
+    re.MULTILINE,
+)
+
+
+def action_pin_paths(github_dir: Path) -> list[Path]:
+    """Sorted workflow and composite-action YAML files below github_dir."""
+    paths = workflow_paths(github_dir / "workflows")
+    actions_dir = github_dir / "actions"
+    if actions_dir.is_dir():
+        for pattern in ("*/action.yml", "*/action.yaml"):
+            paths.extend(actions_dir.glob(pattern))
+    return sorted(paths)
+
+
+def read_live_action_pins(
+    github_dir: Path | None = None,
+) -> tuple[dict[str, tuple[str, str]], list[str]]:
+    """Read 40-hex uses: pins from workflows and composite actions under .github.
+
+    Returns ({digest: (action, workflow_rel)}, read_errors).
+    """
+    target = github_dir if github_dir is not None else ROOT / ".github"
+    base = ROOT if github_dir is None else target.parent
+    paths = action_pin_paths(target)
+    if len(paths) > MAX_ACTION_PIN_FILES:
+        msg = (
+            f"{target}: {len(paths)} workflow/action files "
+            f"exceed cap {MAX_ACTION_PIN_FILES}"
+        )
+        return {}, [msg]
+    pins: dict[str, tuple[str, str]] = {}
+    errors: list[str] = []
+    for path in paths[:MAX_ACTION_PIN_FILES]:
+        rel = path.relative_to(base).as_posix()
+        content, read_error = read_scanned_text(path, rel)
+        if read_error is not None:
+            errors.append(read_error)
+            continue
+        for match in LIVE_ACTION_PIN_RE.finditer(content):
+            pins.setdefault(match.group("digest"), (match.group("action"), rel))
+    return pins, errors
+
+
+def live_action_digest_pattern(digest: str) -> re.Pattern[str]:
+    """Match a standalone 40-hex action digest, rejecting 41+ hex runs."""
+    return re.compile(rf"(?<![A-Za-z0-9_]){re.escape(digest)}(?![A-Za-z0-9_])")
+
+
+def validate_script_content_action_pins(
+    rel: str,
+    content: str,
+    action_pins: dict[str, tuple[str, str]],
 ) -> list[str]:
-    """Refuse literal Go assignments and current moving-pin literals in scripts.
+    """Refuse a script that spells a 40-hex digest pinned by a workflow uses: line."""
+    return [
+        f"{rel}: literal action pin {action}@{digest[:12]} goes stale on the "
+        f"next Renovate bump; derive it from {workflow_rel}"
+        for digest, (action, workflow_rel) in action_pins.items()
+        if digest in content and live_action_digest_pattern(digest).search(content)
+    ]
+
+
+def validate_script_pin_literals(
+    scripts_dir: Path | None = None,
+    values: dict[str, str] | None = None,
+    github_dir: Path | None = None,
+) -> list[str]:
+    """Refuse literal Go assignments, moving-pin literals and live action digests.
 
     Without scripts_dir the scan walks PIN_SCAN_TREES; values defaults to the
-    parsed build-config.env.
+    parsed build-config.env and github_dir to ROOT / '.github'.
     """
     errors: list[str] = []
     trees = (
@@ -4420,6 +4502,8 @@ def validate_script_pin_literals(
     base = ROOT if scripts_dir is None else scripts_dir.parent
     if values is None:
         values, _ = parse_assignments(CONFIG.read_text(encoding="utf-8"))
+    pins, pin_errors = read_live_action_pins(github_dir)
+    errors.extend(pin_errors)
     for tree in trees:
         for path in script_paths(tree):
             rel = path.relative_to(base).as_posix()
@@ -4429,6 +4513,7 @@ def validate_script_pin_literals(
                 continue
             errors.extend(validate_script_content_go_pins(rel, content, path.suffix))
             errors.extend(validate_script_content_live_pins(rel, content, values))
+            errors.extend(validate_script_content_action_pins(rel, content, pins))
     return errors
 
 
@@ -5412,7 +5497,7 @@ RENDER_PR_MINT_USES_RE = re.compile(
 
 
 RENDER_PR_STEP_TEXT = {
-    "checkout": """      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    "checkout": """      - uses: actions/checkout@<pin>
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -5431,7 +5516,7 @@ RENDER_PR_STEP_TEXT = {
     "mint": """      - name: Mint the release-bot installation token
         id: app-token
         if: steps.decide.outputs.open == 'true' || steps.decide.outputs.current == 'true'
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@<pin>
         with:
           client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
@@ -5935,11 +6020,36 @@ def _render_pr_workflow_cases_contract(source: str) -> dict[str, tuple[str, str]
     return {name: (source.replace(old, new), msg) for name, old, new, msg in mutations}
 
 
-def _render_pr_pin_bump(source: str) -> str:
-    """R25: permit digest and version bumps for both existing actions."""
-    return re.sub(
-        r"@[0-9a-f]{40} # v\d+\.\d+\.\d+", "@" + "a" * 40 + " # v9.9.9", source
-    )
+ACTION_PIN_COMMENT_RE = re.compile(
+    r"@(?P<digest>[0-9a-f]{40}) # v(?P<major>\d+)\.\d+\.\d+"
+)
+
+
+def _bump_one_action_pin(match: re.Match[str]) -> str:
+    """Rewrite one @<40hex> # vX.Y.Z match to a distinct digest and next major."""
+    digest = match.group("digest")
+    flipped = f"{int(digest[0], 16) ^ 1:x}{digest[1:]}"
+    next_major = int(match.group("major")) + 1
+    return f"@{flipped} # v{next_major}.0.0"
+
+
+def bump_action_pins(source: str) -> str:
+    """Bump every @<40hex> # vX.Y.Z action pin in source to a new digest and major."""
+    return ACTION_PIN_COMMENT_RE.sub(_bump_one_action_pin, source)
+
+
+def _run_with_bumped_pins(
+    source: str,
+    run_source: Callable[[str], list[str]],
+) -> list[str]:
+    """Run workflow regressions on source and again with every action pin bumped."""
+    failures = list(run_source(source))
+    bumped = bump_action_pins(source)
+    if bumped == source:
+        failures.append("bumped pin: bump_action_pins did not mutate workflow text")
+        return failures
+    failures.extend(f"bumped pin: {failure}" for failure in run_source(bumped))
+    return failures
 
 
 def _render_pr_workflow_cases(source: str) -> dict[str, tuple[str, str]]:
@@ -7693,9 +7803,8 @@ def render_pr_workflow_regressions() -> list[str]:
             for e in validate_render_pr_workflow_text(render_pr_rel, mutated)
         ):
             failures.append(f"workflow regression: {name} was accepted")
-    if validate_render_pr_workflow_text(
-        render_pr_rel, _render_pr_pin_bump(render_pr_src)
-    ):
+    bumped_src = bump_action_pins(render_pr_src)
+    if validate_render_pr_workflow_text(render_pr_rel, bumped_src):
         failures.append("workflow regression: R25 valid pin bump was rejected")
     return failures
 
@@ -7704,16 +7813,10 @@ def _go_pin_workflow_order_regressions(source: str, rel: str) -> list[str]:
     """Prove setup-go step placed before load step is rejected."""
     failures: list[str] = []
     load_step = (
-        '      - name: Load build configuration\n'
-        f'        {LOAD_CONFIG_ACTION_USES}\n'
+        "      - name: Load build configuration\n"
+        f"        {LOAD_CONFIG_ACTION_USES}\n"
     )
-    setup_step = (
-        '      - name: Set up Go\n'
-        '        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0\n'
-        '        with:\n'
-        '          go-version: ${{ env.GO_VERSION }}\n'
-        '          cache: false\n'
-    )
+    setup_step = _step_block(source, "name: Set up Go\n")
     reordered = _move_block_after(source, load_step, setup_step)
     if reordered == source:
         failures.append("go-pin regression: swapping load and setup-go did not mutate standards-gate.yml")
@@ -7951,6 +8054,17 @@ def _go_pin_step_boundary_regressions(rel: str, source: str) -> list[str]:
     return failures
 
 
+def _go_pin_source_regressions(rel: str, source: str) -> list[str]:
+    """Run all standards-gate.yml source regressions on one workflow text."""
+    failures: list[str] = []
+    if validate_workflow_go_pins(rel, source):
+        failures.append("go-pin regression: canonical env form was rejected")
+    failures.extend(_go_pin_action_regressions(rel, source))
+    failures.extend(_go_pin_workflow_order_regressions(source, rel))
+    failures.extend(_go_pin_skipped_load_regressions(source, rel))
+    return failures
+
+
 def go_pin_regressions() -> list[str]:
     """Prove literal Go version pins are rejected across workflows and build-config."""
     failures: list[str] = []
@@ -7970,11 +8084,6 @@ def go_pin_regressions() -> list[str]:
                 "go-pin regression: planted literal go-version: '1.0.0' was accepted"
             )
 
-    if validate_workflow_go_pins(rel, source):
-        failures.append("go-pin regression: canonical env form was rejected")
-
-    failures.extend(_go_pin_action_regressions(rel, source))
-
     config_text = CONFIG.read_text(encoding="utf-8")
     missing_go = "\n".join(
         line for line in config_text.splitlines()
@@ -7983,8 +8092,12 @@ def go_pin_regressions() -> list[str]:
     if not any("GO_VERSION" in err for err in validate_config(missing_go)):
         failures.append("go-pin regression: missing GO_VERSION in build-config.env was accepted")
 
-    failures.extend(_go_pin_workflow_order_regressions(source, rel))
-    failures.extend(_go_pin_skipped_load_regressions(source, rel))
+    failures.extend(
+        _run_with_bumped_pins(
+            source,
+            lambda text: _go_pin_source_regressions(rel, text),
+        )
+    )
     failures.extend(_go_pin_workflow_yaml_regressions())
     failures.extend(_go_pin_script_literal_regressions())
     failures.extend(_go_pin_script_discovery_regressions())
@@ -9109,8 +9222,110 @@ def _next_bump_scan_planted_regressions(values: dict[str, str]) -> list[str]:
     return failures
 
 
+def _unused_hex_digests(excluded: Iterable[str], count: int) -> list[str]:
+    """Return count distinct 40-hex digests absent from excluded."""
+    taken = set(excluded)
+    found: list[str] = []
+    for index in range(16 + count):
+        candidate = f"{index:02x}" + f"{index % 16:x}" * 38
+        if candidate not in taken:
+            found.append(candidate)
+            if len(found) == count:
+                return found
+    return found
+
+
+def _live_action_pin_tree_regressions(values: dict[str, str]) -> list[str]:
+    """Prove script scan refuses live action digests and accepts unpinned or 41+ hex."""
+    live_pins, pin_errors = read_live_action_pins()
+    if pin_errors or not live_pins:
+        return [f"live-pin regression: read_live_action_pins failed: {pin_errors}"]
+    digest, (action, workflow_rel) = next(iter(live_pins.items()))
+    unpinned = _unused_hex_digests(live_pins, 1)[0]
+    with tempfile.TemporaryDirectory() as tmp_str:
+        scripts_dir = Path(tmp_str) / "scripts"
+        scripts_dir.mkdir()
+        (scripts_dir / "live.py").write_text(f'PIN = "{digest}"\n', encoding="utf-8")
+        (scripts_dir / "unpinned.py").write_text(
+            f'PIN = "{unpinned}"\n',
+            encoding="utf-8",
+        )
+        (scripts_dir / "longer.py").write_text(
+            f'SHA = "{digest}0"\nOTHER = "f{digest}"\n',
+            encoding="utf-8",
+        )
+        errs = validate_script_pin_literals(scripts_dir, values)
+    expected = (
+        f"scripts/live.py: literal action pin {action}@{digest[:12]} "
+        f"goes stale on the next Renovate bump; derive it from {workflow_rel}"
+    )
+    failures: list[str] = []
+    if expected not in errs:
+        failures.append(f"live-pin regression: expected {expected!r}, got {errs}")
+    for clean_name in ("scripts/unpinned.py:", "scripts/longer.py:"):
+        if any(err.startswith(clean_name) for err in errs):
+            failures.append(f"live-pin regression: clean {clean_name} refused: {errs}")
+    return failures
+
+
+def _live_action_pin_workflow_regressions() -> list[str]:
+    """Prove commentless uses: pins and unreadable workflows are handled."""
+    digests = _unused_hex_digests((), 2)
+    wf_digest, act_digest = digests[0], digests[1]
+    with tempfile.TemporaryDirectory() as tmp_str:
+        root = Path(tmp_str)
+        wf_dir = root / ".github" / "workflows"
+        act_dir = root / ".github" / "actions" / "custom"
+        scripts_dir = root / "scripts"
+        wf_dir.mkdir(parents=True)
+        act_dir.mkdir(parents=True)
+        scripts_dir.mkdir()
+        (wf_dir / "a-bad.yml").write_bytes(b"name: \xff\xfe\n")
+        (wf_dir / "b-bare.yaml").write_text(
+            f"jobs:\n  j:\n    steps:\n      - uses: org/tool@{wf_digest}\n",
+            encoding="utf-8",
+        )
+        (act_dir / "action.yml").write_text(
+            "runs:\n  using: composite\n  steps:\n"
+            f"    - uses: org/repo/sub@{act_digest}\n",
+            encoding="utf-8",
+        )
+        (scripts_dir / "wf.py").write_text(f'X = "{wf_digest}"\n', encoding="utf-8")
+        (scripts_dir / "act.sh").write_text(f"X={act_digest}\n", encoding="utf-8")
+        errs = validate_script_pin_literals(scripts_dir, {}, root / ".github")
+    checks = (
+        (".github/workflows/a-bad.yml: could not read:", "unreadable workflow"),
+        ("literal action pin org/tool@", "commentless workflow uses: pin"),
+        ("literal action pin org/repo/sub@", "composite action subpath uses: pin"),
+    )
+    return [
+        f"live-pin regression: {label} missed in {errs}"
+        for needle, label in checks
+        if not any(needle in err for err in errs)
+    ]
+
+
+def _action_pin_bump_regressions() -> list[str]:
+    """Prove bump_action_pins mutates pinned text, keeps unpinned text and replays."""
+    failures: list[str] = []
+    pinned = f"      - uses: actions/checkout@{'a' * 40} # v9.9.9\n"
+    bumped = bump_action_pins(pinned)
+    if bumped == pinned or ACTION_PIN_COMMENT_RE.search(bumped) is None:
+        failures.append(f"live-pin regression: bump_action_pins failed on {pinned!r}")
+    unpinned = "      - uses: ./.github/actions/load-build-config\n"
+    if bump_action_pins(unpinned) != unpinned:
+        failures.append("live-pin regression: bump_action_pins altered unpinned text")
+    caught = _run_with_bumped_pins(
+        pinned,
+        lambda text: [] if pinned in text else ["stale anchor"],
+    )
+    if caught != ["bumped pin: stale anchor"]:
+        failures.append(f"live-pin regression: bumped replay returned {caught}")
+    return failures
+
+
 def live_pin_regressions() -> list[str]:
-    """Replay the Renovate fixtures and the script scan past today's pins, as a bump PR does (PR #609)."""
+    """Replay Renovate fixtures and script scans past today's pins (PR #609, #634)."""
     config_source = CONFIG.read_text(encoding="utf-8")
     values, _ = parse_assignments(config_source)
     failures = (
@@ -9120,6 +9335,9 @@ def live_pin_regressions() -> list[str]:
         + _next_bump_scan_regressions(values)
         + _next_bump_scan_planted_regressions(values)
         + _missing_next_pin_regressions(values)
+        + _live_action_pin_tree_regressions(values)
+        + _live_action_pin_workflow_regressions()
+        + _action_pin_bump_regressions()
     )
     next_go = next_pin_versions(values.get("GO_VERSION", ""))
     if not next_go:
@@ -9867,6 +10085,13 @@ def validate_windows_tester() -> list[str]:
 
 
 def windows_tester_workflow_cases(text: str) -> dict[str, tuple[str, str]]:
+    """Planted mutations of windows-tester.yml and their expected error substrings."""
+    autocrlf_step = (
+        "      - name: Check out without CRLF conversion\n"
+        "        shell: pwsh\n"
+        "        run: git config --global core.autocrlf false\n"
+    )
+    checkout_step = _step_block(text, "uses: actions/checkout@")
     cases: dict[str, tuple[str, str]] = {
         "floating action pin": (
             re.sub(r"actions/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+", "actions/checkout@v7.0.1", text, count=1),
@@ -9881,15 +10106,7 @@ def windows_tester_workflow_cases(text: str) -> dict[str, tuple[str, str]]:
             "missing git config --global core.autocrlf false step",
         ),
         "autocrlf after checkout": (
-            text.replace(
-                "      - name: Check out without CRLF conversion\n        shell: pwsh\n        run: git config --global core.autocrlf false\n",
-                "",
-                1,
-            ).replace(
-                "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n",
-                "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - name: Check out without CRLF conversion\n        shell: pwsh\n        run: git config --global core.autocrlf false\n",
-                1,
-            ),
+            _move_block_after(text, autocrlf_step, checkout_step),
             "core.autocrlf false must be configured before actions/checkout",
         ),
         "wrong runner": (
@@ -9925,24 +10142,33 @@ def windows_tester_workflow_cases(text: str) -> dict[str, tuple[str, str]]:
     return cases
 
 
-def windows_tester_regressions() -> list[str]:
-    """Prove each Windows tester workflow rule rejects its planted defect."""
+def _windows_tester_source_regressions(relative: str, source: str) -> list[str]:
+    """Validate one windows-tester.yml snapshot and its planted mutation cases."""
     failures: list[str] = []
-    relative = WINDOWS_TESTER_WORKFLOW.relative_to(ROOT).as_posix()
-    if not WINDOWS_TESTER_WORKFLOW.is_file():
-        return [f"windows tester regression: {relative} is missing"]
-    source = WINDOWS_TESTER_WORKFLOW.read_text(encoding="utf-8")
     if validate_windows_tester_workflow(relative, source):
         failures.append("windows tester regression: the current workflow is rejected")
-    cases = windows_tester_workflow_cases(source)
-    for name, (mutated, expected) in cases.items():
+    for name, (mutated, expected) in windows_tester_workflow_cases(source).items():
         if mutated == source:
-            failures.append(f"windows tester regression: {name} mutation changed nothing")
+            failures.append(
+                f"windows tester regression: {name} mutation changed nothing"
+            )
             continue
         errors = validate_windows_tester_workflow(relative, mutated)
         if not any(expected in error for error in errors):
             failures.append(f"windows tester regression: {name} was accepted")
     return failures
+
+
+def windows_tester_regressions() -> list[str]:
+    """Prove each Windows tester workflow rule rejects its planted defect."""
+    relative = WINDOWS_TESTER_WORKFLOW.relative_to(ROOT).as_posix()
+    if not WINDOWS_TESTER_WORKFLOW.is_file():
+        return [f"windows tester regression: {relative} is missing"]
+    source = WINDOWS_TESTER_WORKFLOW.read_text(encoding="utf-8")
+    return _run_with_bumped_pins(
+        source,
+        lambda text: _windows_tester_source_regressions(relative, text),
+    )
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
