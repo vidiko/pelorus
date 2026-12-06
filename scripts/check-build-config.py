@@ -12,6 +12,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import tokenize
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
@@ -4422,9 +4423,18 @@ def script_paths(tree: Path) -> list[Path]:
 MAX_ACTION_PIN_FILES = 1024
 MAX_ACTION_PIN_FILE_BYTES = 1 << 20
 MAX_ACTION_PINS_PER_FILE = 512
-# YAML 1.2.2 section 6.9 node property: a verbatim tag `!<uri>` (the URI may hold
-# flow indicators), or an anchor or tag shorthand up to a blank or flow indicator.
-ACTION_PIN_PROP_PATTERN = r"(?:!<[^>\s]+>|[&!][^ \t\r\n,\[\]{}]*)"
+# YAML 1.2.2 section 6.9 node property: verbatim `!<uri>` (the URI may hold flow
+# indicators), tag shorthand (`!(?!<)...`, so `!` never takes `<`) or `&` anchor.
+# The three alternatives are disjoint: each token has one parse, so a run of
+# properties without a pin fails in linear time.
+ACTION_PIN_VERBATIM_TAG_PATTERN = r"!<[^>\s]+>"
+ACTION_PIN_TAG_PATTERN = r"!(?!<)[^ \t\r\n,\[\]{}]*"
+ACTION_PIN_ANCHOR_PATTERN = r"&[^ \t\r\n,\[\]{}]*"
+ACTION_PIN_PROP_PATTERN = (
+    rf"(?:{ACTION_PIN_VERBATIM_TAG_PATTERN}"
+    rf"|{ACTION_PIN_TAG_PATTERN}"
+    rf"|{ACTION_PIN_ANCHOR_PATTERN})"
+)
 ACTION_PIN_PROPS_PATTERN = rf"(?:{ACTION_PIN_PROP_PATTERN}[ \t]+)*"
 ACTION_PIN_KEY_PATTERN = (
     rf"{ACTION_PIN_PROPS_PATTERN}(?:uses|'uses'|\"uses\")[ \t]*:[ \t]*"
@@ -9646,6 +9656,49 @@ def _live_action_pin_property_regressions() -> list[str]:
     return _run_action_pin_case_matrix(pinned, clean)
 
 
+def _live_action_pin_backtrack_regressions() -> list[str]:
+    """Prove YAML 1.2.2 section 6.9 property alternatives stay disjoint and linear.
+
+    Overlapping verbatim and shorthand tags backtracked 2^n ways on `- !<a> ... x: y`,
+    `- uses: !<a> ... x` and `- {name: a, !<a> ... x}` with no pin.
+    """
+    alts = (
+        ACTION_PIN_VERBATIM_TAG_PATTERN,
+        ACTION_PIN_TAG_PATTERN,
+        ACTION_PIN_ANCHOR_PATTERN,
+    )
+    failures: list[str] = []
+    for token in ("!<tag:x>", "!<a,b>", "!!str", "!", "!local", "&a"):
+        count = sum(re.fullmatch(alt, token) is not None for alt in alts)
+        if count != 1:
+            failures.append(
+                f"live-pin regression: {token!r} matched {count} property patterns"
+            )
+    tags = "!<a> " * 24
+    redos_lines = (
+        f"      - {tags}x: y\n",
+        f"      - uses: {tags}x\n",
+        f"      - {{name: a, {tags}x}}\n",
+    )
+    with tempfile.TemporaryDirectory() as tmp_str:
+        github_dir = Path(tmp_str) / ".github"
+        wf_dir = github_dir / "workflows"
+        wf_dir.mkdir(parents=True)
+        (wf_dir / "redos.yml").write_text("".join(redos_lines), encoding="utf-8")
+        started = time.monotonic()
+        pins, errors = read_live_action_pins(github_dir)
+        elapsed = time.monotonic() - started
+    if elapsed >= 0.5:
+        failures.append(
+            f"live-pin regression: property scan took {elapsed:.3f} s (>= 0.5 s)"
+        )
+    if pins or errors:
+        failures.append(
+            f"live-pin regression: non-pin properties yielded {pins}, {errors}"
+        )
+    return failures
+
+
 def _live_action_pin_bound_regressions() -> list[str]:
     """Prove the per-file byte and pin caps refuse past the cap and accept at it."""
     digests = _unused_hex_digests((), 1)
@@ -9722,6 +9775,7 @@ def live_pin_regressions() -> list[str]:
         + _live_action_pin_key_regressions()
         + _live_action_pin_flow_regressions()
         + _live_action_pin_property_regressions()
+        + _live_action_pin_backtrack_regressions()
         + _live_action_pin_bound_regressions()
         + _action_pin_bump_regressions()
     )

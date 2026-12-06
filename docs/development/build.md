@@ -1396,7 +1396,10 @@ keeping it a boundary (`_skip_flow_node_prefix()`), so an apostrophe or quote
 inside plain text (`Don't cache`) does not hide a later `uses` member, and a
 node property (`&name`, `!!str`, verbatim `!<uri>`) before the step mapping,
 before `uses` or before its value (or an explicit-key `?` before a flow `uses`
-key) is still read as a pin.
+key) is still read as a pin. The three property forms (verbatim `!<uri>`, a tag
+shorthand whose `!` is not followed by `<`, and an `&name` anchor) are matched
+by disjoint alternatives (`ACTION_PIN_PROP_PATTERN`), so a line of many
+properties without a pin is scanned in linear time.
 Braces inside `run:` text, nested `uses` inputs (`with: { uses: ... }`),
 members after an unquoted `#` comment and flow step mappings spanning lines do
 not count, unless `uses:` stands on its own line without `,` or `}`.
