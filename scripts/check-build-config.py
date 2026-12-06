@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import re
@@ -4415,24 +4416,53 @@ def script_paths(tree: Path) -> list[Path]:
     )
 
 
-# Upper bound on workflow and composite-action YAML files scanned for pins (HISS-02).
+# Upper bounds on workflow and composite-action YAML scanned for pins (HISS-02):
+# files, bytes per file and uses: pins per file. Today's largest file, ci.yml,
+# holds about 40 KiB and 17 pins.
 MAX_ACTION_PIN_FILES = 1024
+MAX_ACTION_PIN_FILE_BYTES = 1 << 20
+MAX_ACTION_PINS_PER_FILE = 512
 LIVE_ACTION_PIN_RE = re.compile(
     r"^[ \t]*(?:-[ \t]+)?uses:[ \t]*['\"]?"
     r"(?P<action>[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)"
-    r"@(?P<digest>[0-9a-f]{40})['\"]?[ \t]*(?:#[^\n]*)?$",
+    r"@(?P<digest>[0-9A-Fa-f]{40})['\"]?[ \t]*(?:#[^\n]*)?$",
     re.MULTILINE,
 )
 
 
 def action_pin_paths(github_dir: Path) -> list[Path]:
-    """Sorted workflow and composite-action YAML files below github_dir."""
+    """Sorted workflow files plus composite-action manifests at any depth below actions/."""
     paths = workflow_paths(github_dir / "workflows")
     actions_dir = github_dir / "actions"
     if actions_dir.is_dir():
-        for pattern in ("*/action.yml", "*/action.yaml"):
-            paths.extend(actions_dir.glob(pattern))
+        for name in ("action.yml", "action.yaml"):
+            found = itertools.islice(actions_dir.rglob(name), MAX_ACTION_PIN_FILES + 1)
+            paths.extend(path for path in found if path.is_file())
     return sorted(paths)
+
+
+def _scan_action_pin_file(
+    path: Path,
+    rel: str,
+    pins: dict[str, tuple[str, str]],
+) -> str | None:
+    """Add path's uses: pins to pins, keyed by lower-case digest; return a diagnostic or None."""
+    try:
+        size = path.stat().st_size
+    except OSError as error:
+        return f"{rel}: could not read: {error}"
+    if size > MAX_ACTION_PIN_FILE_BYTES:
+        return (
+            f"{rel}: {size} bytes exceed the pin scan cap {MAX_ACTION_PIN_FILE_BYTES}"
+        )
+    content, read_error = read_scanned_text(path, rel)
+    if read_error is not None:
+        return read_error
+    for count, match in enumerate(LIVE_ACTION_PIN_RE.finditer(content), start=1):
+        if count > MAX_ACTION_PINS_PER_FILE:
+            return f"{rel}: more than {MAX_ACTION_PINS_PER_FILE} uses: pins exceed the pin scan cap"
+        pins.setdefault(match.group("digest").lower(), (match.group("action"), rel))
+    return None
 
 
 def read_live_action_pins(
@@ -4454,19 +4484,20 @@ def read_live_action_pins(
     pins: dict[str, tuple[str, str]] = {}
     errors: list[str] = []
     for path in paths[:MAX_ACTION_PIN_FILES]:
-        rel = path.relative_to(base).as_posix()
-        content, read_error = read_scanned_text(path, rel)
-        if read_error is not None:
-            errors.append(read_error)
-            continue
-        for match in LIVE_ACTION_PIN_RE.finditer(content):
-            pins.setdefault(match.group("digest"), (match.group("action"), rel))
+        scan_error = _scan_action_pin_file(
+            path, path.relative_to(base).as_posix(), pins
+        )
+        if scan_error is not None:
+            errors.append(scan_error)
     return pins, errors
 
 
 def live_action_digest_pattern(digest: str) -> re.Pattern[str]:
-    """Match a standalone 40-hex action digest, rejecting 41+ hex runs."""
-    return re.compile(rf"(?<![A-Za-z0-9_]){re.escape(digest)}(?![A-Za-z0-9_])")
+    """Match a standalone 40-hex action digest in any letter case, rejecting 41+ hex runs."""
+    return re.compile(
+        rf"(?<![A-Za-z0-9_]){re.escape(digest)}(?![A-Za-z0-9_])",
+        re.IGNORECASE,
+    )
 
 
 def validate_script_content_action_pins(
@@ -4474,12 +4505,14 @@ def validate_script_content_action_pins(
     content: str,
     action_pins: dict[str, tuple[str, str]],
 ) -> list[str]:
-    """Refuse a script that spells a 40-hex digest pinned by a workflow uses: line."""
+    """Refuse a script that spells, in any letter case, a 40-hex digest pinned by a uses: line."""
+    lowered = content.lower()
     return [
         f"{rel}: literal action pin {action}@{digest[:12]} goes stale on the "
         f"next Renovate bump; derive it from {workflow_rel}"
         for digest, (action, workflow_rel) in action_pins.items()
-        if digest in content and live_action_digest_pattern(digest).search(content)
+        if digest.lower() in lowered
+        and live_action_digest_pattern(digest).search(content)
     ]
 
 
@@ -7788,25 +7821,29 @@ def workflow_validator_regressions() -> list[str]:
     return failures
 
 
-def render_pr_workflow_regressions() -> list[str]:
-    """Prove the ADR-0252 render workflow guard refuses R1-R24, R6b and R9b; accepts R25."""
+def _render_pr_source_regressions(rel: str, source: str) -> list[str]:
+    """Prove source is accepted and its R1-R24, R6b and R9b mutations are refused."""
     failures: list[str] = []
-    render_pr_rel = RENDER_PR_WORKFLOW.relative_to(ROOT).as_posix()
-    render_pr_src = RENDER_PR_WORKFLOW.read_text(encoding="utf-8")
-    if validate_render_pr_workflow_text(render_pr_rel, render_pr_src):
-        failures.append(f"workflow regression: current {render_pr_rel} is rejected")
-    for name, (mutated, expected) in _render_pr_workflow_cases(render_pr_src).items():
-        if mutated == render_pr_src:
+    if validate_render_pr_workflow_text(rel, source):
+        failures.append(f"workflow regression: current {rel} is rejected")
+    for name, (mutated, expected) in _render_pr_workflow_cases(source).items():
+        if mutated == source:
             failures.append(f"workflow regression: {name} mutation changed nothing")
         elif not any(
-            expected in e
-            for e in validate_render_pr_workflow_text(render_pr_rel, mutated)
+            expected in e for e in validate_render_pr_workflow_text(rel, mutated)
         ):
             failures.append(f"workflow regression: {name} was accepted")
-    bumped_src = bump_action_pins(render_pr_src)
-    if validate_render_pr_workflow_text(render_pr_rel, bumped_src):
-        failures.append("workflow regression: R25 valid pin bump was rejected")
     return failures
+
+
+def render_pr_workflow_regressions() -> list[str]:
+    """Prove the ADR-0252 render workflow guard refuses R1-R24, R6b and R9b and accepts the
+    workflow, on today's pins and again with every pin bumped (R25)."""
+    render_pr_rel = RENDER_PR_WORKFLOW.relative_to(ROOT).as_posix()
+    return _run_with_bumped_pins(
+        RENDER_PR_WORKFLOW.read_text(encoding="utf-8"),
+        lambda text: _render_pr_source_regressions(render_pr_rel, text),
+    )
 
 
 def _go_pin_workflow_order_regressions(source: str, rel: str) -> list[str]:
@@ -9304,6 +9341,92 @@ def _live_action_pin_workflow_regressions() -> list[str]:
     ]
 
 
+def _live_action_pin_shape_regressions() -> list[str]:
+    """Prove nested composite-action manifests and any digest letter case are scanned."""
+    nested, upper, mixed = ("abcdef0123" * 4, "fedcba9876" * 4, "0a1b2c3d4e" * 4)
+    with tempfile.TemporaryDirectory() as tmp_str:
+        root = Path(tmp_str)
+        deep_dir = root / ".github" / "actions" / "group" / "deep"
+        wf_dir = root / ".github" / "workflows"
+        scripts_dir = root / "scripts"
+        for folder in (deep_dir, wf_dir, scripts_dir):
+            folder.mkdir(parents=True)
+        (deep_dir / "action.yaml").write_text(
+            f"runs:\n  using: composite\n  steps:\n    - uses: org/nested@{nested}\n",
+            encoding="utf-8",
+        )
+        (wf_dir / "case.yml").write_text(
+            f"jobs:\n  j:\n    steps:\n      - uses: org/upper@{upper.upper()}\n"
+            f"      - uses: org/mixed@{mixed}\n",
+            encoding="utf-8",
+        )
+        (scripts_dir / "nested.py").write_text(f'X = "{nested}"\n', encoding="utf-8")
+        (scripts_dir / "upper.py").write_text(f'X = "{upper}"\n', encoding="utf-8")
+        (scripts_dir / "mixed.sh").write_text(
+            f"X={mixed[:20].upper()}{mixed[20:]}\n", encoding="utf-8"
+        )
+        (scripts_dir / "longer.py").write_text(
+            f'X = "{upper.upper()}0"\n', encoding="utf-8"
+        )
+        errs = validate_script_pin_literals(scripts_dir, {}, root / ".github")
+    failures = [
+        f"live-pin regression: {label} missed in {errs}"
+        for needle, label in (
+            (
+                "scripts/nested.py: literal action pin org/nested@",
+                "nested composite action pin",
+            ),
+            (
+                "scripts/upper.py: literal action pin org/upper@",
+                "upper-case workflow pin",
+            ),
+            (
+                "scripts/mixed.sh: literal action pin org/mixed@",
+                "mixed-case script copy",
+            ),
+        )
+        if not any(err.startswith(needle) for err in errs)
+    ]
+    if any(err.startswith("scripts/longer.py:") for err in errs):
+        failures.append(f"live-pin regression: upper-case 41-hex run refused: {errs}")
+    return failures
+
+
+def _live_action_pin_bound_regressions() -> list[str]:
+    """Prove the per-file byte and pin caps refuse past the cap and accept at it."""
+    digests = _unused_hex_digests((), 1)
+    pin_line = f"      - uses: org/tool@{digests[0]}\n"
+    with tempfile.TemporaryDirectory() as tmp_str:
+        github_dir = Path(tmp_str) / ".github"
+        wf_dir = github_dir / "workflows"
+        wf_dir.mkdir(parents=True)
+        (wf_dir / "at-cap.yml").write_text(
+            pin_line * MAX_ACTION_PINS_PER_FILE, encoding="utf-8"
+        )
+        _, at_cap = read_live_action_pins(github_dir)
+        (wf_dir / "huge.yml").write_text(
+            "#" * (MAX_ACTION_PIN_FILE_BYTES + 1), encoding="utf-8"
+        )
+        (wf_dir / "many.yml").write_text(
+            pin_line * (MAX_ACTION_PINS_PER_FILE + 1), encoding="utf-8"
+        )
+        _, past_cap = read_live_action_pins(github_dir)
+    failures = (
+        [f"live-pin regression: file at the pin cap refused: {at_cap}"]
+        if at_cap
+        else []
+    )
+    for needle in (
+        ".github/workflows/huge.yml: ",
+        ".github/workflows/many.yml: more than ",
+    ):
+        if not any(err.startswith(needle) and "exceed" in err for err in past_cap):
+            failures.append(
+                f"live-pin regression: {needle.strip()} cap missed in {past_cap}"
+            )
+    return failures
+
+
 def _action_pin_bump_regressions() -> list[str]:
     """Prove bump_action_pins mutates pinned text, keeps unpinned text and replays."""
     failures: list[str] = []
@@ -9336,6 +9459,8 @@ def live_pin_regressions() -> list[str]:
         + _missing_next_pin_regressions(values)
         + _live_action_pin_tree_regressions(values)
         + _live_action_pin_workflow_regressions()
+        + _live_action_pin_shape_regressions()
+        + _live_action_pin_bound_regressions()
         + _action_pin_bump_regressions()
     )
     next_go = next_pin_versions(values.get("GO_VERSION", ""))
