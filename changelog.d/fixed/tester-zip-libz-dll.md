@@ -1,0 +1,1 @@
+- The Windows replay tester zip refused `ffmpeg.exe` after setup-msys2 v2.34.0 installed zlib 1.4, whose MinGW build ships as `libz-1.dll` instead of `zlib1.dll`. `scripts/windows/tester-zip-dlls.txt` now allows `libz-1.dll` from `mingw-w64-ucrt-x86_64-zlib` (Zlib licence) beside the old name, so both zlib builds package ([ADR-0213](docs/adr/0213-windows-replay-tester-zip.md)).
