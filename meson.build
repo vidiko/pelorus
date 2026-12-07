@@ -1167,6 +1167,17 @@ test('denoise-accumulator-bounds',
      workdir: meson.project_source_root(),
      suite: 'fast')
 
+# ADR-0260: the mc predictor pass must equal the host oracle bit for bit. Pins
+# the shader's integer functions, models them in int32 against C truncation and
+# lround, and proves the bounds at PEL_MC_PRED_MAX_BLOCKS. --self-test also
+# plants shader edits and model mutants and requires each to be rejected.
+test('mc-pred-arith',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'test-mc-pred-arith.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     suite: 'fast')
+
 # ADR-0163: the dehalo shader must not rewrite line-art. Checks the corrected gate
 # and pull expressions in the shipped shader and the libpelorus reference, then runs
 # a CPU model on a 1-px stroke and a ringed line. The pre-fix shader fails it.
