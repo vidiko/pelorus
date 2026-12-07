@@ -39,9 +39,12 @@
  * collocated previous-frame block MV (a persistent MV SSBO ping-ponged frame to
  * frame) — every predictor is resolved BEFORE the dispatch, so there is no
  * cross-workgroup intra-frame neighbour race. The shader emits Q2 quarter-pel
- * vectors but searches on the integer-pel grid, so the host rounds the Q2 field
- * to integer pel when it rolls it into the next frame's predictors (the unit
- * contract lives in pelorus_mc_stats.h). Block-matching on raw pixels
+ * vectors but searches on the integer-pel grid, so a second shader, the
+ * predictor pass (vulkan/pelorus_mc_pred.comp.glsl), rounds the Q2 field to
+ * integer pel on the GPU and rewrites the next frame's predictors in the same
+ * command buffer (ADR-0260; the unit contract and the host oracle
+ * pel_mc_build_predictors() live in pelorus_mc_stats.h). With meta=0 nothing
+ * is read back and the filter never waits on the GPU. Block-matching on raw pixels
  * matches grain as readily as motion (ADR-0113 found in-denoise raw-pixel MC
  * noise-limited); the sub-pel refinement (ADR-0130) sharpens the field for a
  * motion-compensated denoise consumer, which the winning-SAD per-block
@@ -79,6 +82,17 @@
  * (`block_dim`), which sizes its shared SAD-partial array. */
 #define PEL_MC_BLOCK_DIM 32
 
+/* Predictor-pass workgroup size. The pass runs as ONE workgroup per frame, and
+ * this value is also its specialization constant 0, which sizes its shared
+ * partial arrays and strides its per-block loop. */
+#define PEL_MC_PRED_THREADS 256
+
+/* Largest block grid the predictor pass reduces exactly in int32: 2^26 blocks
+ * keep every per-thread partial and the divisor 4n inside int32 (bounds in the
+ * shader header, proven by scripts/test-mc-pred-arith.py). The largest real
+ * grid, 16384x16384 at bsize 8, has 2^22 blocks. */
+#define PEL_MC_PRED_MAX_BLOCKS (1 << 26)
+
 /* SAD fixed-point scale shared by shader writes and host reads (the SAD is
  * summed over a block in normalized [0,1] luma). Mirrors SAD_SCALE in
  * vulkan/pelorus_mc.comp.glsl. */
@@ -90,6 +104,8 @@
  * SAD-partial array), so PEL_MC_BLOCK_DIM stays the single definition. */
 extern const unsigned char ff_pelorus_mc_comp_spv_data[];
 extern const unsigned int ff_pelorus_mc_comp_spv_len;
+extern const unsigned char ff_pelorus_mc_pred_comp_spv_data[];
+extern const unsigned int ff_pelorus_mc_pred_comp_spv_len;
 
 /* Per-frame push constants. Mirrors the std430 push-constant block in
  * vulkan/pelorus_mc.comp.glsl, byte-for-byte. */
@@ -100,10 +116,8 @@ typedef struct PelorusMcPush {
     int32_t grid_rows;  /* 12: blocks per column                                   */
     int32_t bsize;      /* 16: block edge, luma pixels                             */
     int32_t search;     /* 20: search radius per axis, INTEGER luma pel            */
-    int32_t gpred_x;    /* 24: global-motion predictor, INTEGER luma pel (not Q2)  */
-    int32_t gpred_y;    /* 28: global-motion predictor, INTEGER luma pel (not Q2)  */
-    int32_t has_prev;   /* 32: 1 => ref image + prev_mv are valid                  */
-    float sample_scale; /* 36: storage UNORM -> logical sample domain              */
+    int32_t has_prev;   /* 24: 1 => ref image, prev_mv and gpred are valid         */
+    float sample_scale; /* 28: storage UNORM -> logical sample domain              */
 } PelorusMcPush;
 
 typedef struct PelorusMcVulkanContext {
@@ -112,33 +126,39 @@ typedef struct PelorusMcVulkanContext {
     int initialized;
     FFVkExecPool e;
     AVVulkanDeviceQueueFamily *qf;
-    FFVulkanShader shd;
+    FFVulkanShader shd;      /* the block search                              */
+    FFVulkanShader shd_pred; /* the predictor pass, on the same exec pool     */
 
     /* AVOptions */
     int bsize;  /* block edge in luma pixels (8/16/32)                       */
     int search; /* max search radius per axis, luma pixels                   */
     int meta;   /* attach the PEL_SEC_MOTION interop section                 */
 
-    /* Persistent per-block MV field, ping-ponged frame to frame. Allocated at
-     * the first frame from the block grid. The mv_x/mv_y pools hold this
-     * dispatch's output (Q2 quarter-pel luma); prev_mv is last frame's field
-     * rounded to INTEGER luma pel, interleaved (dx,dy), the temporal predictor
-     * source; sad holds the winning SAD for confidence/scene-cut. */
+    /* Per-block MV field of one dispatch: the mv_x/mv_y pools hold its output
+     * (Q2 quarter-pel luma), sad its winning SAD for confidence/scene-cut. They
+     * stay host-visible so meta=1 can read them back. */
     AVBufferPool *mvx_pool;
     AVBufferPool *mvy_pool;
     AVBufferPool *sad_pool;
+
+    /* Persistent predictor state, DEVICE_LOCAL only: the predictor pass writes
+     * it and the next frame's search reads it; the host never maps it.
+     * prevmv_buf is LAST frame's field rounded to INTEGER luma pel, interleaved
+     * (dx,dy); gpred_buf is its mean (dx,dy), INTEGER luma pel. Every exec that
+     * uses them holds its own reference, so replacing prevmv_buf on a grid
+     * change never frees memory an in-flight exec still reads. */
     AVBufferPool *prevmv_pool;
-    AVBufferRef *prevmv_buf; /* LAST frame's (dx,dy), INTEGER luma pel */
+    AVBufferPool *gpred_pool;
+    AVBufferRef *prevmv_buf;
+    AVBufferRef *gpred_buf;
+    int prevmv_clear; /* prevmv_buf is fresh: zero it on the GPU before the search */
 
     /* Causal previous frame (a clone — refcount bump, no pixel copy). */
     AVFrame *prev;
 
-    /* Global-motion predictor: the previous frame's mean MV, INTEGER luma pel. */
-    int32_t gpred_x;
-    int32_t gpred_y;
-
-    /* Host scratch, grown with av_fast_malloc() only when the grid first
-     * appears or grows, so the steady-state per-frame path never allocates.
+    /* Host scratch for meta=1 only, grown with av_fast_malloc() only when the
+     * grid first appears or grows, so the steady-state per-frame path never
+     * allocates.
      * mv_host holds this frame's Q2 field (all dx, then all dy) and sad_host its
      * winning SADs, copied out of the device-local mapped SSBOs in one
      * sequential pass (host reads of that memory are uncached, and on a
@@ -160,8 +180,8 @@ static void mc_add_descriptors(FFVulkanContext *vkctx, FFVulkanShader *shd, int 
     const char *rep = ff_vk_shader_rep_fmt(vkctx->input_format, FF_VK_REP_FLOAT);
 
     /* Descriptor set 0: current luma image, reference luma image, the three
-     * output SSBOs (mv_x, mv_y, sad), and the read-only previous-frame MV SSBO.
-     * The image bindings are per-plane arrays sized .elems = planes. The shader
+     * output SSBOs (mv_x, mv_y, sad), and the read-only previous-frame MV and
+     * global-predictor SSBOs. The image bindings are per-plane arrays sized .elems = planes. The shader
      * only ever reads plane 0 (luma), but ff_vk_shader_update_img_array() writes
      * one descriptor per plane (dstArrayElement 0..nb_planes-1), so the array
      * must hold every plane or the chroma writes land out of bounds. Float
@@ -185,8 +205,59 @@ static void mc_add_descriptors(FFVulkanContext *vkctx, FFVulkanShader *shd, int 
          .name = "prev_mv_buf", .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .mem_layout = "std430",
          .mem_quali = "readonly", .stages = VK_SHADER_STAGE_COMPUTE_BIT,
          .buf_content = "int prev_mv[];"},
+        {/* Input, last frame's mean (dx,dy) in INTEGER luma pel. */
+         .name = "gpred_buf", .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .mem_layout = "std430",
+         .mem_quali = "readonly", .stages = VK_SHADER_STAGE_COMPUTE_BIT,
+         .buf_content = "int gpred[];"},
     };
-    ff_vk_shader_add_descriptor_set(vkctx, shd, desc, 6, 0);
+    ff_vk_shader_add_descriptor_set(vkctx, shd, desc, FF_ARRAY_ELEMS(desc), 0);
+}
+
+/* Descriptor set 0 of the predictor pass (vulkan/pelorus_mc_pred.comp.glsl):
+ * it reads this frame's Q2 field and rewrites the predictors in place. Keep it
+ * after mc_add_descriptors(): scripts/check-shader-bindings.py reads the
+ * descriptor arrays of this file in order, search shader first. */
+static void mc_add_pred_descriptors(FFVulkanContext *vkctx, FFVulkanShader *shd)
+{
+    FFVulkanDescriptorSetBinding desc[] = {
+        {.name = "mv_x_buf", .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .mem_layout = "std430",
+         .mem_quali = "readonly", .stages = VK_SHADER_STAGE_COMPUTE_BIT,
+         .buf_content = "int mv_x[];"},
+        {.name = "mv_y_buf", .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .mem_layout = "std430",
+         .mem_quali = "readonly", .stages = VK_SHADER_STAGE_COMPUTE_BIT,
+         .buf_content = "int mv_y[];"},
+        {.name = "prev_mv_buf", .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .mem_layout = "std430",
+         .mem_quali = "writeonly", .stages = VK_SHADER_STAGE_COMPUTE_BIT,
+         .buf_content = "int prev_mv[];"},
+        {.name = "gpred_buf", .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .mem_layout = "std430",
+         .mem_quali = "writeonly", .stages = VK_SHADER_STAGE_COMPUTE_BIT,
+         .buf_content = "int gpred[];"},
+    };
+    ff_vk_shader_add_descriptor_set(vkctx, shd, desc, FF_ARRAY_ELEMS(desc), 0);
+}
+
+/* Load, describe, link and register the predictor pass on the filter's exec
+ * pool. Specialization constant 0 carries PEL_MC_PRED_THREADS; the workgroup
+ * size rides the reserved 253/254/255 IDs that ff_vk_shader_link() appends. */
+static av_cold int mc_init_pred_shader(FFVulkanContext *vkctx, FFVkExecPool *e,
+                                       FFVulkanShader *shd)
+{
+    int err = 0;
+
+    SPEC_LIST_CREATE(sp, 1, sizeof(uint32_t))
+    SPEC_LIST_ADD(sp, 0, 32, (uint32_t)PEL_MC_PRED_THREADS);
+
+    RET(ff_vk_shader_load(shd, VK_SHADER_STAGE_COMPUTE_BIT, sp,
+                          (uint32_t[]){PEL_MC_PRED_THREADS, 1, 1}, 0));
+    RET(ff_vk_shader_add_push_const(shd, 0, sizeof(int32_t), VK_SHADER_STAGE_COMPUTE_BIT));
+    mc_add_pred_descriptors(vkctx, shd);
+
+    RET(ff_vk_shader_link(vkctx, shd, ff_pelorus_mc_pred_comp_spv_data,
+                          ff_pelorus_mc_pred_comp_spv_len, "main"));
+    RET(ff_vk_shader_register_exec(vkctx, e, shd));
+
+fail:
+    return err;
 }
 
 static av_cold int init_filter(AVFilterContext *ctx)
@@ -220,6 +291,7 @@ static av_cold int init_filter(AVFilterContext *ctx)
     RET(ff_vk_shader_link(vkctx, shd, ff_pelorus_mc_comp_spv_data, ff_pelorus_mc_comp_spv_len,
                           "main"));
     RET(ff_vk_shader_register_exec(vkctx, &s->e, shd));
+    RET(mc_init_pred_shader(vkctx, &s->e, &s->shd_pred));
 
     s->initialized = 1;
 
