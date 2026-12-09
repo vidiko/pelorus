@@ -43,9 +43,9 @@ endforeach
 # breaks here first. They carry no `#version` line -- `-std=460` supplies it --
 # so compiling one without these flags fails confusingly.
 shipped_shaders = ['pelorus_deband', 'pelorus_analyze', 'pelorus_denoise',
-                   'pelorus_grain_estimate', 'pelorus_mc', 'pelorus_dehalo',
-                   'pelorus_aa', 'pelorus_deblock', 'pelorus_borderfix',
-                   'pelorus_qpmap']
+                   'pelorus_grain_estimate', 'pelorus_mc', 'pelorus_mc_pred',
+                   'pelorus_dehalo', 'pelorus_aa', 'pelorus_deblock',
+                   'pelorus_borderfix', 'pelorus_qpmap']
 
 if glslc.found()
   foreach shader : shipped_shaders
