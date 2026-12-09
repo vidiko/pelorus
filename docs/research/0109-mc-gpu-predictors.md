@@ -25,8 +25,24 @@ Can the next-frame search predictors be computed on the GPU so the host never re
 
 ## A/B method
 
-`ffmpeg-patches/test/mc-predictor-ab.py`: 2 sources × 3 option sets, 48 frames, `meta=1`. Every frame's Pelorus blob (the `PEL_SEC_MOTION` stats, MV grid and confidence grid) must be byte-identical between a baseline build of master at the branch's merge base (`c9168b4`) and a build of this branch on the same device.
+`ffmpeg-patches/test/mc-predictor-ab.py`: 2 sources × 3 option sets, 48 frames, `meta=1`, with the frame count capped at the source by `trim=end_frame` (an output cap let `showinfo` print one frame past it). Every frame's Pelorus blob (the `PEL_SEC_MOTION` stats, MV grid and confidence grid) must be byte-identical between a baseline build of master at the branch's merge base (`c9168b4`) and a build of this branch on the same device.
 
 ## Results
 
-Pending: filled by the host session after the device runs.
+Measured 2026-12-09 on one workstation, baseline build of `c9168b4` against a build of this branch, both linked by `ffmpeg-patches/test/build-and-run.sh`:
+
+| Device | Driver | Frames per case | Cases byte-identical |
+| --- | --- | --- | --- |
+| NVIDIA GeForce RTX 4090 | NVIDIA 620.85.02 | 48 | 6 of 6 |
+| Intel Arc A380 (DG2) | Mesa 26.3.1 ANV | 48 | 6 of 6 |
+| AMD Ryzen 9 9950X3D iGPU (RAPHAEL_MENDOCINO) | Mesa 26.3.1 RADV | 48 | 6 of 6 |
+| llvmpipe (LLVM 23.1.3) | lavapipe, Mesa 26.2.5 | 16 | 6 of 6 |
+
+The baseline build run against itself is identical in all six cases, so the blobs carry nothing build- or run-dependent.
+
+Planted defect: `q2_to_pel()` truncating negative values instead of rounding them half away from zero.
+
+- Planted only in the generated patch 0007, so the build carries it while `files/` stays clean, it makes the A/B on the RTX 4090 report a difference in all six cases, first at frame 2 (the first frame searched with predictors from the pass). The mutant changes the result only for negative values, so the positive pan's field also holds negative block vectors.
+- Planted in the canonical shader, it fails `scripts/test-mc-pred-arith.py` ("shader q2_to_pel() changed").
+
+Validation on lavapipe (Khronos validation layer, `ffmpeg-patches/test/vulkan-lavapipe-filters.sh`): the default mode passes every filter at 320x180 and 1280x720 with no VUID, and `--soak` passes `mc`, `mc_meta0` and `mc_denoise` at 300 and 3000 frames with no VUID and at most 1984 KiB maxrss growth (bound 16 MiB). `mc_meta0` attaches no side data, as intended.
