@@ -2,6 +2,7 @@ name: windows tester zip
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'ffmpeg-patches/**'
       - 'libpelorus/**'
