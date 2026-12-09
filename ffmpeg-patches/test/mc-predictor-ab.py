@@ -55,13 +55,16 @@ CASES = [(f"{name}-{opts}", src, opts) for name, src in SOURCES for opts in OPTI
 def argv_for(
     binary: Path, device: int, source: str, options: str, frames: int
 ) -> list[str]:
-    """One run: lavfi source, upload, mc with meta=1, showinfo prints each blob."""
+    """One run: lavfi source, upload, mc with meta=1, showinfo prints each blob.
+
+    trim caps the source, so exactly `frames` frames enter the filter: an
+    output cap (-frames:v) let showinfo print one frame past it.
+    """
     return ffmpeg_argv(binary) + [
         "-hide_banner", "-nostdin", "-nostats", "-v", "info",
         "-init_hw_device", f"vulkan=pelorus_vk:{device}",
         "-filter_hw_device", "pelorus_vk",
-        "-f", "lavfi", "-i", source,
-        "-frames:v", str(frames),
+        "-f", "lavfi", "-i", f"{source},trim=end_frame={frames}",
         "-vf", f"format=yuv420p,hwupload,pelorus_mc_vulkan=meta=1:{options},showinfo",
         "-f", "null", "-",
     ]  # fmt: skip
@@ -160,6 +163,20 @@ def self_test() -> int:
             frames,
         ),
         ("six cases", len(CASES), 6),
+        (
+            "source capped",
+            [
+                a
+                for a in argv_for(Path("ffmpeg"), 0, "src", "o", 5)
+                if a.startswith("src")
+            ],
+            ["src,trim=end_frame=5"],
+        ),
+        (
+            "no output cap",
+            "-frames:v" in argv_for(Path("ffmpeg"), 0, "src", "o", 5),
+            False,
+        ),
     ]
     for name, got, want in expect:
         if got != want:
