@@ -48,12 +48,12 @@ ADR: docs/adr/0116-pelorus-mc.md
  configure                                    |    3 +
  libavfilter/Makefile                         |    1 +
  libavfilter/allfilters.c                     |    1 +
- libavfilter/pelorus_mc_stats.h               |  163 +++
+ libavfilter/pelorus_mc_stats.h               |  164 +++
  libavfilter/vf_pelorus_mc_vulkan.c           | 1119 ++++++++++++++++++++
  libavfilter/vulkan/Makefile                  |    2 +
  libavfilter/vulkan/pelorus_mc.comp.glsl      |  240 +++++
  libavfilter/vulkan/pelorus_mc_pred.comp.glsl |  170 +++
- 8 files changed, 1699 insertions(+)
+ 8 files changed, 1700 insertions(+)
 
 diff --git a/configure b/configure
 index ca410e098775c7ba9b7cd7e5774796f071c48511..33f7c8f665cd7a52b4d4c83e62cf4f70a6f91a4d 100755
@@ -102,10 +102,10 @@ index 0cd4d5daabfabe7837cf9b76590f78ddc473781a..57ae3e5957109d935b11f196afc1c066
  extern const FFFilter ff_vf_phase;
 diff --git a/libavfilter/pelorus_mc_stats.h b/libavfilter/pelorus_mc_stats.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..64afbf6a8544040ef672640fdf1dd0ccfa5c970d
+index 0000000000000000000000000000000000000000..6608c8e877ae0ee3f8c9d8f47c93d538202ed9db
 --- /dev/null
 +++ b/libavfilter/pelorus_mc_stats.h
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,164 @@
 +/*
 + * Copyright 2026 Lusoris
 + *
@@ -133,13 +133,14 @@ index 0000000000000000000000000000000000000000..64afbf6a8544040ef672640fdf1dd0cc
 + *   PEL_SEC_MOTION grid (interop)      Q2 quarter-pel luma, int16 per component
 + *   PelorusMotionSection scalars       luma pixels (float)
 + *   shader input prev_mv[] (temporal)  INTEGER luma pel
-+ *   push constant gpred_x / gpred_y    INTEGER luma pel
++ *   shader input gpred[2] (global)     INTEGER luma pel
 + *
 + * The shader searches on the integer-pel grid and refines the winner to Q2 only
-+ * on output. The host is the single conversion boundary: when it rolls this
-+ * frame's Q2 field into the next frame's predictors, it rounds to integer pel
-+ * with pel_mc_build_predictors(). Feeding the Q2 values straight back put the
-+ * predictors four times too far from the true motion.
++ * on output. One conversion boundary rolls this frame's Q2 field into the next
++ * frame's predictors, rounding to integer pel: the predictor pass
++ * pelorus_mc_pred.comp.glsl on the GPU (ADR-0260), which must stay bit-exact
++ * with pel_mc_build_predictors() here, its host oracle. Feeding the Q2 values
++ * straight back put the predictors four times too far from the true motion.
 + */
 +
 +#ifndef AVFILTER_PELORUS_MC_STATS_H
@@ -271,7 +272,7 @@ index 0000000000000000000000000000000000000000..64afbf6a8544040ef672640fdf1dd0cc
 +#endif /* AVFILTER_PELORUS_MC_STATS_H */
 diff --git a/libavfilter/vf_pelorus_mc_vulkan.c b/libavfilter/vf_pelorus_mc_vulkan.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..7de969048c8b2e9cc56d294fb043eb95b7b14f3d
+index 0000000000000000000000000000000000000000..a777c229b7b555deafb15c42c8e5208661d846d4
 --- /dev/null
 +++ b/libavfilter/vf_pelorus_mc_vulkan.c
 @@ -0,0 +1,1119 @@
@@ -458,11 +459,12 @@ index 0000000000000000000000000000000000000000..7de969048c8b2e9cc56d294fb043eb95
 +
 +    /* Descriptor set 0: current luma image, reference luma image, the three
 +     * output SSBOs (mv_x, mv_y, sad), and the read-only previous-frame MV and
-+     * global-predictor SSBOs. The image bindings are per-plane arrays sized .elems = planes. The shader
-+     * only ever reads plane 0 (luma), but ff_vk_shader_update_img_array() writes
-+     * one descriptor per plane (dstArrayElement 0..nb_planes-1), so the array
-+     * must hold every plane or the chroma writes land out of bounds. Float
-+     * representation, storage image, GENERAL layout. */
++     * global-predictor SSBOs. The image bindings are per-plane arrays sized
++     * .elems = planes. The shader only ever reads plane 0 (luma), but
++     * ff_vk_shader_update_img_array() writes one descriptor per plane
++     * (dstArrayElement 0..nb_planes-1), so the array must hold every plane or
++     * the chroma writes land out of bounds. Float representation, storage
++     * image, GENERAL layout. */
 +    FFVulkanDescriptorSetBinding desc[] = {
 +        {.name = "cur_image", .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .mem_layout = rep,
 +         .mem_quali = "readonly", .dimensions = 2, .elems = planes,
@@ -1238,22 +1240,12 @@ index 0000000000000000000000000000000000000000..7de969048c8b2e9cc56d294fb043eb95
 +    return 0;
 +}
 +
-+static int mc_push_ref(PelorusMcVulkanContext *s, AVFrame *in)
-+{
-+    /* Push the current frame into the 1-deep ring (clone — refcount bump on the
-+     * hwframe images, no pixel copy) as next frame's reference. */
-+    AVFrame *clone = av_frame_clone(in);
-+    if (!clone)
-+        return AVERROR(ENOMEM);
-+    av_frame_free(&s->prev);
-+    s->prev = clone;
-+    return 0;
-+}
 +
 +static int mc_run(AVFilterContext *ctx, AVFrame *in)
 +{
 +    PelorusMcVulkanContext *s = ctx->priv;
 +    AVBufferRef *mvx_ref = NULL, *mvy_ref = NULL, *sad_ref = NULL;
++    AVFrame *next_ref;
 +    PelorusMcPush pc;
 +    int nblocks = 0;
 +    int err;
@@ -1262,12 +1254,24 @@ index 0000000000000000000000000000000000000000..7de969048c8b2e9cc56d294fb043eb95
 +    if (err < 0)
 +        return err;
 +
++    /* Next frame's reference (clone: refcount bump on the hwframe images, no
++     * pixel copy), taken before the submit: once the predictor pass is
++     * submitted, the reference must advance with it, because the next exec is
++     * ordered after this one only through this frame's timeline semaphore. */
++    next_ref = av_frame_clone(in);
++    if (!next_ref)
++        return AVERROR(ENOMEM);
++
 +    /* With no reference yet (first frame), the dispatch emits a zero field but
 +     * we still bind a valid ref image — reuse the current frame as a harmless
 +     * stand-in (the shader's has_prev==0 path never reads it). */
 +    err = mc_dispatch(s, in, s->prev ? s->prev : in, &pc, nblocks, &mvx_ref, &mvy_ref, &sad_ref);
-+    if (err < 0)
++    if (err < 0) {
++        av_frame_free(&next_ref);
 +        return err;
++    }
++    av_frame_free(&s->prev);
++    s->prev = next_ref;
 +
 +    /* With meta=0 nothing is read back and the filter never waits on the GPU:
 +     * the predictors stay on the device, and the exec holds its own references
@@ -1279,10 +1283,7 @@ index 0000000000000000000000000000000000000000..7de969048c8b2e9cc56d294fb043eb95
 +    av_buffer_unref(&mvx_ref);
 +    av_buffer_unref(&mvy_ref);
 +    av_buffer_unref(&sad_ref);
-+    if (err < 0)
-+        return err;
-+
-+    return mc_push_ref(s, in);
++    return err;
 +}
 +
 +static int mc_vulkan_filter_frame(AVFilterLink *link, AVFrame *in)

@@ -181,11 +181,12 @@ static void mc_add_descriptors(FFVulkanContext *vkctx, FFVulkanShader *shd, int 
 
     /* Descriptor set 0: current luma image, reference luma image, the three
      * output SSBOs (mv_x, mv_y, sad), and the read-only previous-frame MV and
-     * global-predictor SSBOs. The image bindings are per-plane arrays sized .elems = planes. The shader
-     * only ever reads plane 0 (luma), but ff_vk_shader_update_img_array() writes
-     * one descriptor per plane (dstArrayElement 0..nb_planes-1), so the array
-     * must hold every plane or the chroma writes land out of bounds. Float
-     * representation, storage image, GENERAL layout. */
+     * global-predictor SSBOs. The image bindings are per-plane arrays sized
+     * .elems = planes. The shader only ever reads plane 0 (luma), but
+     * ff_vk_shader_update_img_array() writes one descriptor per plane
+     * (dstArrayElement 0..nb_planes-1), so the array must hold every plane or
+     * the chroma writes land out of bounds. Float representation, storage
+     * image, GENERAL layout. */
     FFVulkanDescriptorSetBinding desc[] = {
         {.name = "cur_image", .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .mem_layout = rep,
          .mem_quali = "readonly", .dimensions = 2, .elems = planes,
@@ -961,22 +962,12 @@ static int mc_prepare_frame(AVFilterContext *ctx, AVFrame *in, int *nblocks_out,
     return 0;
 }
 
-static int mc_push_ref(PelorusMcVulkanContext *s, AVFrame *in)
-{
-    /* Push the current frame into the 1-deep ring (clone — refcount bump on the
-     * hwframe images, no pixel copy) as next frame's reference. */
-    AVFrame *clone = av_frame_clone(in);
-    if (!clone)
-        return AVERROR(ENOMEM);
-    av_frame_free(&s->prev);
-    s->prev = clone;
-    return 0;
-}
 
 static int mc_run(AVFilterContext *ctx, AVFrame *in)
 {
     PelorusMcVulkanContext *s = ctx->priv;
     AVBufferRef *mvx_ref = NULL, *mvy_ref = NULL, *sad_ref = NULL;
+    AVFrame *next_ref;
     PelorusMcPush pc;
     int nblocks = 0;
     int err;
@@ -985,12 +976,24 @@ static int mc_run(AVFilterContext *ctx, AVFrame *in)
     if (err < 0)
         return err;
 
+    /* Next frame's reference (clone: refcount bump on the hwframe images, no
+     * pixel copy), taken before the submit: once the predictor pass is
+     * submitted, the reference must advance with it, because the next exec is
+     * ordered after this one only through this frame's timeline semaphore. */
+    next_ref = av_frame_clone(in);
+    if (!next_ref)
+        return AVERROR(ENOMEM);
+
     /* With no reference yet (first frame), the dispatch emits a zero field but
      * we still bind a valid ref image — reuse the current frame as a harmless
      * stand-in (the shader's has_prev==0 path never reads it). */
     err = mc_dispatch(s, in, s->prev ? s->prev : in, &pc, nblocks, &mvx_ref, &mvy_ref, &sad_ref);
-    if (err < 0)
+    if (err < 0) {
+        av_frame_free(&next_ref);
         return err;
+    }
+    av_frame_free(&s->prev);
+    s->prev = next_ref;
 
     /* With meta=0 nothing is read back and the filter never waits on the GPU:
      * the predictors stay on the device, and the exec holds its own references
@@ -1002,10 +1005,7 @@ static int mc_run(AVFilterContext *ctx, AVFrame *in)
     av_buffer_unref(&mvx_ref);
     av_buffer_unref(&mvy_ref);
     av_buffer_unref(&sad_ref);
-    if (err < 0)
-        return err;
-
-    return mc_push_ref(s, in);
+    return err;
 }
 
 static int mc_vulkan_filter_frame(AVFilterLink *link, AVFrame *in)
