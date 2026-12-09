@@ -1148,6 +1148,15 @@ if build_machine.system() != 'windows'
        suite: 'fast')
 endif
 
+# GPU predictor pass vs host predictors A/B (ADR-0260): the self-test reads
+# canned logs; the device A/B needs two builds and runs by hand.
+test('mc-predictor-ab-self-test',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'ffmpeg-patches' / 'test' / 'mc-predictor-ab.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     suite: 'fast')
+
 # The hardware rows of vulkan-format-matrix.sh decode the analyze maps with
 # analyze-maps-check.py; --self-test plants one defect per reader rule and
 # requires each to be rejected.
