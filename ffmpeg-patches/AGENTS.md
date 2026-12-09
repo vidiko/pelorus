@@ -226,6 +226,10 @@ ffmpeg-patches/
     `pel_plane_size()` (spec IDs 16-19, same in every shader); host adds
     `PEL_VK_SPEC_FRAME_SIZE_COUNT` entries via `pel_vk_spec_add_frame_size`.
     New spatial filter = row in matrix edge block (widths 1918, 1920).
+17. Mc predictors (ADR-0260): second shader `pelorus_mc_pred.comp.glsl`
+    stays bit-exact with `pel_mc_build_predictors()`; proof
+    `scripts/test-mc-pred-arith.py` + `test/mc-predictor-ab.py`. `meta=0`:
+    no host wait; next ref cloned before submit (ref semaphore orders pass).
 
 ## Required checks
 
