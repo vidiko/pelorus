@@ -64,24 +64,33 @@ refined to quarter-pel. Each MV-carrying field therefore has a fixed unit:
 | shader output `mv_x[]` / `mv_y[]` | Q2 quarter-pel luma |
 | `PEL_SEC_MOTION` grid | Q2 quarter-pel luma, `int16` |
 | `PelorusMotionSection` scalars | luma pixels (`float`) |
-| shader input `prev_mv[]`, push constants `gpred_x` / `gpred_y`, `search` | integer luma pel |
+| shader input `prev_mv[]`, `gpred[2]`, push constant `search` | integer luma pel |
 
-The host is the single conversion point. When it rolls a frame's Q2 field into
-the next frame's predictors it rounds each vector to integer pel, half away from
-zero (the rounding the NVENC ME-hint consumer applies to the same grid), and
-rounds the exact mean the same way for the global predictor. The helpers live
-in `ffmpeg-patches/files/pelorus_mc_stats.h`, and the `mc-stats` fast test
-covers them. Before this conversion existed, the host returned the Q2 values
+One conversion point rolls a frame's Q2 field into the next frame's
+predictors: the predictor pass `ffmpeg-patches/files/vulkan/pelorus_mc_pred.comp.glsl`,
+which runs on the GPU right after the search, in the same command buffer
+([ADR-0260](../adr/0260-mc-gpu-predictors.md)). It rounds each vector to
+integer pel, half away from zero (the rounding the NVENC ME-hint consumer
+applies to the same grid), and rounds the exact mean the same way for the
+global predictor `gpred`. Both stay in device-local buffers the host never
+maps. The pass must stay bit-exact with the host oracle
+`pel_mc_build_predictors()` in `ffmpeg-patches/files/pelorus_mc_stats.h`:
+`scripts/test-mc-pred-arith.py` checks its arithmetic in the fast suite, and
+`ffmpeg-patches/test/mc-predictor-ab.py` compares a device build against one
+without the pass. Before this conversion existed, the Q2 values went back
 unchanged, and the search read them as whole pixels, four times too far
 (BUG-009).
 
 ### Host-side cost
 
-After each dispatch the host copies the MV and SAD buffers out of device-local
-mapped memory with one sequential copy per buffer. Every later pass (frame
-scalars, confidence grid, predictors) then reads cached host memory. The copy
-targets and the p95 scratch are allocated when the block grid first appears or
-grows, never per frame in steady state. `motion_magnitude_p95` is an O(n) radix
+With `meta=0` the host neither waits for the GPU nor reads anything back: the
+predictors never leave the device, and the next frame is ordered after the
+predictor pass by its reference frame's timeline semaphore. With `meta=1` the
+host waits once per frame for the side data, then copies the MV and SAD buffers
+out of device-local mapped memory with one sequential copy per buffer. The
+frame scalars and the confidence grid then read cached host memory. The copy
+targets and the p95 scratch are allocated, only with `meta=1`, when the block
+grid first appears or grows, never per frame in steady state. `motion_magnitude_p95` is an O(n) radix
 select over the non-negative magnitudes, bit-identical to the earlier O(n²)
 counting scan (BUG-014).
 
@@ -91,7 +100,7 @@ counting scan (BUG-014).
 | --- | --- | --- | --- |
 | `bsize` | 16 | 8–32 | motion-estimation block edge in luma pixels |
 | `search` | 24 | 1–256 | max search radius per axis in luma pixels |
-| `meta` | on | bool | attach the `PEL_SEC_MOTION` interop section (the MV field + scalars) |
+| `meta` | on | bool | attach the `PEL_SEC_MOTION` interop section (the MV field + scalars); off, the filter never waits for the GPU or reads back |
 
 `bsize` and `search` are device-agnostic — the same pipeline serves every block
 size (the workgroup is `32 × 32`; lanes past `bsize` contribute 0), so the filter

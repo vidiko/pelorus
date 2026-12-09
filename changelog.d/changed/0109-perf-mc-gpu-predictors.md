@@ -1,0 +1,1 @@
+- `pelorus_mc_vulkan` computes the next frame's search predictors on the GPU, in a second pass after the search, bit-exact with the host computation it replaces; with `meta=0` the filter no longer waits for the GPU or reads the motion field back ([ADR-0260](docs/adr/0260-mc-gpu-predictors.md), [#109](https://github.com/VMAFx/pelorus/issues/109)).
