@@ -34,10 +34,11 @@
  * neighbour race.
  *
  * MV units: the search runs on the INTEGER luma-pel grid, so its inputs
- * (gpred_x/gpred_y, prev_mv[], search) are integer pel. Only the outputs
- * mv_x[]/mv_y[] are Q2 quarter-pel. The host rounds each frame's Q2 output to
- * integer pel before handing it back as the next frame's predictors
- * (pelorus_mc_stats.h); never feed Q2 values into the search.
+ * (gpred[], prev_mv[], search) are integer pel. Only the outputs mv_x[]/mv_y[]
+ * are Q2 quarter-pel. The predictor pass vulkan/pelorus_mc_pred.comp.glsl
+ * rounds each frame's Q2 output to integer pel on the GPU and writes the next
+ * frame's prev_mv[] and gpred[] (ADR-0260; host oracle in pelorus_mc_stats.h);
+ * never feed Q2 values into the search.
  */
 
 #pragma shader_stage(compute)
@@ -67,10 +68,8 @@ layout (push_constant, std430) uniform pushConstants {
     int   grid_rows;    /* 12: blocks per column                          */
     int   bsize;        /* 16: active block edge, luma pixels             */
     int   search;       /* 20: search radius per axis, INTEGER luma pel   */
-    int   gpred_x;      /* 24: global-motion predictor, INTEGER luma pel  */
-    int   gpred_y;      /* 28: global-motion predictor, INTEGER luma pel  */
-    int   has_prev;     /* 32: 1 => ref_image + prev_mv are valid         */
-    float sample_scale; /* 36: storage UNORM -> logical sample domain     */
+    int   has_prev;     /* 24: 1 => ref_image, prev_mv, gpred are valid   */
+    float sample_scale; /* 28: storage UNORM -> logical sample domain     */
 };
 
 /* Binding order MUST match the C descriptor array in init_filter(). The image
@@ -94,6 +93,10 @@ layout (set = 0, binding = 4, std430) buffer sad_buf {
 
 layout (set = 0, binding = 5, std430) readonly buffer prev_mv_buf {
     int prev_mv[];  /* [2*nblocks] last frame's (dx,dy), INTEGER luma pel   */
+};
+
+layout (set = 0, binding = 6, std430) readonly buffer gpred_buf {
+    int gpred[];    /* [2] last frame's mean (dx,dy), INTEGER luma pel      */
 };
 
 const float SAD_SCALE = 256.0;
@@ -193,7 +196,7 @@ void main()
     }
     barrier();
     eval_candidate(blk_x, blk_y, 0, 0, lidx, lx, ly);
-    eval_candidate(blk_x, blk_y, gpred_x, gpred_y, lidx, lx, ly);
+    eval_candidate(blk_x, blk_y, gpred[0], gpred[1], lidx, lx, ly);
     eval_candidate(blk_x, blk_y, prev_mv[2 * bidx], prev_mv[2 * bidx + 1], lidx, lx, ly);
     int step = max(search / 2, 1);
     int guard = 0;

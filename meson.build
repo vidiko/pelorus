@@ -1148,6 +1148,15 @@ if build_machine.system() != 'windows'
        suite: 'fast')
 endif
 
+# GPU predictor pass vs host predictors A/B (ADR-0260): the self-test reads
+# canned logs; the device A/B needs two builds and runs by hand.
+test('mc-predictor-ab-self-test',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'ffmpeg-patches' / 'test' / 'mc-predictor-ab.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     suite: 'fast')
+
 # The hardware rows of vulkan-format-matrix.sh decode the analyze maps with
 # analyze-maps-check.py; --self-test plants one defect per reader rule and
 # requires each to be rejected.
@@ -1164,6 +1173,17 @@ test('analyze-maps-check-self-test',
 test('denoise-accumulator-bounds',
      python_prog,
      args: [meson.project_source_root() / 'scripts' / 'test-denoise-accumulator-bounds.py'],
+     workdir: meson.project_source_root(),
+     suite: 'fast')
+
+# ADR-0260: the mc predictor pass must equal the host oracle bit for bit. Pins
+# the shader's integer functions, models them in int32 against C truncation and
+# lround, and proves the bounds at PEL_MC_PRED_MAX_BLOCKS. --self-test also
+# plants shader edits and model mutants and requires each to be rejected.
+test('mc-pred-arith',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'test-mc-pred-arith.py',
+            '--self-test'],
      workdir: meson.project_source_root(),
      suite: 'fast')
 

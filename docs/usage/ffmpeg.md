@@ -243,6 +243,18 @@ The default is `prev=3`, `lookahead=0`; the maximum is `prev=4` and
 value in a recipe disagrees. A chain that holds frames in both filters needs the
 sum.
 
+The table counts frames a filter keeps in its own state. A frame also stays
+referenced while GPU work that reads it is in flight: a filter that does not
+wait for its command buffer keeps the frames that buffer reads until it reuses
+the buffer, up to four command buffers per queue of the compute queue family
+FFmpeg uses, so the count depends on the device. That applies to
+`pelorus_deband_vulkan`, `pelorus_dehalo_vulkan`, `pelorus_deblock_vulkan`,
+`pelorus_aa_vulkan`, `pelorus_borderfix_vulkan`, `pelorus_denoise_vulkan` at its
+default `meta=0`, and `pelorus_mc_vulkan=meta=0`, which also keeps each command
+buffer's reference frame ([ADR-0260](../adr/0260-mc-gpu-predictors.md)). The
+zero-copy audit tracks a pool-size check for these frames as gap G8
+([research 0172](../research/0172-zero-copy-audit.md)).
+
 Pass `-extra_hw_frames N` before `-i` with N at least the number of frames the
 chain keeps, so the decoder pool has room for them:
 
@@ -650,7 +662,7 @@ begins, and default off.
 
 ## Encoder motion-search seeding (NVENC external ME hints)
 
-`vf_pelorus_mc_vulkan` emits a per-block integer-pel motion-vector field as the
+`vf_pelorus_mc_vulkan` emits a per-block quarter-pel (Q2) motion-vector field as the
 `PEL_SEC_MOTION` interop section (see [metrics/mc.md](../metrics/mc.md)). Vanilla
 NVENC always runs the ASIC's own motion search and cannot be seeded with
 externally-computed vectors; the Pelorus patch stack adds a `-pelorus_me_hints 1`

@@ -10,6 +10,15 @@ describes the stack as it was when the entry was written: patch counts,
 first entry below (22 patches on the shared FFmpeg fix series, number 0021
 retired).
 
+## Unreleased — mc predictors on the GPU (ADR-0260; regenerates 0007, 0014, 0015, 0017, 0018)
+
+- **Base**: unchanged (`n9.0.2`, shared series `v0.5.0`).
+- **Patches**: 0007 adds `libavfilter/vulkan/pelorus_mc_pred.comp.glsl`, a second shader of `pelorus_mc_vulkan` with its own `OBJS-$(CONFIG_PELORUS_MC_VULKAN_FILTER)` line in `libavfilter/vulkan/Makefile`; the search shader gains binding 6 (`gpred`) and loses the `gpred_x`/`gpred_y` push constants (push block 40 to 32 bytes). 0014, 0015, 0017 and 0018 change only the `index` line and hunk context of `libavfilter/vulkan/Makefile`. `generate.sh` takes an optional owning filter in `install_vk_shader` (`install_vk_shader mc_pred mc`).
+- **Behaviour**: the next-frame search predictors are computed on the GPU, bit-exact with the host form they replace; with `meta=0` the filter no longer waits for the GPU or reads back.
+- **Rebase-sensitive**: the pass stays bit-exact with `pel_mc_build_predictors()` (`files/pelorus_mc_stats.h`); `scripts/check-shader-bindings.py` lists `mc_pred` under `EXTRA_SHADERS` after the search shader, matching the C descriptor arrays; the next reference frame is cloned before the submit, since its timeline semaphore orders the next exec after the pass (`ffmpeg-patches/AGENTS.md` invariant 17).
+- **Interop**: none (`PEL_SEC_MOTION` unchanged, ABI 1.6).
+- **Checks**: the replay over series `v0.5.0` applies, builds, links, passes the FFmpeg-tree clang-tidy lane and the registration check (the NVENC SEI smoke on that host ran out of GPU memory, a local model held 20 GiB of the RTX 4090); `ffmpeg-patches/test/mc-predictor-ab.py` is byte-identical on four devices (research 0109); lavapipe validation and the `mc`, `mc_meta0` and `mc_denoise` soaks pass.
+
 ## Unreleased — ROI names clear of the shared `-qpfile` series (regenerates 0012, 0013)
 
 - **Base**: unchanged (`n9.0.2`, shared series `v0.5.0`). The refresh targets the next shared series, which adds patch 0040 (one `-qpfile` parser across `libx264`, `libsvtav1` and `libaomenc`, VMAFx/ffmpeg-patches pull request 141, head `11c1515d5a59` at test time).
