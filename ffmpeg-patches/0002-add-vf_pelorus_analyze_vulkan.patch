@@ -59,10 +59,10 @@ docs/adr/0133-analyze-coarse-banding-cambi.md, docs/adr/0177-analyze-per-cell-ma
  7 files changed, 1536 insertions(+)
 
 diff --git a/configure b/configure
-index f1c896727d1690d5dba37435ab185464d1d7324f..974c5e3e75051a61c81fec15d264b9627a5933ec 100755
+index 0a60dc405ca9095a6560869240ed31da1fb338b0..9a789cf1f7b1a8d664ae8ea0e0614f90f39afc57 100755
 --- a/configure
 +++ b/configure
-@@ -4241,6 +4241,7 @@ overlay_qsv_filter_deps="libmfx"
+@@ -4222,6 +4222,7 @@ overlay_qsv_filter_deps="libmfx"
  overlay_qsv_filter_select="qsvvpp"
  overlay_vaapi_filter_deps="vaapi VAProcPipelineCaps_blend_flags"
  overlay_vulkan_filter_deps="vulkan spirv_compiler"
@@ -70,8 +70,8 @@ index f1c896727d1690d5dba37435ab185464d1d7324f..974c5e3e75051a61c81fec15d264b962
  pelorus_deband_vulkan_filter_deps="vulkan spirv_compiler"
  owdenoise_filter_deps="gpl"
  pad_opencl_filter_deps="opencl"
-@@ -7466,6 +7467,8 @@ enabled libvmaf           && require_pkg_config libvmaf "libvmaf >= 2.0.0" libvm
- enabled libvmaf           && check_pkg_config libvmaf_cuda "libvmaf >= 2.0.0" libvmaf_cuda.h vmaf_cuda_state_init
+@@ -7382,6 +7383,8 @@ enabled libvmaf           && require_pkg_config libvmaf "libvmaf >= 2.0.0" libvm
+                                check_pkg_config libvmaf_picture_wrap "libvmaf >= 2.0.0" libvmaf.h vmaf_picture_wrap; }
  pelorus_deband_vulkan_filter_extralibs="libpelorus_extralibs"
  enabled pelorus_deband_vulkan_filter && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/interop.h pel_blob_pack
 +pelorus_analyze_vulkan_filter_extralibs="libpelorus_extralibs"
@@ -80,10 +80,10 @@ index f1c896727d1690d5dba37435ab185464d1d7324f..974c5e3e75051a61c81fec15d264b962
                                 require libvo_amrwbenc vo-amrwbenc/enc_if.h E_IF_init -lvo-amrwbenc; }
  enabled libvorbis         && require_pkg_config libvorbis vorbis vorbis/codec.h vorbis_info_init &&
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 1ed64ae83ae0839f5a7b71b1ef87550201b8cfe6..923f4744f8c78d713d5c7be2c423353010afcdf3 100644
+index 8a34a3b34c33d0f9eb6d709c3080e3066e4b84b8..76244b28c47af9f20ab52526ed07b4ebb9a64d68 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
-@@ -441,6 +441,7 @@ OBJS-$(CONFIG_PAD_CUDA_FILTER)               += vf_pad_cuda.o vf_pad_cuda.ptx.o
+@@ -445,6 +445,7 @@ OBJS-$(CONFIG_PAD_CUDA_FILTER)               += vf_pad_cuda.o vf_pad_cuda.ptx.o
  OBJS-$(CONFIG_PAD_OPENCL_FILTER)             += vf_pad_opencl.o opencl.o opencl/pad.o
  OBJS-$(CONFIG_PALETTEGEN_FILTER)             += vf_palettegen.o palette.o
  OBJS-$(CONFIG_PALETTEUSE_FILTER)             += vf_paletteuse.o framesync.o palette.o
@@ -92,10 +92,10 @@ index 1ed64ae83ae0839f5a7b71b1ef87550201b8cfe6..923f4744f8c78d713d5c7be2c4233530
  OBJS-$(CONFIG_PERMS_FILTER)                  += f_perms.o
  OBJS-$(CONFIG_PERSPECTIVE_FILTER)            += vf_perspective.o
 diff --git a/libavfilter/allfilters.c b/libavfilter/allfilters.c
-index d1b243518acce10749e65a85385fdd1f8ac1cafb..796756c874547d1bb9ccba79c99350e5214e31c2 100644
+index 73440cd966bb64fe3fe54ea8b4c25fb34b6b51c9..2a9550cb6e6d17365111bff321cc855327ba71a5 100644
 --- a/libavfilter/allfilters.c
 +++ b/libavfilter/allfilters.c
-@@ -410,6 +410,7 @@ extern const FFFilter ff_vf_pad_cuda;
+@@ -413,6 +413,7 @@ extern const FFFilter ff_vf_pad_cuda;
  extern const FFFilter ff_vf_pad_opencl;
  extern const FFFilter ff_vf_palettegen;
  extern const FFFilter ff_vf_paletteuse;
@@ -1460,10 +1460,10 @@ index 0000000000000000000000000000000000000000..33d93a280c7f5e9230560d5b95d8f55f
 +    .flags_internal = FF_FILTER_FLAG_HWFRAME_AWARE,
 +};
 diff --git a/libavfilter/vulkan/Makefile b/libavfilter/vulkan/Makefile
-index d959e4013ac1375903ac07387890bd9b4f389f8d..c407ee9b5b8b67e1b5c695aa126a6794a2edfe06 100644
+index d34c2180f8043a4e5a49e42b4535087f9e5530a8..14c780f4b054ee72aa7f911b41e57a4a876d9af9 100644
 --- a/libavfilter/vulkan/Makefile
 +++ b/libavfilter/vulkan/Makefile
-@@ -26,3 +26,4 @@ OBJS-$(CONFIG_NLMEANS_VULKAN_FILTER) += vulkan/nlmeans_horizontal.comp.spv.o \
+@@ -28,3 +28,4 @@ OBJS-$(CONFIG_NLMEANS_VULKAN_FILTER) += vulkan/nlmeans_horizontal.comp.spv.o \
                                          vulkan/nlmeans_weights.comp.spv.o \
                                          vulkan/nlmeans_denoise.comp.spv.o
  OBJS-$(CONFIG_PELORUS_DEBAND_VULKAN_FILTER) += vulkan/pelorus_deband.comp.spv.o

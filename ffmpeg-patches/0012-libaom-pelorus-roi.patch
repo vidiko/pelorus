@@ -56,10 +56,10 @@ docs/backends/libaom-roi.md and ADR-0120. No fabricated gain.
  1 file changed, 244 insertions(+)
 
 diff --git a/libavcodec/libaomenc.c b/libavcodec/libaomenc.c
-index 7cabea30034bc9f232d496d8cdf5bd0ad28adf75..a1d396ba8109bf55cba0a25255065b69dbd8c1b9 100644
+index b3a66d84660cf331d4cff34da698ad8b9c558c0d..9b96189fdad0faea35db27f2206b2cdf3dde81dd 100644
 --- a/libavcodec/libaomenc.c
 +++ b/libavcodec/libaomenc.c
-@@ -139,6 +139,41 @@ typedef struct AOMEncoderContext {
+@@ -176,6 +176,41 @@ typedef struct AOMEncoderContext {
      int enable_dist_wtd_comp;
      int enable_dual_filter;
      AVDictionary *aom_params;
@@ -101,7 +101,7 @@ index 7cabea30034bc9f232d496d8cdf5bd0ad28adf75..a1d396ba8109bf55cba0a25255065b69
  } AOMContext;
  
  #define OFFSET(x) offsetof(AOMContext, x)
-@@ -508,6 +543,9 @@ static av_cold int aom_free(AVCodecContext *avctx)
+@@ -553,6 +588,9 @@ static av_cold int aom_free(AVCodecContext *avctx)
      free_frame_list(ctx->coded_frame_list);
      av_bsf_free(&ctx->bsf);
      ff_dovi_ctx_unref(&ctx->dovi);
@@ -111,7 +111,7 @@ index 7cabea30034bc9f232d496d8cdf5bd0ad28adf75..a1d396ba8109bf55cba0a25255065b69
      return 0;
  }
  
-@@ -1008,6 +1046,32 @@ static av_cold int aom_init(AVCodecContext *avctx,
+@@ -1022,6 +1060,32 @@ static av_cold int aom_codecctl(AVCodecContext *avctx)
          codecctl_int(avctx, AV1E_SET_FRAME_PARALLEL_DECODING, ctx->frame_parallel);
      set_color_range(avctx);
  
@@ -144,7 +144,7 @@ index 7cabea30034bc9f232d496d8cdf5bd0ad28adf75..a1d396ba8109bf55cba0a25255065b69
      codecctl_int(avctx, AV1E_SET_SUPERBLOCK_SIZE, ctx->superblock_size);
      if (ctx->uniform_tiles) {
          codecctl_int(avctx, AV1E_SET_TILE_COLUMNS, ctx->tile_cols_log2);
-@@ -1270,6 +1334,179 @@ static int queue_frames(AVCodecContext *avctx, AVPacket *pkt_out)
+@@ -1411,6 +1475,179 @@ static int queue_frames(AVCodecContext *avctx, AVPacket *pkt_out)
      return size;
  }
  
@@ -324,7 +324,7 @@ index 7cabea30034bc9f232d496d8cdf5bd0ad28adf75..a1d396ba8109bf55cba0a25255065b69
  static enum AVPixelFormat aomfmt_to_pixfmt(struct aom_image *img)
  {
      switch (img->fmt) {
-@@ -1370,6 +1607,12 @@ static int aom_encode(AVCodecContext *avctx, AVPacket *pkt,
+@@ -1661,6 +1898,12 @@ static int aom_encode(AVCodecContext *avctx, AVPacket *pkt,
          if (res < 0)
              return res;
  
@@ -337,7 +337,7 @@ index 7cabea30034bc9f232d496d8cdf5bd0ad28adf75..a1d396ba8109bf55cba0a25255065b69
          res = add_hdr_smpte2094_app5(avctx, rawimg, frame);
          if (res < 0)
              return res;
-@@ -1600,6 +1843,7 @@ static const AVOption options[] = {
+@@ -1935,6 +2178,7 @@ static const AVOption options[] = {
      { "enable-masked-comp",           "Enable masked compound",                            OFFSET(enable_masked_comp),           AV_OPT_TYPE_BOOL, {.i64 = -1}, -1, 1, VE},
      { "enable-interintra-comp",       "Enable interintra compound",                        OFFSET(enable_interintra_comp),       AV_OPT_TYPE_BOOL, {.i64 = -1}, -1, 1, VE},
      { "enable-smooth-interintra",     "Enable smooth interintra mode",                     OFFSET(enable_smooth_interintra),     AV_OPT_TYPE_BOOL, {.i64 = -1}, -1, 1, VE},

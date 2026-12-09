@@ -69,7 +69,7 @@ h264_nvenc as written before, none as carriers, up to 49 145 bytes.
  3 files changed, 522 insertions(+)
 
 diff --git a/libavcodec/nvenc.c b/libavcodec/nvenc.c
-index 3ee9e62145679b03c7bfedc3e99e43efc4e69488..b24dcb0c9a3628781edf48463c761fd6010f5362 100644
+index f6c6e114347880e7371cff5f093d1f56fdd9d9dc..7d0749c5c4c88a370fc431204c2fa1a4a52c5b9c 100644
 --- a/libavcodec/nvenc.c
 +++ b/libavcodec/nvenc.c
 @@ -24,6 +24,7 @@
@@ -80,7 +80,7 @@ index 3ee9e62145679b03c7bfedc3e99e43efc4e69488..b24dcb0c9a3628781edf48463c761fd6
  #if CONFIG_AV1_NVENC_ENCODER
  #include "av1.h"
  #endif
-@@ -2185,6 +2186,16 @@ av_cold int ff_nvenc_encode_close(AVCodecContext *avctx)
+@@ -2210,6 +2211,16 @@ av_cold int ff_nvenc_encode_close(AVCodecContext *avctx)
      av_frame_free(&ctx->frame);
  
      av_freep(&ctx->sei_data);
@@ -97,7 +97,7 @@ index 3ee9e62145679b03c7bfedc3e99e43efc4e69488..b24dcb0c9a3628781edf48463c761fd6
      av_freep(&ctx->qp_delta_map);
      av_freep(&ctx->me_hints);
  
-@@ -2788,6 +2799,84 @@ error2:
+@@ -2839,6 +2850,84 @@ error2:
      return res;
  }
  
@@ -182,7 +182,7 @@ index 3ee9e62145679b03c7bfedc3e99e43efc4e69488..b24dcb0c9a3628781edf48463c761fd6
  static int output_ready(AVCodecContext *avctx, int flush)
  {
      NvencContext *ctx = avctx->priv_data;
-@@ -2931,6 +3020,12 @@ static int prepare_sei_data_array(AVCodecContext *avctx, const AVFrame *frame)
+@@ -2982,6 +3071,12 @@ static int prepare_sei_data_array(AVCodecContext *avctx, const AVFrame *frame)
              ctx->sei_data[sei_count].payloadType = SEI_TYPE_USER_DATA_UNREGISTERED;
              ctx->sei_data[sei_count].payload = av_memdup(side_data->data, side_data->size);
  
@@ -196,10 +196,10 @@ index 3ee9e62145679b03c7bfedc3e99e43efc4e69488..b24dcb0c9a3628781edf48463c761fd6
                  res = AVERROR(ENOMEM);
                  goto error;
 diff --git a/libavcodec/nvenc.h b/libavcodec/nvenc.h
-index 206f529b28f690c5e640e94f87530dd6225b29c8..eab1a78b18beb13e7c284d29c4e2d2fd5cc737d2 100644
+index cc59ea6195bd99b9a2e865cd4ce68a82c61a587d..f6bf4872f5a18e8b927ad5b1da5af3cb5ac1c396 100644
 --- a/libavcodec/nvenc.h
 +++ b/libavcodec/nvenc.h
-@@ -329,6 +329,16 @@ typedef struct NvencContext
+@@ -330,6 +330,16 @@ typedef struct NvencContext
      int     me_hints_h;      ///< 16x16 blocks down  = ceil(height / 16)
      int     me_hints_warned; ///< rate-limit the AQ/lookahead note to once
      int     me_hints_absent_warned; ///< rate-limit the "frame had no motion data" warning

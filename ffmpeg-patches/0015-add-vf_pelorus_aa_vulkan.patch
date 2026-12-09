@@ -37,10 +37,10 @@ ADR: docs/adr/0124-anime-aa.md
  6 files changed, 608 insertions(+)
 
 diff --git a/configure b/configure
-index 79961fadcbbec56084671d9258438885ecc85b97..35ac38596875faecebea454197863fc5caac891f 100755
+index cb4dba7dbf0c341d232367a6c652579e571a8784..e6a586b344c86a1595af357cdb1cec2abe6b9500 100755
 --- a/configure
 +++ b/configure
-@@ -4248,6 +4248,7 @@ overlay_qsv_filter_deps="libmfx"
+@@ -4229,6 +4229,7 @@ overlay_qsv_filter_deps="libmfx"
  overlay_qsv_filter_select="qsvvpp"
  overlay_vaapi_filter_deps="vaapi VAProcPipelineCaps_blend_flags"
  overlay_vulkan_filter_deps="vulkan spirv_compiler"
@@ -49,10 +49,10 @@ index 79961fadcbbec56084671d9258438885ecc85b97..35ac38596875faecebea454197863fc5
  pelorus_deband_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_dehalo_vulkan_filter_deps="vulkan spirv_compiler"
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 5550d12f73b45675ec99de5f788df8e55a8396c1..b649f4da42c102e572e9088ea37dd704e6e6f3c6 100644
+index a2928ee3c7cfc8ac716862dc8dffcee9b270bbac..6bb1d989a2570b1a6d69d19e3919ca3617889080 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
-@@ -441,6 +441,7 @@ OBJS-$(CONFIG_PAD_CUDA_FILTER)               += vf_pad_cuda.o vf_pad_cuda.ptx.o
+@@ -445,6 +445,7 @@ OBJS-$(CONFIG_PAD_CUDA_FILTER)               += vf_pad_cuda.o vf_pad_cuda.ptx.o
  OBJS-$(CONFIG_PAD_OPENCL_FILTER)             += vf_pad_opencl.o opencl.o opencl/pad.o
  OBJS-$(CONFIG_PALETTEGEN_FILTER)             += vf_palettegen.o palette.o
  OBJS-$(CONFIG_PALETTEUSE_FILTER)             += vf_paletteuse.o framesync.o palette.o
@@ -61,10 +61,10 @@ index 5550d12f73b45675ec99de5f788df8e55a8396c1..b649f4da42c102e572e9088ea37dd704
  OBJS-$(CONFIG_PELORUS_DEBAND_VULKAN_FILTER)  += vf_pelorus_deband_vulkan.o vulkan.o vulkan_filter.o
  OBJS-$(CONFIG_PELORUS_DEHALO_VULKAN_FILTER)  += vf_pelorus_dehalo_vulkan.o vulkan.o vulkan_filter.o
 diff --git a/libavfilter/allfilters.c b/libavfilter/allfilters.c
-index 3feedf2185ebf5ebdc6eb537aa7e6c7811e94247..fc509e21001369d317888124767888b798bec693 100644
+index 761ce76a94a508e41f9a334b6bcc7ba626602dd7..21edbb5df58e2360ebdc943717db04dec3dfb170 100644
 --- a/libavfilter/allfilters.c
 +++ b/libavfilter/allfilters.c
-@@ -410,6 +410,7 @@ extern const FFFilter ff_vf_pad_cuda;
+@@ -413,6 +413,7 @@ extern const FFFilter ff_vf_pad_cuda;
  extern const FFFilter ff_vf_pad_opencl;
  extern const FFFilter ff_vf_palettegen;
  extern const FFFilter ff_vf_paletteuse;
@@ -399,10 +399,10 @@ index 0000000000000000000000000000000000000000..d4a45a9fe696d1ae5f40d3d49633e77d
 +    .flags_internal = FF_FILTER_FLAG_HWFRAME_AWARE,
 +};
 diff --git a/libavfilter/vulkan/Makefile b/libavfilter/vulkan/Makefile
-index dd6d16602718ab93d140db8b11e8dfbb8cbc1ba4..9bb8e7a4178d9b6bfa4464ad41af560ecc2776c9 100644
+index a932e2b3ebb4760ab04a21ec2f4ecac3340e3e02..bc2fb2a17b03d8e8a6843706ba86a78d590f5273 100644
 --- a/libavfilter/vulkan/Makefile
 +++ b/libavfilter/vulkan/Makefile
-@@ -31,3 +31,4 @@ OBJS-$(CONFIG_PELORUS_DENOISE_VULKAN_FILTER) += vulkan/pelorus_denoise.comp.spv.
+@@ -33,3 +33,4 @@ OBJS-$(CONFIG_PELORUS_DENOISE_VULKAN_FILTER) += vulkan/pelorus_denoise.comp.spv.
  OBJS-$(CONFIG_PELORUS_GRAIN_ESTIMATE_VULKAN_FILTER) += vulkan/pelorus_grain_estimate.comp.spv.o
  OBJS-$(CONFIG_PELORUS_MC_VULKAN_FILTER) += vulkan/pelorus_mc.comp.spv.o
  OBJS-$(CONFIG_PELORUS_DEHALO_VULKAN_FILTER) += vulkan/pelorus_dehalo.comp.spv.o

@@ -68,10 +68,10 @@ ADR: docs/adr/0230-grain-gate-chain.md
  6 files changed, 1203 insertions(+)
 
 diff --git a/configure b/configure
-index d26ae6933549cc65a8a1852f2de02ff2980902a1..ca410e098775c7ba9b7cd7e5774796f071c48511 100755
+index 770d7203d282fdd469d149ecb717086650036f22..a8f746f27ab0533b511a2c96fcbd4d53c46da16e 100755
 --- a/configure
 +++ b/configure
-@@ -4244,6 +4244,7 @@ overlay_vulkan_filter_deps="vulkan spirv_compiler"
+@@ -4225,6 +4225,7 @@ overlay_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_analyze_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_deband_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_denoise_vulkan_filter_deps="vulkan spirv_compiler"
@@ -79,7 +79,7 @@ index d26ae6933549cc65a8a1852f2de02ff2980902a1..ca410e098775c7ba9b7cd7e5774796f0
  owdenoise_filter_deps="gpl"
  pad_opencl_filter_deps="opencl"
  pan_filter_deps="swresample"
-@@ -7472,6 +7473,8 @@ pelorus_analyze_vulkan_filter_extralibs="libpelorus_extralibs"
+@@ -7388,6 +7389,8 @@ pelorus_analyze_vulkan_filter_extralibs="libpelorus_extralibs"
  enabled pelorus_analyze_vulkan_filter && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/interop.h pel_blob_pack
  pelorus_denoise_vulkan_filter_extralibs="libpelorus_extralibs"
  enabled pelorus_denoise_vulkan_filter && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/interop.h pel_blob_pack
@@ -89,10 +89,10 @@ index d26ae6933549cc65a8a1852f2de02ff2980902a1..ca410e098775c7ba9b7cd7e5774796f0
                                 require libvo_amrwbenc vo-amrwbenc/enc_if.h E_IF_init -lvo-amrwbenc; }
  enabled libvorbis         && require_pkg_config libvorbis vorbis vorbis/codec.h vorbis_info_init &&
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index e2a00c966324229d7cb99936f8f8babe8002e6ed..9bd0ed6dc01a54eb1bff7c77173d20987cf305e6 100644
+index 0068574ee6cee48c1cfc0362f2f35d5ebfeabad2..ecf6b2e823be18347586678439d71c8dc6d1e66a 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
-@@ -444,6 +444,7 @@ OBJS-$(CONFIG_PALETTEUSE_FILTER)             += vf_paletteuse.o framesync.o pale
+@@ -448,6 +448,7 @@ OBJS-$(CONFIG_PALETTEUSE_FILTER)             += vf_paletteuse.o framesync.o pale
  OBJS-$(CONFIG_PELORUS_ANALYZE_VULKAN_FILTER) += vf_pelorus_analyze_vulkan.o vulkan.o vulkan_filter.o
  OBJS-$(CONFIG_PELORUS_DEBAND_VULKAN_FILTER)  += vf_pelorus_deband_vulkan.o vulkan.o vulkan_filter.o
  OBJS-$(CONFIG_PELORUS_DENOISE_VULKAN_FILTER) += vf_pelorus_denoise_vulkan.o vulkan.o vulkan_filter.o
@@ -101,10 +101,10 @@ index e2a00c966324229d7cb99936f8f8babe8002e6ed..9bd0ed6dc01a54eb1bff7c77173d2098
  OBJS-$(CONFIG_PERSPECTIVE_FILTER)            += vf_perspective.o
  OBJS-$(CONFIG_PHASE_FILTER)                  += vf_phase.o
 diff --git a/libavfilter/allfilters.c b/libavfilter/allfilters.c
-index 2efa0d5f6850fdd7b62e228caaba41db95711770..0cd4d5daabfabe7837cf9b76590f78ddc473781a 100644
+index cc8bf3882eebd3f7778d3875aaba81e70db27b43..352fd31e35ebc2da7af383273600b53262392924 100644
 --- a/libavfilter/allfilters.c
 +++ b/libavfilter/allfilters.c
-@@ -413,6 +413,7 @@ extern const FFFilter ff_vf_paletteuse;
+@@ -416,6 +416,7 @@ extern const FFFilter ff_vf_paletteuse;
  extern const FFFilter ff_vf_pelorus_analyze_vulkan;
  extern const FFFilter ff_vf_pelorus_deband_vulkan;
  extern const FFFilter ff_vf_pelorus_denoise_vulkan;
@@ -1160,10 +1160,10 @@ index 0000000000000000000000000000000000000000..16a43168cee9572dade80b646dcf9ad6
 +    .flags_internal = FF_FILTER_FLAG_HWFRAME_AWARE,
 +};
 diff --git a/libavfilter/vulkan/Makefile b/libavfilter/vulkan/Makefile
-index 4edf6b7564f347281c198aeb2323752eb80ffc35..9eaef32a8450e81824559a0b2e7ce7cf34cd926e 100644
+index 114be43f59353797433aca7751fe97c762b04e3d..fe6eff0ed2864e474c6d504e64ebff3081f95f9e 100644
 --- a/libavfilter/vulkan/Makefile
 +++ b/libavfilter/vulkan/Makefile
-@@ -28,3 +28,4 @@ OBJS-$(CONFIG_NLMEANS_VULKAN_FILTER) += vulkan/nlmeans_horizontal.comp.spv.o \
+@@ -30,3 +30,4 @@ OBJS-$(CONFIG_NLMEANS_VULKAN_FILTER) += vulkan/nlmeans_horizontal.comp.spv.o \
  OBJS-$(CONFIG_PELORUS_DEBAND_VULKAN_FILTER) += vulkan/pelorus_deband.comp.spv.o
  OBJS-$(CONFIG_PELORUS_ANALYZE_VULKAN_FILTER) += vulkan/pelorus_analyze.comp.spv.o
  OBJS-$(CONFIG_PELORUS_DENOISE_VULKAN_FILTER) += vulkan/pelorus_denoise.comp.spv.o

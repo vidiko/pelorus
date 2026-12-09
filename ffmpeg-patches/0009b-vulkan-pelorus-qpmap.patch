@@ -72,16 +72,16 @@ R32_SINT map without a fillable usage, so the probe disables steering there.
  configure                                 |    6 +
  libavcodec/vulkan/Makefile                |    6 +
  libavcodec/vulkan/pelorus_qpmap.comp.glsl |  125 ++
- libavcodec/vulkan_encode.c                | 1515 ++++++++++++++++++++
+ libavcodec/vulkan_encode.c                | 1514 ++++++++++++++++++++
  libavcodec/vulkan_encode.h                |   87 ++
  libavcodec/vulkan_encode_h265.c           |    7 +
- 6 files changed, 1746 insertions(+)
+ 6 files changed, 1745 insertions(+)
 
 diff --git a/configure b/configure
-index 33f7c8f665cd7a52b4d4c83e62cf4f70a6f91a4d..3f94bdbb73e9b661c3293bb35206d2b9a274b232 100755
+index c48d505ef83e256ef1c58707be12ae899c42fba3..778d4611dc130086e92de19574212f8842a4c926 100755
 --- a/configure
 +++ b/configure
-@@ -2822,6 +2822,7 @@ CONFIG_EXTRA="
+@@ -2765,6 +2765,7 @@ CONFIG_EXTRA="
      msmpeg4dec
      msmpeg4enc
      mss34dsp
@@ -89,10 +89,10 @@ index 33f7c8f665cd7a52b4d4c83e62cf4f70a6f91a4d..3f94bdbb73e9b661c3293bb35206d2b9
      pixblockdsp
      qpeldsp
      qsv
-@@ -3566,6 +3567,11 @@ qsvvpp_select="qsv"
- vaapi_encode_deps="vaapi"
+@@ -3538,6 +3539,11 @@ vaapi_encode_deps="vaapi"
  vulkan_1_4_deps="vulkan"
  vulkan_encode_deps="vulkan"
+ vulkan_seg_gather_deps="vulkan spirv_compiler"
 +# Pelorus: the optional on-GPU QP-map rasterizer inside vulkan_encode.c. It is
 +# a build-time-compiled shader, so it needs a SPIR-V compiler - but the encoders
 +# themselves must NOT be gated on one: without it vulkan_encode.c simply takes
@@ -102,12 +102,12 @@ index 33f7c8f665cd7a52b4d4c83e62cf4f70a6f91a4d..3f94bdbb73e9b661c3293bb35206d2b9
  
  bilateral_cuda_filter_deps="ffnvcodec"
 diff --git a/libavcodec/vulkan/Makefile b/libavcodec/vulkan/Makefile
-index 3c47cbd58b0965ce08922f387b006e4480c33be9..921ec878a7b3c8fe1492c3d6742d433342a70c6f 100644
+index 6b97605e089c2211b5c168c49e8f314e59b82f0e..5587de4751bb218014b47b6a5ad4ec8d30beab38 100644
 --- a/libavcodec/vulkan/Makefile
 +++ b/libavcodec/vulkan/Makefile
-@@ -4,6 +4,12 @@ clean::
- OBJS-$(CONFIG_APV_VULKAN_HWACCEL) += vulkan/apv_decode.comp.spv.o \
-                                      vulkan/apv_idct.comp.spv.o
+@@ -9,6 +9,12 @@ OBJS-$(CONFIG_VULKAN_SEG_GATHER) += vulkan/seg_gather.comp.spv.o
+ OBJS-$(CONFIG_APV_VULKAN_ENCODER) += vulkan/apv_encode_dct.comp.spv.o \
+                                      vulkan/apv_encode_tiles.comp.spv.o
  
 +# Pelorus: the QP-map rasterizer used by the "pelorus_roi" path in
 +# vulkan_encode.c (ADR-0114 Tier 2). CONFIG_PELORUS_QPMAP_GPU is
@@ -250,13 +250,13 @@ index 0000000000000000000000000000000000000000..97e545732f2ab340de649f46904e3bf7
 +    }
 +}
 diff --git a/libavcodec/vulkan_encode.c b/libavcodec/vulkan_encode.c
-index 39c43300c40ee6ce8fdad669028dda9c315a00a4..c40bf373be7ffc794dfe6f422c79af87c44ce48f 100644
+index f57a5edef3ebd92f6f51d3a8149721143c3fa90b..cd39589b63db3dde26d5af0876987123498a883c 100644
 --- a/libavcodec/vulkan_encode.c
 +++ b/libavcodec/vulkan_encode.c
-@@ -28,6 +28,1395 @@ const AVCodecHWConfigInternal *const ff_vulkan_encode_hw_configs[] = {
-     NULL,
- };
+@@ -43,6 +43,1394 @@ static void vulkan_encode_free_pic(FFVulkanEncodeContext *ctx,
  
+     ctx->slots[vp->dpb_slot.slotIndex] = NULL;
+ }
 +/* ===== Pelorus: cross-vendor "via Vulkan" QP-map steering (ADR-0114 Tier 2) =====
 + *
 + * One Pelorus map producer (vf_pelorus_analyze roi=1, emitting the standard
@@ -1645,11 +1645,10 @@ index 39c43300c40ee6ce8fdad669028dda9c315a00a4..c40bf373be7ffc794dfe6f422c79af87
 +    ctx->qpmap_nb_img = 0;
 +}
 +#endif /* VK_KHR_video_encode_quantization_map */
-+
+ 
  av_cold void ff_vulkan_encode_uninit(FFVulkanEncodeContext *ctx)
  {
-     FFVulkanContext *s = &ctx->s;
-@@ -36,6 +1425,10 @@ av_cold void ff_vulkan_encode_uninit(FFVulkanEncodeContext *ctx)
+@@ -52,6 +1440,10 @@ av_cold void ff_vulkan_encode_uninit(FFVulkanEncodeContext *ctx)
      /* Wait on and free execution pool */
      ff_vk_exec_pool_free(s, &ctx->enc_pool);
  
@@ -1660,7 +1659,7 @@ index 39c43300c40ee6ce8fdad669028dda9c315a00a4..c40bf373be7ffc794dfe6f422c79af87
      /* Destroy the session params */
      if (ctx->session_params)
          vk->DestroyVideoSessionParametersKHR(s->hwctx->act_dev,
-@@ -173,6 +1566,10 @@ static int vulkan_encode_issue(AVCodecContext *avctx,
+@@ -180,6 +1572,10 @@ static int vulkan_encode_issue(AVCodecContext *avctx,
  
      VkVideoReferenceSlotInfoKHR ref_slot[37];
      VkVideoEncodeInfoKHR encode_info;
@@ -1671,7 +1670,7 @@ index 39c43300c40ee6ce8fdad669028dda9c315a00a4..c40bf373be7ffc794dfe6f422c79af87
  
      /* Create packet data buffer */
      max_pkt_size = FFALIGN(3 * ctx->base.surface_width * ctx->base.surface_height + (1 << 16),
-@@ -412,6 +1809,71 @@ static int vulkan_encode_issue(AVCodecContext *avctx,
+@@ -437,6 +1833,71 @@ static int vulkan_encode_issue(AVCodecContext *avctx,
              .imageMemoryBarrierCount = nb_img_bar,
          });
  
@@ -1743,7 +1742,7 @@ index 39c43300c40ee6ce8fdad669028dda9c315a00a4..c40bf373be7ffc794dfe6f422c79af87
      /* Start, use parameters */
      vk->CmdBeginVideoCodingKHR(cmd_buf, &encode_start);
  
-@@ -429,11 +1891,23 @@ static int vulkan_encode_issue(AVCodecContext *avctx,
+@@ -454,11 +1915,23 @@ static int vulkan_encode_issue(AVCodecContext *avctx,
      /* End encoding */
      vk->CmdEndVideoCodingKHR(cmd_buf, &encode_end);
  
@@ -1767,7 +1766,7 @@ index 39c43300c40ee6ce8fdad669028dda9c315a00a4..c40bf373be7ffc794dfe6f422c79af87
      /* We don't need to keep the input image any longer, its already ref'd */
      av_frame_free(&base_pic->input_image);
  
-@@ -885,6 +2359,12 @@ av_cold int ff_vulkan_encode_init(AVCodecContext *avctx, FFVulkanEncodeContext *
+@@ -963,6 +2436,12 @@ av_cold int ff_vulkan_encode_init(AVCodecContext *avctx, FFVulkanEncodeContext *
      if (err < 0)
          return err;
  
@@ -1780,7 +1779,7 @@ index 39c43300c40ee6ce8fdad669028dda9c315a00a4..c40bf373be7ffc794dfe6f422c79af87
      /* Create command and query pool */
      query_create = (VkQueryPoolVideoEncodeFeedbackCreateInfoKHR) {
          .sType = VK_STRUCTURE_TYPE_QUERY_POOL_VIDEO_ENCODE_FEEDBACK_CREATE_INFO_KHR,
-@@ -897,6 +2377,14 @@ av_cold int ff_vulkan_encode_init(AVCodecContext *avctx, FFVulkanEncodeContext *
+@@ -975,6 +2454,14 @@ av_cold int ff_vulkan_encode_init(AVCodecContext *avctx, FFVulkanEncodeContext *
      if (err < 0)
          return err;
  
@@ -1795,10 +1794,10 @@ index 39c43300c40ee6ce8fdad669028dda9c315a00a4..c40bf373be7ffc794dfe6f422c79af87
      if (ctx->opts.quality > ctx->enc_caps.maxQualityLevels) {
          av_log(avctx, AV_LOG_ERROR, "Invalid quality level %i: allowed range is "
                                      "0 to %i\n",
-@@ -1038,6 +2526,12 @@ av_cold int ff_vulkan_encode_init(AVCodecContext *avctx, FFVulkanEncodeContext *
+@@ -1116,6 +2603,12 @@ av_cold int ff_vulkan_encode_init(AVCodecContext *avctx, FFVulkanEncodeContext *
      /* Create session */
      session_create.pVideoProfile = &ctx->profile;
-     session_create.flags = 0x0;
+     session_create.flags = VK_VIDEO_SESSION_CREATE_ALLOW_ENCODE_PARAMETER_OPTIMIZATIONS_BIT_KHR;
 +#ifdef VK_KHR_video_encode_quantization_map
 +    if (ctx->qpmap_enabled)
 +        session_create.flags |= ctx->qpmap_emphasis ?
@@ -1808,7 +1807,7 @@ index 39c43300c40ee6ce8fdad669028dda9c315a00a4..c40bf373be7ffc794dfe6f422c79af87
      session_create.queueFamilyIndex = ctx->qf_enc->idx;
      session_create.maxCodedExtent = ctx->caps.maxCodedExtent;
      session_create.maxDpbSlots = ctx->caps.maxDpbSlots;
-@@ -1076,18 +2570,39 @@ int ff_vulkan_encode_create_session_params(AVCodecContext *avctx, FFVulkanEncode
+@@ -1154,18 +2647,39 @@ int ff_vulkan_encode_create_session_params(AVCodecContext *avctx, FFVulkanEncode
  
      VkVideoEncodeQualityLevelInfoKHR q_info;
      VkVideoSessionParametersCreateInfoKHR session_params_create;
@@ -1849,7 +1848,7 @@ index 39c43300c40ee6ce8fdad669028dda9c315a00a4..c40bf373be7ffc794dfe6f422c79af87
      /* Create session parameters */
      ret = vk->CreateVideoSessionParametersKHR(s->hwctx->act_dev, &session_params_create,
 diff --git a/libavcodec/vulkan_encode.h b/libavcodec/vulkan_encode.h
-index 23c35898c150abaffdc9e2cf920d9dd6a2114c33..d26612806077a9d07678a87349fbd9e056fc4d54 100644
+index f55ba2640b46c25c5a38dfa4dca8491b09657b0f..575e36355a7d67e9640855967d1dd2a497869619 100644
 --- a/libavcodec/vulkan_encode.h
 +++ b/libavcodec/vulkan_encode.h
 @@ -155,6 +155,17 @@ typedef struct FFVkEncodeCommonOptions {
@@ -1958,7 +1957,7 @@ index 23c35898c150abaffdc9e2cf920d9dd6a2114c33..d26612806077a9d07678a87349fbd9e0
 +
      FFHWBaseEncodePicture *slots[32];
  
-     AVBufferRef *prev_buf_ref;
+     FFVkBuffer *prev_buf_ref;
 @@ -204,6 +290,7 @@ typedef struct FFVulkanEncodeContext {
  #define VULKAN_ENCODE_COMMON_OPTIONS \
      { "qp", "Use an explicit constant quantizer for the whole stream", OFFSET(common.opts.qp), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, 255, FLAGS }, \
@@ -1968,7 +1967,7 @@ index 23c35898c150abaffdc9e2cf920d9dd6a2114c33..d26612806077a9d07678a87349fbd9e0
          { "auto",    "Choose mode automatically based on parameters", 0, AV_OPT_TYPE_CONST, { .i64 = FF_VK_RC_MODE_AUTO }, INT_MIN, INT_MAX, FLAGS, "rc_mode" }, \
          { "driver",  "Driver-specific rate control", 0, AV_OPT_TYPE_CONST, { .i64 = VK_VIDEO_ENCODE_RATE_CONTROL_MODE_DEFAULT_KHR      }, INT_MIN, INT_MAX, FLAGS, "rc_mode" }, \
 diff --git a/libavcodec/vulkan_encode_h265.c b/libavcodec/vulkan_encode_h265.c
-index 1218017555b7d1bf51601f71d1fae6bb70ac8430..98e0d7bc327b4f3decc90ad27cb1800a4cc6bb3f 100644
+index 6ca46ac3a2bdb97d9e7c23c0311bcd9f014b75d3..539f31ff05d104cc53a3a47043f4e4aa61d39cb5 100644
 --- a/libavcodec/vulkan_encode_h265.c
 +++ b/libavcodec/vulkan_encode_h265.c
 @@ -742,6 +742,13 @@ static av_cold int init_sequence_headers(AVCodecContext *avctx)

@@ -28,7 +28,7 @@ VK_KHR_video_encode_queue, but this patch was not run on it.
  2 files changed, 80 insertions(+)
 
 diff --git a/libavcodec/vulkan_encode_h264.c b/libavcodec/vulkan_encode_h264.c
-index 33a9b0a7b8f954b20ecc5c2c5d0adac6d2f3499c..f46c928dd539222927ef13a012d4aabfc6549354 100644
+index cdc1bd8aa86fec7ff9248f2bce33604a70fb9c55..5455ab02104c48613ba8d726138a1c62edbb9545 100644
 --- a/libavcodec/vulkan_encode_h264.c
 +++ b/libavcodec/vulkan_encode_h264.c
 @@ -38,8 +38,11 @@ enum UnitElems {
@@ -70,7 +70,7 @@ index 33a9b0a7b8f954b20ecc5c2c5d0adac6d2f3499c..f46c928dd539222927ef13a012d4aabf
      return 0;
  }
  
-@@ -1264,6 +1280,7 @@ static int write_extra_headers(AVCodecContext *avctx,
+@@ -1268,6 +1284,7 @@ static int write_extra_headers(AVCodecContext *avctx,
      VulkanEncodeH264Context *enc = avctx->priv_data;
      VulkanEncodeH264Picture  *hp = base_pic->codec_priv;
      CodedBitstreamFragment   *au = &enc->current_access_unit;
@@ -78,7 +78,7 @@ index 33a9b0a7b8f954b20ecc5c2c5d0adac6d2f3499c..f46c928dd539222927ef13a012d4aabf
  
      if (hp->units_needed & UNIT_AUD) {
          err = vulkan_encode_h264_add_nal(avctx, au, &enc->raw_aud);
-@@ -1310,6 +1327,27 @@ static int write_extra_headers(AVCodecContext *avctx,
+@@ -1314,6 +1331,27 @@ static int write_extra_headers(AVCodecContext *avctx,
              goto fail;
      }
  
@@ -106,7 +106,7 @@ index 33a9b0a7b8f954b20ecc5c2c5d0adac6d2f3499c..f46c928dd539222927ef13a012d4aabf
      if (hp->units_needed) {
          err = write_access_unit(avctx, data, data_len, au);
          if (err < 0)
-@@ -1623,6 +1661,8 @@ static const AVOption vulkan_encode_h264_options[] = {
+@@ -1640,6 +1678,8 @@ static const AVOption vulkan_encode_h264_options[] = {
          { "recovery",   "Include recovery points where appropriate", 0, AV_OPT_TYPE_CONST, { .i64 = UNIT_SEI_RECOVERY }, INT_MIN, INT_MAX, FLAGS, "units" },
          { "a53_cc",     "Include A/53 caption data", 0, AV_OPT_TYPE_CONST, { .i64 = UNIT_SEI_A53_CC }, INT_MIN, INT_MAX, FLAGS, "units" },
  
@@ -116,7 +116,7 @@ index 33a9b0a7b8f954b20ecc5c2c5d0adac6d2f3499c..f46c928dd539222927ef13a012d4aabf
  };
  
 diff --git a/libavcodec/vulkan_encode_h265.c b/libavcodec/vulkan_encode_h265.c
-index 98e0d7bc327b4f3decc90ad27cb1800a4cc6bb3f..c0c8a0aaa28ece8b3859b70234b788799e5461d4 100644
+index 539f31ff05d104cc53a3a47043f4e4aa61d39cb5..fd92fd85cee6a789bfffae91fa68b068ad18f18b 100644
 --- a/libavcodec/vulkan_encode_h265.c
 +++ b/libavcodec/vulkan_encode_h265.c
 @@ -36,8 +36,11 @@ enum UnitElems {
@@ -158,7 +158,7 @@ index 98e0d7bc327b4f3decc90ad27cb1800a4cc6bb3f..c0c8a0aaa28ece8b3859b70234b78879
      return 0;
  }
  
-@@ -1447,6 +1463,7 @@ static int write_extra_headers(AVCodecContext *avctx,
+@@ -1466,6 +1482,7 @@ static int write_extra_headers(AVCodecContext *avctx,
      VulkanEncodeH265Context *enc = avctx->priv_data;
      VulkanEncodeH265Picture  *hp = base_pic->codec_priv;
      CodedBitstreamFragment   *au = &enc->current_access_unit;
@@ -166,7 +166,7 @@ index 98e0d7bc327b4f3decc90ad27cb1800a4cc6bb3f..c0c8a0aaa28ece8b3859b70234b78879
  
      if (hp->units_needed & UNIT_AUD) {
          err = vulkan_encode_h265_add_nal(avctx, au, &enc->raw_aud);
-@@ -1477,6 +1494,27 @@ static int write_extra_headers(AVCodecContext *avctx,
+@@ -1496,6 +1513,27 @@ static int write_extra_headers(AVCodecContext *avctx,
              goto fail;
      }
  
@@ -194,7 +194,7 @@ index 98e0d7bc327b4f3decc90ad27cb1800a4cc6bb3f..c0c8a0aaa28ece8b3859b70234b78879
      if (hp->units_needed) {
          err = write_access_unit(avctx, data, data_len, au);
          if (err < 0)
-@@ -1755,6 +1793,8 @@ static const AVOption vulkan_encode_h265_options[] = {
+@@ -1780,6 +1818,8 @@ static const AVOption vulkan_encode_h265_options[] = {
          { "hdr",        "Include HDR metadata for mastering display colour volume and content light level information", 0, AV_OPT_TYPE_CONST, { .i64 = UNIT_SEI_MASTERING_DISPLAY | UNIT_SEI_CONTENT_LIGHT_LEVEL }, INT_MIN, INT_MAX, FLAGS, "units" },
          { "a53_cc",     "Include A/53 caption data", 0, AV_OPT_TYPE_CONST, { .i64 = UNIT_SEI_A53_CC }, INT_MIN, INT_MAX, FLAGS, "units" },
  

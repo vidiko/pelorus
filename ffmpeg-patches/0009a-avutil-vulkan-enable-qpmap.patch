@@ -17,10 +17,10 @@ feature as well as the extension
  3 files changed, 20 insertions(+)
 
 diff --git a/libavutil/hwcontext_vulkan.c b/libavutil/hwcontext_vulkan.c
-index f1c55773fec03fb62ff49329bdba288d6b57ffd4..aa17dbcc87e9652fa37d08461ccc8831c073b5b3 100644
+index eaddf7a28db63cf69eb5fbc3c893d4c75e6336fb..1089988ea86e17a4f43c295dadd23c310955bcc0 100644
 --- a/libavutil/hwcontext_vulkan.c
 +++ b/libavutil/hwcontext_vulkan.c
-@@ -109,6 +109,11 @@ typedef struct VulkanDeviceFeatures {
+@@ -124,6 +124,11 @@ typedef struct VulkanDeviceFeatures {
  #ifdef VK_KHR_video_encode_av1
      VkPhysicalDeviceVideoEncodeAV1FeaturesKHR av1_encode;
  #endif
@@ -32,7 +32,7 @@ index f1c55773fec03fb62ff49329bdba288d6b57ffd4..aa17dbcc87e9652fa37d08461ccc8831
  
      VkPhysicalDeviceShaderObjectFeaturesEXT shader_object;
      VkPhysicalDeviceCooperativeMatrixFeaturesKHR cooperative_matrix;
-@@ -279,6 +284,11 @@ static void device_features_init(AVHWDeviceContext *ctx, VulkanDeviceFeatures *f
+@@ -316,6 +321,11 @@ static void device_features_init(AVHWDeviceContext *ctx, VulkanDeviceFeatures *f
      FF_VK_STRUCT_EXT(s, &feats->device, &feats->av1_encode, FF_VK_EXT_VIDEO_ENCODE_AV1,
                       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_ENCODE_AV1_FEATURES_KHR);
  #endif
@@ -44,7 +44,7 @@ index f1c55773fec03fb62ff49329bdba288d6b57ffd4..aa17dbcc87e9652fa37d08461ccc8831
  
      FF_VK_STRUCT_EXT(s, &feats->device, &feats->shader_object, FF_VK_EXT_SHADER_OBJECT,
                       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OBJECT_FEATURES_EXT);
-@@ -382,6 +392,9 @@ static void device_features_copy_needed(VulkanDeviceFeatures *dst, VulkanDeviceF
+@@ -422,6 +432,9 @@ static void device_features_copy_needed(VulkanDeviceFeatures *dst, VulkanDeviceF
  #ifdef VK_KHR_video_encode_av1
      COPY_VAL(av1_encode.videoEncodeAV1);
  #endif
@@ -54,7 +54,7 @@ index f1c55773fec03fb62ff49329bdba288d6b57ffd4..aa17dbcc87e9652fa37d08461ccc8831
  
      COPY_VAL(shader_object.shaderObject);
  
-@@ -755,6 +768,9 @@ static const VulkanOptExtension optional_device_exts[] = {
+@@ -829,6 +842,9 @@ static const VulkanOptExtension optional_device_exts[] = {
  #endif
  #ifdef VK_KHR_video_encode_av1
      { VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME,                 FF_VK_EXT_VIDEO_ENCODE_AV1       },
@@ -65,10 +65,10 @@ index f1c55773fec03fb62ff49329bdba288d6b57ffd4..aa17dbcc87e9652fa37d08461ccc8831
      { VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME,                 FF_VK_EXT_VIDEO_DECODE_AV1       },
  };
 diff --git a/libavutil/vulkan_functions.h b/libavutil/vulkan_functions.h
-index 86dff046b2a17efaa19876d8364d7733af3f6808..04b8aeb97bc613adc732dc7830c6aef3f8fc4ea4 100644
+index 90512691f99edb1afb126e3507fccc834e758c72..5df9ea7e6e0dc9f2a51e3c22ac39f836a53fa5b7 100644
 --- a/libavutil/vulkan_functions.h
 +++ b/libavutil/vulkan_functions.h
-@@ -70,6 +70,7 @@ typedef uint64_t FFVulkanExtensions;
+@@ -74,6 +74,7 @@ typedef uint64_t FFVulkanExtensions;
  #define FF_VK_EXT_VIDEO_ENCODE_H264      (1ULL << 51) /* VK_KHR_video_encode_h264 */
  #define FF_VK_EXT_VIDEO_ENCODE_H265      (1ULL << 52) /* VK_KHR_video_encode_h265 */
  #define FF_VK_EXT_VIDEO_ENCODE_AV1       (1ULL << 53) /* VK_KHR_video_encode_av1 */
@@ -77,10 +77,10 @@ index 86dff046b2a17efaa19876d8364d7733af3f6808..04b8aeb97bc613adc732dc7830c6aef3
  #define FF_VK_EXT_PORTABILITY_SUBSET     (1ULL << 62)
  #define FF_VK_EXT_NO_FLAG                (1ULL << 63)
 diff --git a/libavutil/vulkan_loader.h b/libavutil/vulkan_loader.h
-index 7ea359b6cdca6db2e18139c3e13f4efc71360be3..4b6cd3a672bd6a23415399f4111357e306d4a2e2 100644
+index d4be1ffb9b7d46fe1cfc7e8479e4e3e098c0467e..61a6785912535cbe07203a2fedda562ca8488e24 100644
 --- a/libavutil/vulkan_loader.h
 +++ b/libavutil/vulkan_loader.h
-@@ -96,6 +96,9 @@ static inline uint64_t ff_vk_extensions_to_mask(const char * const *extensions,
+@@ -105,6 +105,9 @@ static inline uint64_t ff_vk_extensions_to_mask(const char * const *extensions,
  #ifdef VK_KHR_video_encode_av1
          { VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME,          FF_VK_EXT_VIDEO_ENCODE_AV1       },
  #endif
