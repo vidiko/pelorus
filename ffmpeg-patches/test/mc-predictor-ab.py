@@ -61,13 +61,25 @@ def argv_for(
     output cap (-frames:v) let showinfo print one frame past it.
     """
     return ffmpeg_argv(binary) + [
-        "-hide_banner", "-nostdin", "-nostats", "-v", "info",
-        "-init_hw_device", f"vulkan=pelorus_vk:{device}",
-        "-filter_hw_device", "pelorus_vk",
-        "-f", "lavfi", "-i", f"{source},trim=end_frame={frames}",
-        "-vf", f"format=yuv420p,hwupload,pelorus_mc_vulkan=meta=1:{options},showinfo",
-        "-f", "null", "-",
-    ]  # fmt: skip
+        "-hide_banner",
+        "-nostdin",
+        "-nostats",
+        "-v",
+        "info",
+        "-init_hw_device",
+        f"vulkan=pelorus_vk:{device}",
+        "-filter_hw_device",
+        "pelorus_vk",
+        "-f",
+        "lavfi",
+        "-i",
+        f"{source},trim=end_frame={frames}",
+        "-vf",
+        f"format=yuv420p,hwupload,pelorus_mc_vulkan=meta=1:{options},showinfo",
+        "-f",
+        "null",
+        "-",
+    ]
 
 
 def env_for(binary: Path) -> dict[str, str]:
