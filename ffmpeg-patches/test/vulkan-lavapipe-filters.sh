@@ -14,8 +14,10 @@
 #
 # --soak (issue #466): each config in SOAK_TABLE (the nine compute filters,
 # denoise without its ring, mc with meta=0 and no host wait, the mc -> denoise
-# side-data chain) runs a short (SOAK_WARMUP) and a long (SOAK_FRAMES) 320x180 sequence under validation. The denoise causal ring holds frame refs across
-# calls, so a missed unref only shows after many frames. A config fails on:
+# side-data chain) runs a short (SOAK_WARMUP) and a long (SOAK_FRAMES)
+# 320x180 sequence under validation. The denoise causal ring holds frame
+# refs across calls, so a missed unref only shows after many frames. A
+# config fails on:
 #   - maxrss growth long - short > SOAK_RSS_MIB (on lavapipe device memory is
 #     host memory, so a leaked frame grows RSS like a leaked host buffer);
 #   - a stall past SOAK_TIMEOUT (frame or pool leak that blocks the graph);

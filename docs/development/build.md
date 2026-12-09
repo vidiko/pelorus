@@ -142,9 +142,10 @@ twice at 320x180 under validation, 300 frames and then 3000 frames. The table
 holds the nine compute filters, `pelorus_denoise_vulkan` with and without its
 causal frame ring, `pelorus_mc_vulkan` with `meta=0` (the GPU predictor pass
 with no host wait, [ADR-0260](../adr/0260-mc-gpu-predictors.md)), and the
-`pelorus_mc_vulkan` to `pelorus_denoise_vulkan` side-data chain. The source is cut with `trim`, so every frame drains through
-the graph at end of stream. Each run needs an executable coreutils `timeout`
-on `PATH`. A config fails when:
+`pelorus_mc_vulkan` to `pelorus_denoise_vulkan` side-data chain. The source
+is cut with `trim`, so every frame drains through the graph at end of
+stream. Each run needs an executable coreutils `timeout` on `PATH`. A
+config fails when:
 
 - `bench: maxrss` grows by more than `SOAK_RSS_MIB` (default 16 MiB) from the
   short to the long run. On lavapipe, device memory is host memory, so a frame
