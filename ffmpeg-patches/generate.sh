@@ -271,13 +271,18 @@ def ins_after(path, anchor, line):
     assert line.strip() not in t, f"already present in {path}: {line!r}"
     p.write_text(t.replace(anchor, anchor + line, 1))
 
+# The libpelorus probes sit right after FFmpeg's libvmaf check. FFmpeg n9.1
+# (179d083493) made that check one three-line statement, so the anchor is the
+# line that follows it, the same before and after that commit: inserting before
+# it puts the probes in the same place on both bases, and the output for the
+# older base stays byte-identical.
+AFTER_LIBVMAF = ('enabled libvo_amrwbenc    && { check_pkg_config libvo_amrwbenc '
+                 'vo-amrwbenc vo-amrwbenc/enc_if.h E_IF_init ||\n')
+
 # libpelorus is not an FFmpeg config component and therefore must not appear in
 # _deps. The guarded probe hard-errors if it is missing, while the symbolic
 # per-filter extralibs entry closes both executable links and libavfilter.pc's
 # static link metadata.
-LVMAF_CUDA = ('enabled libvmaf           && check_pkg_config libvmaf_cuda '
-              '"libvmaf >= 2.0.0" libvmaf_cuda.h vmaf_cuda_state_init\n')
-
 def libpelorus_link(name):
     return (f'{name}_filter_extralibs="libpelorus_extralibs"\n'
             f'enabled {name}_filter && require_pkg_config libpelorus '
@@ -293,8 +298,8 @@ if which == 'deband':
     ins_after("configure",
               'overlay_vulkan_filter_deps="vulkan spirv_compiler"\n',
               'pelorus_deband_vulkan_filter_deps="vulkan spirv_compiler"\n')
-    ins_after("configure", LVMAF_CUDA,
-              libpelorus_link("pelorus_deband_vulkan"))
+    ins_before("configure", AFTER_LIBVMAF,
+               libpelorus_link("pelorus_deband_vulkan"))
 elif which == 'analyze':
     # analyze sorts before deband alphabetically; insert ahead of it.
     ins_before("libavfilter/allfilters.c",
