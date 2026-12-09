@@ -30,13 +30,13 @@ Every frame of `pelorus_mc_vulkan`, even with `meta=0`, submitted a compute comm
 | --- | --- | --- | --- |
 | Keep host predictors | No new shader | Every frame waits (status quo) | That wait is the problem |
 | Atomic sums inside the search | No extra dispatch | Int32 overflows past about 2.09 million blocks (2^31/1026) | A fix needs 64-bit atomics (`shaderInt64` + `shaderBufferInt64Atomics`), a new device requirement |
-| One-workgroup pass | Constant cost, no host wait, no new device requirement | One extra dispatch and two barriers per frame | Chosen |
+| One-workgroup pass | Constant cost, no host wait, no new device requirement | One extra dispatch and one extra barrier per frame (with `meta=0` it takes the place of the host-read barrier) | Chosen |
 | Fold the reduction into the next search | No extra dispatch | Every search workgroup re-reduces the whole field | Cost grows with blocks squared |
 
 ## Consequences
 
 - **Positive**: `meta=0` eliminates the per-frame host wait, copy, and barrier. The host oracle `pel_mc_build_predictors` stays as the mc-stats fast test reference; `ffmpeg-patches/test/mc-predictor-ab.py` checks on a device that every frame's Pelorus blob is byte-identical to a build of master without the pass.
-- **Negative**: one extra dispatch and two barriers per frame; in-flight execs pin frames up to the exec pool size, so fixed decoder pools may need `-extra_hw_frames` (zero-copy audit G8 in [research 0172](../research/0172-zero-copy-audit.md)).
+- **Negative**: one extra dispatch and one extra barrier per frame (with `meta=0` it takes the place of the host-read barrier); in-flight execs pin frames up to the exec pool size, so fixed decoder pools may need `-extra_hw_frames` (zero-copy audit G8 in [research 0172](../research/0172-zero-copy-audit.md)).
 - **Neutral**: follow-ups 3B-2 (hand the field to `pelorus_denoise_vulkan=mc=1` on the GPU) and 3B-3 (deferred `meta=1` readback) remain open.
 
 ## References

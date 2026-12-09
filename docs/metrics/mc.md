@@ -35,7 +35,8 @@ A GPU adaptation of FFmpeg's block-matching EPZS
   - the **zero MV** (static / locked-off content),
   - the previous frame's **global-motion MV** (camera pan / move),
   - the **collocated previous-frame block MV** (temporal continuity — a
-    persistent MV SSBO ping-ponged frame to frame).
+    persistent device-local MV buffer that the predictor pass rewrites in place
+    after each search).
 - **Why no spatial predictors.** A serial CPU EPZS also seeds from the current
   frame's left/top neighbour MVs. On the GPU every block runs concurrently, so
   reading a neighbour block's result mid-dispatch is a cross-workgroup data race;
@@ -102,6 +103,13 @@ counting scan (BUG-014).
 | `search` | 24 | 1–256 | max search radius per axis in luma pixels |
 | `meta` | on | bool | attach the `PEL_SEC_MOTION` interop section (the MV field + scalars); off, the filter never waits for the GPU or reads back |
 
+With `meta=0` the filter attaches no side data, so `pelorus_denoise_vulkan=mc=1`,
+`pelorus_scenecut` and `-pelorus_me_hints` receive no motion data; the search
+still runs on the GPU (the lavapipe soak row `mc_meta0` covers that mode).
+Without the per-frame wait, each command buffer in flight keeps its input and
+reference frame until the filter reuses it, so a fixed decoder pool needs room
+for those frames too ([frames the filters keep](../usage/ffmpeg.md#frames-the-filters-keep--extra_hw_frames)).
+
 `bsize` and `search` are device-agnostic — the same pipeline serves every block
 size (the workgroup is `32 × 32`; lanes past `bsize` contribute 0), so the filter
 is a product for any Vulkan GPU, not tuned to one device.
@@ -111,6 +119,8 @@ is a product for any Vulkan GPU, not tuned to one device.
 Accepts planar and semi-planar YUV at 4:2:0, 4:2:2 and 4:4:4 with 8, 10, 12 or 16 bits, plus `yuva420p`. Any other software layout stops the graph at configuration with `pelorus_mc_vulkan: input format <name> is not supported; supported: <list>`; convert first, for example with `scale_vulkan=format=nv12` ([Input formats and interlacing](../backends/vulkan.md#input-formats-and-interlacing), [ADR-0201](../adr/0201-vulkan-input-format-allow-list.md)).
 
 Interlaced frames (`AV_FRAME_FLAG_INTERLACED`) are refused with `EINVAL`, because the filter reads neighbouring rows, which belong to the other field. Deinterlace first (`bwdif_vulkan`), or mark frames that are progressive with `setfield=prog`.
+
+A block grid above 2^26 blocks is refused with `EINVAL` and the log line `... block grid (bsize B, frame WxH) exceeds the predictor pass limit of 67108864 blocks`, because the predictor pass reduces the field exactly in 32-bit integers only up to that size ([ADR-0260](../adr/0260-mc-gpu-predictors.md)). Real frames stay far below it: 16384x16384 at `bsize=8` is 2^22 blocks.
 
 ## Pipeline placement
 
