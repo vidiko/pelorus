@@ -49,18 +49,22 @@ BARE_REPO = re.compile(r"(?<![\w./-])vmafx/pelorus(?!\w)", re.IGNORECASE)
 # syntax, sit in grouping parentheses, stand on either side of the
 # comparison, or be an argument of a string function. A shell test of
 # $GITHUB_REPOSITORY against a typed name is the same gate.
+# Match doubled quotes in YAML single-quoted scalars directly so offsets stay intact.
 _REPO_CONTEXT = (
     r"github(?:\.repository(?:_owner)?\b"
-    r"|\[\s*'repository(?:_owner)?'\s*\]"
+    r"|\[\s*'{1,2}repository(?:_owner)?'{1,2}\s*\]"
     r"|\.event\.repository\.(?:full_name|name|owner\.login)\b)"
 )
 _GROUPED = rf"\(*\s*{_REPO_CONTEXT}\s*\)*"
-_LITERAL = r"\(*\s*'[^'\n]*'\s*\)*"
+_LITERAL = r"\(*\s*(?:''[^'\n]*''|'[^'\n]*')\s*\)*"
+# Require a whole name so a literal prefix such as vidiko/$PROJECT cannot match.
+_SHELL_LITERAL = r"""(?P<quote>''|["']?)[\w./-]+(?P=quote)(?=["']?(?:\s|$|[;&|)]))"""
 REPO_NAME_GATE = re.compile(
     rf"{_GROUPED}\s*[!=]=\s*{_LITERAL}"
     rf"|{_LITERAL}\s*[!=]=\s*{_GROUPED}"
     rf"|(?:contains|startsWith|endsWith)\(\s*{_GROUPED}\s*,\s*'"
-    r"|\$\{?GITHUB_REPOSITORY(?:_OWNER)?\}?[\"']?\s*(?:==?|!=)\s*[\"']",
+    r"|\$\{?GITHUB_REPOSITORY(?:_OWNER)?\}?[\"']?\s*(?:==?|!=)\s*"
+    rf"{_SHELL_LITERAL}",
     re.IGNORECASE,
 )
 
@@ -292,6 +296,22 @@ _SELF_CASES: tuple[
         ".github/workflows/render.yml:1: found repository-name gate",
     ),
     (
+        "single-quoted YAML index gate",
+        {".github/workflows/render.yml": "if: 'github[''repository''] == ''vidiko/pelorus'''\n"},
+        {},
+        False,
+        ".github/workflows/render.yml:1: found repository-name gate",
+    ),
+    (
+        "single-quoted YAML setting comparison",
+        {
+            ".github/workflows/render.yml": "if: 'github[''repository''] == vars.EXPECTED'\n"
+        },
+        {},
+        False,
+        None,
+    ),
+    (
         "owner gate",
         {".github/workflows/render.yml": "if: github.repository_owner == 'vidiko'\n"},
         {},
@@ -347,6 +367,36 @@ _SELF_CASES: tuple[
         {},
         False,
         ".github/workflows/render.yml:1: found repository-name gate",
+    ),
+    (
+        "shell variable comparison",
+        {
+            ".github/workflows/render.yml": '[ "$GITHUB_REPOSITORY" = "$EXPECTED_REPOSITORY" ]\n'
+        },
+        {},
+        False,
+        None,
+    ),
+    (
+        "bare shell literal",
+        {".github/workflows/render.yml": 'run: test "$GITHUB_REPOSITORY" = vidiko/pelorus\n'},
+        {},
+        False,
+        ".github/workflows/render.yml:1: found repository-name gate",
+    ),
+    (
+        "shell expansions",
+        {
+            ".github/workflows/render.yml": (
+                "run: |\n"
+                '  [ "$GITHUB_REPOSITORY" = ${EXPECTED_REPOSITORY} ]\n'
+                '  [ "$GITHUB_REPOSITORY" = "$(expected_repo)" ]\n'
+                '  [ "$GITHUB_REPOSITORY" = vidiko/$PROJECT ]\n'
+            )
+        },
+        {},
+        False,
+        None,
     ),
     (
         "owner id is no name gate",
