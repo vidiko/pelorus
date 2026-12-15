@@ -20,8 +20,8 @@ Every frame of `pelorus_mc_vulkan`, even with `meta=0`, submitted a compute comm
 5. The search reads `gpred` from binding 6 instead of push constants; the push block shrinks from 40 to 32 bytes.
 6. The reduction uses a fixed-order int32 quotient/remainder fold of 256 partials with no atomics, matching the host `lround` form; the arithmetic model is checked by `scripts/test-mc-pred-arith.py`.
 7. Grids above `PEL_MC_PRED_MAX_BLOCKS` (2^26; largest real grid 16384×16384 at bsize 8 = 2^22) are refused with `AVERROR(EINVAL)` and a log line.
-8. `meta=0` incurs no host-read barrier, no host wait, and no copy; `meta=1` still waits once per frame for the side data.
-9. Frame ordering needs no host wait: frame N+1's exec waits on the timeline semaphore of its reference frame, frame N, which frame N's exec signals when it completes, after its predictor dispatch.
+8. `meta=0` incurs no host-read barrier, no per-frame host wait, and no copy; `meta=1` still waits once per frame for the side data. With `meta=0` the host can still block in `ff_vk_exec_start` when it reuses an exec context whose last submission is unfinished, and uninit drains pending work.
+9. Frame ordering needs no per-frame host wait: frame N+1's exec waits on the timeline semaphore of its reference frame, frame N, which frame N's exec signals when it completes, after its predictor dispatch.
 10. Each exec holds its own reference to the five buffers (`ff_vk_exec_add_dep_buf`, ref 1), released when the exec context is reused, waited, or freed.
 
 ## Alternatives considered
@@ -35,12 +35,13 @@ Every frame of `pelorus_mc_vulkan`, even with `meta=0`, submitted a compute comm
 
 ## Consequences
 
-- **Positive**: `meta=0` eliminates the per-frame host wait, copy, and barrier. The host oracle `pel_mc_build_predictors` stays as the mc-stats fast test reference; `ffmpeg-patches/test/mc-predictor-ab.py` checks on a device that every frame's Pelorus blob is byte-identical to a build of master without the pass.
+- **Positive**: `meta=0` eliminates the per-frame host wait, copy, and barrier (exec-context reuse can still block, decision 8). The host oracle `pel_mc_build_predictors` stays as the mc-stats fast test reference; `ffmpeg-patches/test/mc-predictor-ab.py` checks on a device that every frame's Pelorus blob is byte-identical to a build of master without the pass.
 - **Negative**: one extra dispatch and one extra barrier per frame (with `meta=0` it takes the place of the host-read barrier); in-flight execs pin frames up to the exec pool size, so fixed decoder pools may need `-extra_hw_frames` (zero-copy audit G8 in [research 0172](../research/0172-zero-copy-audit.md)).
 - **Neutral**: follow-ups 3B-2 (hand the field to `pelorus_denoise_vulkan=mc=1` on the GPU) and 3B-3 (deferred `meta=1` readback) remain open.
 
 ## References
 
+- Source: `req` (paraphrased, 2026-12-07, controller order `rank-dispatch-20261207-0831-pelorus`, frontier rank): take issue #109 slice 3B-1, compute the motion-search predictors on the GPU so `meta=0` needs no per-frame host round trip.
 - Issue #109.
 - [ADR-0222: device-local storage buffers](0222-device-local-storage-buffers.md).
 - [ADR-0255: mapped-memory host reads](0255-mapped-memory-host-reads.md).

@@ -84,9 +84,12 @@ unchanged, and the search read them as whole pixels, four times too far
 
 ### Host-side cost
 
-With `meta=0` the host neither waits for the GPU nor reads anything back: the
+With `meta=0` the host skips the per-frame wait and reads nothing back: the
 predictors never leave the device, and the next frame is ordered after the
-predictor pass by its reference frame's timeline semaphore. With `meta=1` the
+predictor pass by its reference frame's timeline semaphore. The host can still
+block when it reuses a command buffer whose last submission has not finished
+(`ff_vk_exec_start` waits on that buffer's fence), and closing the filter
+drains the pending work. With `meta=1` the
 host waits once per frame for the side data, then copies the MV and SAD buffers
 out of device-local mapped memory with one sequential copy per buffer. The
 frame scalars and the confidence grid then read cached host memory. The copy
@@ -101,11 +104,12 @@ counting scan (BUG-014).
 | --- | --- | --- | --- |
 | `bsize` | 16 | 8–32 | motion-estimation block edge in luma pixels |
 | `search` | 24 | 1–256 | max search radius per axis in luma pixels |
-| `meta` | on | bool | attach the `PEL_SEC_MOTION` interop section (the MV field + scalars); off, the filter never waits for the GPU or reads back |
+| `meta` | on | bool | attach the `PEL_SEC_MOTION` interop section (the MV field + scalars); off, the filter skips the per-frame wait and reads nothing back |
 
-With `meta=0` the filter attaches no side data, so `pelorus_denoise_vulkan=mc=1`,
-`pelorus_scenecut` and `-pelorus_me_hints` receive no motion data; the search
-still runs on the GPU (the lavapipe soak row `mc_meta0` covers that mode).
+With `meta=0` this instance attaches no new motion data; motion data an earlier
+`pelorus_mc_vulkan=meta=1` attached passes through on the frame and stays
+available to `pelorus_denoise_vulkan=mc=1`, `pelorus_scenecut` and
+`-pelorus_me_hints`. The search still runs on the GPU (the lavapipe soak row `mc_meta0` covers that mode).
 Without the per-frame wait, each command buffer in flight keeps its input and
 reference frame until the filter reuses it, so a fixed decoder pool needs room
 for those frames too ([frames the filters keep](../usage/ffmpeg.md#frames-the-filters-keep--extra_hw_frames)).

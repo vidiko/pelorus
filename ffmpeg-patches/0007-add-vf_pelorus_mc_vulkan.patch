@@ -49,11 +49,11 @@ ADR: docs/adr/0116-pelorus-mc.md
  libavfilter/Makefile                         |    1 +
  libavfilter/allfilters.c                     |    1 +
  libavfilter/pelorus_mc_stats.h               |  164 +++
- libavfilter/vf_pelorus_mc_vulkan.c           | 1119 ++++++++++++++++++++
+ libavfilter/vf_pelorus_mc_vulkan.c           | 1128 ++++++++++++++++++++
  libavfilter/vulkan/Makefile                  |    2 +
  libavfilter/vulkan/pelorus_mc.comp.glsl      |  240 +++++
  libavfilter/vulkan/pelorus_mc_pred.comp.glsl |  170 +++
- 8 files changed, 1700 insertions(+)
+ 8 files changed, 1709 insertions(+)
 
 diff --git a/configure b/configure
 index ca410e098775c7ba9b7cd7e5774796f071c48511..33f7c8f665cd7a52b4d4c83e62cf4f70a6f91a4d 100755
@@ -272,10 +272,10 @@ index 0000000000000000000000000000000000000000..6608c8e877ae0ee3f8c9d8f47c93d538
 +#endif /* AVFILTER_PELORUS_MC_STATS_H */
 diff --git a/libavfilter/vf_pelorus_mc_vulkan.c b/libavfilter/vf_pelorus_mc_vulkan.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..a777c229b7b555deafb15c42c8e5208661d846d4
+index 0000000000000000000000000000000000000000..4a581710177557f37f5ea744d56687508b4cc915
 --- /dev/null
 +++ b/libavfilter/vf_pelorus_mc_vulkan.c
-@@ -0,0 +1,1119 @@
+@@ -0,0 +1,1128 @@
 +/*
 + * Copyright 2026 Lusoris
 + *
@@ -322,7 +322,9 @@ index 0000000000000000000000000000000000000000..a777c229b7b555deafb15c42c8e52086
 + * integer pel on the GPU and rewrites the next frame's predictors in the same
 + * command buffer (ADR-0260; the unit contract and the host oracle
 + * pel_mc_build_predictors() live in pelorus_mc_stats.h). With meta=0 nothing
-+ * is read back and the filter never waits on the GPU. Block-matching on raw pixels
++ * is read back and there is no per-frame wait; the host still blocks in
++ * ff_vk_exec_start() when it reuses an exec context whose last submission has
++ * not finished, and uninit drains the pending work. Block-matching on raw pixels
 + * matches grain as readily as motion (ADR-0113 found in-denoise raw-pixel MC
 + * noise-limited); the sub-pel refinement (ADR-0130) sharpens the field for a
 + * motion-compensated denoise consumer, which the winning-SAD per-block
@@ -928,8 +930,10 @@ index 0000000000000000000000000000000000000000..a777c229b7b555deafb15c42c8e52086
 +    FFVulkanFunctions *vk = &s->vkctx.vkfn;
 +    VkBufferMemoryBarrier2 buf_bar[2];
 +
-+    if (s->prevmv_clear)
-+        vk->CmdFillBuffer(exec->buf, ((FFVkBuffer *)s->prevmv_buf->data)->buf, 0, VK_WHOLE_SIZE, 0);
++    if (s->prevmv_clear) {
++        const FFVkBuffer *prevmv = (const FFVkBuffer *)s->prevmv_buf->data;
++        vk->CmdFillBuffer(exec->buf, prevmv->buf, 0, VK_WHOLE_SIZE, 0);
++    }
 +    buf_bar[0] =
 +        mc_buf_barrier(s->prevmv_buf, src_stage, src_access, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
 +                       VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
@@ -1094,7 +1098,8 @@ index 0000000000000000000000000000000000000000..a777c229b7b555deafb15c42c8e52086
 +/* Record and submit one frame's command buffer: the block search, then the
 + * predictor pass that rolls this frame's field into next frame's prev_mv and
 + * gpred on the GPU. Next frame's search is ordered after this pass by the
-+ * reference frame's timeline semaphore, so meta=0 never waits on the host.
++ * reference frame's timeline semaphore, so meta=0 adds no per-frame host wait
++ * (ff_vk_exec_start() still waits when it reuses an unfinished exec context).
 + * meta=1 waits here and the caller reads the three mapped spans handed back.
 + * The caller owns the returned references either way (the exec holds its
 + * own); for meta=0 it only unrefs them. */
@@ -1154,10 +1159,13 @@ index 0000000000000000000000000000000000000000..a777c229b7b555deafb15c42c8e52086
 +                        const AVBufferRef *mvy_ref, const AVBufferRef *sad_ref, int nblocks)
 +{
 +    const size_t bytes = (size_t)nblocks * sizeof(int32_t);
++    const FFVkBuffer *mvx = (const FFVkBuffer *)mvx_ref->data;
++    const FFVkBuffer *mvy = (const FFVkBuffer *)mvy_ref->data;
++    const FFVkBuffer *sad = (const FFVkBuffer *)sad_ref->data;
 +
-+    memcpy(s->mv_host, ((const FFVkBuffer *)mvx_ref->data)->mapped_mem, bytes);
-+    memcpy(s->mv_host + nblocks, ((const FFVkBuffer *)mvy_ref->data)->mapped_mem, bytes);
-+    memcpy(s->sad_host, ((const FFVkBuffer *)sad_ref->data)->mapped_mem, bytes);
++    memcpy(s->mv_host, mvx->mapped_mem, bytes);
++    memcpy(s->mv_host + nblocks, mvy->mapped_mem, bytes);
++    memcpy(s->sad_host, sad->mapped_mem, bytes);
 +}
 +
 +/* A persistent DEVICE_LOCAL-only storage buffer for the predictor state: only
@@ -1179,9 +1187,10 @@ index 0000000000000000000000000000000000000000..a777c229b7b555deafb15c42c8e52086
 +static int mc_ensure_predictor_state(PelorusMcVulkanContext *s, int nblocks)
 +{
 +    const size_t prev_bytes = (size_t)nblocks * 2 * sizeof(int32_t);
++    const FFVkBuffer *prevmv = s->prevmv_buf ? (const FFVkBuffer *)s->prevmv_buf->data : NULL;
 +    int err;
 +
-+    if (!s->prevmv_buf || ((FFVkBuffer *)s->prevmv_buf->data)->size < prev_bytes) {
++    if (!prevmv || prevmv->size < prev_bytes) {
 +        av_buffer_unref(&s->prevmv_buf);
 +        err = mc_alloc_persistent(s, &s->prevmv_pool, &s->prevmv_buf, prev_bytes);
 +        if (err < 0)
@@ -1273,9 +1282,9 @@ index 0000000000000000000000000000000000000000..a777c229b7b555deafb15c42c8e52086
 +    av_frame_free(&s->prev);
 +    s->prev = next_ref;
 +
-+    /* With meta=0 nothing is read back and the filter never waits on the GPU:
-+     * the predictors stay on the device, and the exec holds its own references
-+     * to the buffers released below. */
++    /* With meta=0 nothing is read back and there is no per-frame wait: the
++     * predictors stay on the device, and the exec holds its own references to
++     * the buffers released below. */
 +    if (s->meta) {
 +        mc_snapshot(s, mvx_ref, mvy_ref, sad_ref, nblocks);
 +        err = attach_motion(s, in, s->mv_host, s->mv_host + nblocks, s->sad_host, nblocks);

@@ -260,14 +260,19 @@ chain keeps, so the decoder pool has room for them:
 
 ```bash
 ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk \
-       -hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan -extra_hw_frames 4 \
+       -hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan -extra_hw_frames 7 \
        -i input.mkv \
        -vf "pelorus_mc_vulkan=meta=1,pelorus_denoise_vulkan=prev=3:mc=1" \
        -c:v hevc_vulkan -qp 28 out.mkv
 ```
 
-Verified (RTX 4090, exit code 0, 120 frames; `mc` 1 + `prev=3` = 4). Starvation
-without the option was not reproduced: the same chain behind VAAPI decode on
+The filter state alone is `mc` 1 + `prev=3` = 4 frames. `pelorus_denoise_vulkan`
+runs at its default `meta=0` here, so its in-flight command buffers keep frames
+too: with one compute queue, four command buffers that each read the current
+frame and the three before it span seven distinct frames until reuse, hence 7.
+Count four command buffers per compute queue on devices with more queues. An
+earlier run of this chain with `-extra_hw_frames 4` completed (RTX 4090, exit
+code 0, 120 frames). Starvation without the option was not reproduced: the same chain behind VAAPI decode on
 the Arc A380 and NVDEC with `mc` ran to completion without it, so the option is
 a safeguard sized by the table, not a measured fix.
 
