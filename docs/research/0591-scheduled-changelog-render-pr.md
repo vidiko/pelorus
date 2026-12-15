@@ -68,7 +68,7 @@ The scheduled changelog render workflow (`.github/workflows/changelog-render-pr.
 | Build config regression R9: opener step removed | rejected with `missing opener step` |
 | Build config regression R9b: settings step removed | rejected with `missing settings step` |
 | Build config regression R10: `continue-on-error: true` on opener | rejected with `step must not set continue-on-error` |
-| Build config regression R11: job `if:` dropped | rejected with `render job must set if: github.repository == 'VMAFx/pelorus'` |
+| Build config regression R11: job `if:` dropped | rejected with `render job must set if: vars.RELEASE_BOT_CLIENT_ID != ''` (the repository-name gate it replaced went false after the move to `vidiko/pelorus`) |
 | Build config regression R12: `permissions: write-all` | rejected with `top-level permissions must be exactly contents: read` |
 | Build config regression R13: mint step `if:` changed to `always()` | rejected with `mint step must carry the exact if: condition` |
 | Build config regression R14: opener step moved before mint | rejected with `steps must be in order checkout < decide < settings < mint < opener` |
