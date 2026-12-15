@@ -244,9 +244,9 @@ value in a recipe disagrees. A chain that holds frames in both filters needs the
 sum.
 
 The table counts frames a filter keeps in its own state. A frame also stays
-referenced while GPU work that reads it is in flight: a filter that does not
-wait for its command buffer keeps the frames that buffer reads until it reuses
-the buffer, up to four command buffers per queue of the compute queue family
+referenced while GPU work that reads it is in flight: a filter that skips the
+per-frame wait for its command buffer keeps the frames that buffer reads until
+it reuses the buffer, up to four command buffers per queue of the compute queue family
 FFmpeg uses, so the count depends on the device. That applies to
 `pelorus_deband_vulkan`, `pelorus_dehalo_vulkan`, `pelorus_deblock_vulkan`,
 `pelorus_aa_vulkan`, `pelorus_borderfix_vulkan`, `pelorus_denoise_vulkan` at its
