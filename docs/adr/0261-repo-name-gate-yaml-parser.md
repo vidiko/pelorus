@@ -34,6 +34,7 @@ Use PyYAML's `yaml.compose` with a `SafeLoader` subclass in [the checker](../../
 
 ## References
 
-- Source order `pelorus-659-split-20261215` (2026-12-15, review findings and linter comparison, paraphrased).
+- Source: `req` (paraphrased; order pelorus-659-split-20261215, 2026-12-15): split the repository-name gate fix; read workflow files with a YAML parser and expression tokens instead of line patterns.
+- Pull request #659; CodeRabbit review 6359711807.
 - [ADR-0252](0252-scheduled-changelog-render-pull-request.md) covers scheduled changelog rendering.
 - [ADR-0243](0243-ruff-zizmor-local-gate.md) covers local workflow linting.

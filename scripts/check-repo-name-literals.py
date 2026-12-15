@@ -27,6 +27,7 @@ import string
 import subprocess  # nosec B404 - fixed git argv, no shell, explicit deadline
 import sys
 import tempfile
+import textwrap
 from collections.abc import Iterator
 from typing import NamedTuple
 
@@ -61,7 +62,11 @@ IDENTITIES = {
     "github.event.repository.full_name",
     "github.event.repository.owner.login",
     "github.event.pull_request.head.repo.full_name",
+    "github.event.pull_request.head.repo.name",
+    "github.event.pull_request.head.repo.owner.login",
     "github.event.pull_request.base.repo.full_name",
+    "github.event.pull_request.base.repo.name",
+    "github.event.pull_request.base.repo.owner.login",
 }
 RENDERERS = {"format", "join", "tojson"}
 FUNCTIONS = RENDERERS | {
@@ -157,25 +162,26 @@ def _token_end(text: str, start: int) -> int:
     raise ValueError(f"unexpected character {char!r}")
 
 
-def _expressions(text: str, implicit: bool) -> Iterator[list[Token]]:
+def _expressions(text: str, implicit: bool) -> Iterator[tuple[int, int, list[Token]]]:
     """Read an implicit if condition or each interpolation up to its unquoted close."""
     if not implicit and "${{" not in text:
         return
     wrapped = not implicit or text.lstrip().startswith("${{")
     inside = not wrapped
     tokens = []
-    end = 0
+    start = end = 0
     for pos, char in enumerate(text):
         if pos < end or char.isspace():
             continue
         if not inside:
             if text.startswith("${{", pos):
                 inside = True
+                start = pos
                 end = pos + 3
             elif implicit:
                 raise ValueError("text outside wrapped condition")
         elif wrapped and text.startswith("}}", pos):
-            yield tokens
+            yield start, pos + 2, tokens
             tokens = []
             inside = False
             end = pos + 2
@@ -185,7 +191,7 @@ def _expressions(text: str, implicit: bool) -> Iterator[list[Token]]:
     if inside and wrapped:
         raise ValueError("missing }}")
     if not wrapped:
-        yield tokens
+        yield 0, len(text), tokens
 
 
 def _terms(tokens: list[Token], function: str) -> Iterator[tuple[list[Token], bool]]:
@@ -278,9 +284,8 @@ def _close_group(
     return parent
 
 
-def _gate_offsets(tokens: list[Token], condition: bool) -> list[int]:
+def _expression_result(tokens: list[Token], gates: list[int]) -> Token:
     """Reduce groups, calls and indexes inside out with one stack frame per opener."""
-    gates = []
     stack = []
     current = []
     for token in tokens:
@@ -304,53 +309,131 @@ def _gate_offsets(tokens: list[Token], condition: bool) -> list[int]:
             current.append(token)
     if stack:
         raise ValueError("unclosed delimiter")
-    result = _reduce(current, "", gates)
-    if condition and result.identity is not None:
-        gates.append(result.identity)
-    return gates
+    return _reduce(current, "", gates)
 
 
-_SHELL_WORD = r"""(?:"[^"]*"|'[^']*'|[^\s"';&|()]+)"""
+_SHELL_WORD = r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"';&|()]+)"""
 _SHELL_TEST = re.compile(
-    r"(?:^|[;&|(])\s*(?:(?:if|elif|while|until|!)\s+)*"
-    rf"(?:\[\[?|\btest)\s+({_SHELL_WORD})\s+(?:==?|!=)\s+({_SHELL_WORD})(?=\s|$|[;&|)])",
+    r"\s*(?:(?:if|elif|while|until|!)\s+)*"
+    rf"(?:\[\[?|test)\s+({_SHELL_WORD})\s+(?:==?|!=)\s+({_SHELL_WORD})(?=\s|$|\))",
 )
 _SHELL_IDENTITY = re.compile(
     r"\$(?:GITHUB_REPOSITORY(?:_OWNER)?|\{GITHUB_REPOSITORY(?:_OWNER)?\})"
 )
 
 
-def _shell_offsets(text: str) -> Iterator[int]:
-    """Match whole test operands on one run line, in either order."""
+def _shell_commands(text: str) -> Iterator[tuple[int, int]]:
+    """Split only at unquoted, unescaped command boundaries in a run scalar."""
     start = 0
-    for line in text.splitlines(keepends=True):
-        for match in _SHELL_TEST.finditer(line):
-            for index in (1, 2):
-                context = match[index].strip('"')
-                literal = match[3 - index]
-                if _SHELL_IDENTITY.fullmatch(context) and "$" not in literal:
-                    yield start + match.start(index)
-        start += len(line)
+    quote = ""
+    escaped = comment = False
+    for pos, char in enumerate(text):
+        if comment:
+            if char != "\n":
+                continue
+            comment = False
+        elif escaped:
+            escaped = False
+            continue
+        elif char == "\\" and quote != "'":
+            escaped = True
+            continue
+        elif quote:
+            if char == quote:
+                quote = ""
+            continue
+        elif char in "\"'":
+            quote = char
+        elif char == "#" and (pos == start or text[pos - 1].isspace()):
+            comment = True
+        if char in "\n;&|(":
+            yield start, pos
+            start = pos + 1
+    yield start, len(text)
 
 
-def _scalars(root: yaml.Node) -> Iterator[tuple[str, yaml.ScalarNode]]:
-    """Expand each collection once, including mapping keys, even with cyclic aliases."""
-    stack = [("", root)]
+def _shell_offsets(text: str, identities: dict[tuple[int, int], int]) -> Iterator[int]:
+    """Recognize whole shell variables or interpolations opposite literal operands."""
+    for start, end in _shell_commands(text):
+        match = _SHELL_TEST.match(text, start, end)
+        if not match:
+            continue
+        for index in (1, 2):
+            if "$" in match[3 - index]:
+                continue
+            word = match[index]
+            left, right = match.span(index)
+            if _SHELL_IDENTITY.fullmatch(word.strip('"')):
+                yield left
+                continue
+            if word[0] in "\"'":
+                left, right = left + 1, right - 1
+            if (left, right) in identities:
+                yield identities[left, right]
+
+
+def _scalar_offsets(text: str, role: str) -> Iterator[int]:
+    """Check Actions expressions and keep their original spans for shell operands."""
+    gates = []
+    identities = {}
+    shell = list(text) if role == "run" else None
+    for start, end, tokens in _expressions(text, role == "if"):
+        result = _expression_result(tokens, gates)
+        if role == "if" and result.identity is not None:
+            gates.append(result.identity)
+        if shell is not None:
+            # One opaque expansion, preserving offsets and hiding Actions quoting.
+            shell[start:end] = "$" * (end - start)
+            if result.identity is not None:
+                identities[start, end] = result.identity
+    yield from gates
+    if shell is not None:
+        yield from _shell_offsets("".join(shell), identities)
+
+
+_YamlPath = tuple[str | int | None, ...]
+
+
+def _workflow_role(path: _YamlPath) -> str:
+    """Distinguish job and step conditions from data, including aliased mappings."""
+    match path:
+        case ("jobs", str(), "if") | ("jobs", str(), "steps", int(), "if"):
+            return "if"
+        case ("jobs",):
+            return "jobs"
+        case ("jobs", str()):
+            return "job"
+        case ("jobs", str(), "steps"):
+            return "steps"
+        case ("jobs", str(), "steps", int()):
+            return "step"
+        case (*_, "run"):
+            return "run"
+        case _:
+            return "data"
+
+
+def _scalars(root: yaml.Node) -> Iterator[tuple[_YamlPath, yaml.ScalarNode]]:
+    """Visit mapping keys as data and retain sequence indices in value paths."""
+    stack = [((), root)]
     seen = set()
-    # One pop for the root and one per child reference in each distinct collection.
+    # Each collection contributes its children at most once per workflow role.
     while stack:
-        role, node = stack.pop()
+        path, node = stack.pop()
         if isinstance(node, yaml.ScalarNode):
-            yield role, node
-        elif node not in seen:
-            seen.add(node)
-            if isinstance(node, yaml.MappingNode):
-                for key, value in node.value:
-                    stack.append(("", key))
-                    name = key.value if isinstance(key, yaml.ScalarNode) else ""
-                    stack.append((name, value))
-            else:
-                stack.extend(("", item) for item in node.value)
+            yield path, node
+            continue
+        visit = (node, _workflow_role(path))
+        if visit in seen:
+            continue
+        seen.add(visit)
+        if isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                name = key.value if isinstance(key, yaml.ScalarNode) else None
+                stack.append(((*path, name, None), key))
+                stack.append(((*path, name), value))
+        else:
+            stack.extend(((*path, i), item) for i, item in enumerate(node.value))
 
 
 def _source_line(node: yaml.ScalarNode, text: str, offset: int) -> int:
@@ -404,15 +487,14 @@ def _workflow_findings(content: str, path: str) -> list[str]:
     if root is None:
         return []
     findings = set()
-    for role, node in _scalars(root):
-        offsets = list(_shell_offsets(node.value)) if role == "run" else []
+    for location, node in _scalars(root):
         try:
-            for tokens in _expressions(node.value, role == "if"):
-                offsets.extend(_gate_offsets(tokens, role == "if"))
+            for offset in _scalar_offsets(node.value, _workflow_role(location)):
+                findings.add(
+                    (_source_line(node, content, offset), "repository-name gate")
+                )
         except ValueError as exc:
             findings.add((node.start_mark.line + 1, f"unreadable-expression {exc}"))
-        for offset in offsets:
-            findings.add((_source_line(node, content, offset), "repository-name gate"))
     return [f"{path}:{line}: {message}" for line, message in sorted(findings)]
 
 
@@ -597,6 +679,45 @@ _SELF_CASES: tuple[
 
 
 _GATE_CASES = (
+    ("head name", "if: github.event.pull_request.head.repo.name == 'pelorus'", 1),
+    ("base name", "if: github.event.pull_request.base.repo.name != 'pelorus'", 1),
+    (
+        "head owner",
+        "if: github.event.pull_request.head.repo.owner.login == 'vidiko'",
+        1,
+    ),
+    (
+        "base owner",
+        "if: github.event.pull_request.base.repo.owner.login == 'vidiko'",
+        1,
+    ),
+    (
+        "shell interpolation",
+        """steps:\n  - run: '[ "${{ github.repository }}" = "a/b" ]'""",
+        2,
+    ),
+    (
+        "reversed interpolation",
+        """steps:\n  - run: '[ "a/b" != "${{ github.repository_owner }}" ]'""",
+        2,
+    ),
+    (
+        "test after echo",
+        """steps:\n  - run: 'echo "x; y"; test "${{ github.repository }}" = a/b'""",
+        2,
+    ),
+    (
+        "unquoted interpolation",
+        "steps:\n  - run: '[[ ${{ github.event.repository.name }} == b ]]'",
+        2,
+    ),
+    ("bracket after echo", 'run: echo ok; [ "$GITHUB_REPOSITORY" = a/b ]', 1),
+    (
+        "explicit data gate",
+        """steps:\n  - with: {if: "${{ github.repository == 'a/b' }}"}""",
+        2,
+    ),
+    ("aliased step", "steps: [&step {if: github.repository}]\nextra: *step", 1),
     ("negated group", "if: !(github.repository == 'a/b')", 1),
     ("negated function", "if: !contains(github.repository, 'a/b')", 1),
     ("negated identity", "if: !github.repository", 1),
@@ -674,6 +795,31 @@ _GATE_CASES = (
 )
 
 _ALLOWED_CASES = (
+    (
+        "head name context",
+        "if: github.event.pull_request.head.repo.name == github.event.repository.name",
+    ),
+    (
+        "quoted test",
+        """steps:\n  - run: 'echo "a; [ ${{ github.repository }} = b ]"'""",
+    ),
+    ("single quoted test", """run: echo 'a && test $GITHUB_REPOSITORY = b '"""),
+    (
+        "quoted pipeline",
+        'run: echo "a || [ $GITHUB_REPOSITORY = b ] | [ $GITHUB_REPOSITORY = b ]"',
+    ),
+    ("escaped boundary", r"run: echo a\; test $GITHUB_REPOSITORY = b"),
+    ("escaped quote", r'run: echo "a\"; [ $GITHUB_REPOSITORY = b ]"'),
+    ("with if data", """steps:\n  - with: {if: "${{ github.repository }}"}"""),
+    ("env if data", "steps:\n  - env: {if: plain}"),
+    ("job env if data", "env: {if: github.repository == 'a/b'}"),
+    ("nested if data", "extra: {steps: [{if: github.repository}]}"),
+    (
+        "api interpolation",
+        "steps:\n  - run: 'gh api repos/${{ github.repository }}/pulls'",
+    ),
+    ("echo interpolation", 'run: echo "${{ github.repository }}"'),
+    ("shell contexts", 'run: test "${{ github.repository }}" = "${{ vars.EXPECTED }}"'),
     ("bare interpolation", 'env: {R: "${{ github.repository }}"}'),
     ("format argument", "env: {R: \"${{ format('repo {0}', github.repository) }}\"}"),
     ("nested render", 'env: {R: "${{ toJSON(join(github.repository)) }}"}'),
@@ -713,13 +859,25 @@ _ALLOWED_CASES = (
 )
 
 
+def _job(body: str) -> str:
+    """Place each snippet at a job path, preserving relative line numbers."""
+    return "jobs:\n  build:\n" + textwrap.indent(body, "    ")
+
+
 def _workflow_cases():
     """Exercise the parsed workflow path and require the specific diagnostic and line."""
     path = ".github/workflows/render.yaml"
+    yield "root if data", {path: "if: github.repository == 'a/b'"}, {}, False, None
     for label, body, line in _GATE_CASES:
-        yield label, {path: body}, {}, False, f"{path}:{line}: repository-name gate"
+        yield (
+            label,
+            {path: _job(body)},
+            {},
+            False,
+            f"{path}:{line + 2}: repository-name gate",
+        )
     for label, body in _ALLOWED_CASES:
-        yield label, {path: body}, {}, False, None
+        yield label, {path: _job(body)}, {}, False, None
     for label, body, reason in (
         ("unknown function", "if: foo(github.repository)", "unreadable-expression"),
         ("bad grouping", "if: (github.repository]", "unreadable-expression"),
@@ -738,7 +896,7 @@ def _workflow_cases():
         ),
         ("malformed YAML", "jobs: [}", "unreadable-yaml"),
     ):
-        yield label, {path: body}, {}, False, f"{path}:1: {reason}"
+        yield label, {path: _job(body)}, {}, False, f"{path}:3: {reason}"
 
 
 def _run_case(
