@@ -18,7 +18,8 @@ concurrency:
 jobs:
   render:
     name: Open the changelog render pull request
-    if: github.repository == 'VMAFx/pelorus'
+    # Runs where the release bot is configured; a fork has no such variable.
+    if: vars.RELEASE_BOT_CLIENT_ID != ''
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
