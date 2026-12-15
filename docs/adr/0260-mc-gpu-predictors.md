@@ -30,7 +30,7 @@ Every frame of `pelorus_mc_vulkan`, even with `meta=0`, submitted a compute comm
 | --- | --- | --- | --- |
 | Keep host predictors | No new shader | Every frame waits (status quo) | That wait is the problem |
 | Atomic sums inside the search | No extra dispatch | Int32 overflows past about 2.09 million blocks (2^31/1026) | A fix needs 64-bit atomics (`shaderInt64` + `shaderBufferInt64Atomics`), a new device requirement |
-| One-workgroup pass | Constant cost, no host wait, no new device requirement | One extra dispatch and one extra barrier per frame (with `meta=0` it takes the place of the host-read barrier) | Chosen |
+| One-workgroup pass | Constant cost, no per-frame host wait, no new device requirement | One extra dispatch and one extra barrier per frame (with `meta=0` it takes the place of the host-read barrier) | Chosen |
 | Fold the reduction into the next search | No extra dispatch | Every search workgroup re-reduces the whole field | Cost grows with blocks squared |
 
 ## Consequences

@@ -229,7 +229,8 @@ ffmpeg-patches/
 17. Mc predictors (ADR-0260): second shader `pelorus_mc_pred.comp.glsl`
     stays bit-exact with `pel_mc_build_predictors()`; proof
     `scripts/test-mc-pred-arith.py` + `test/mc-predictor-ab.py`. `meta=0`:
-    no host wait; next ref cloned before submit (ref semaphore orders pass).
+    no per-frame host wait (exec reuse may block); next ref cloned before
+    submit (ref semaphore orders pass).
 
 ## Required checks
 
