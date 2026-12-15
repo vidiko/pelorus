@@ -1,0 +1,1 @@
+- `scripts/check-repo-name-literals.py` now parses workflow YAML and Actions expressions to catch repository-name checks that can silently skip jobs after a rename. Comparisons with another context or shell variable still pass. The non-Windows fast suite requires PyYAML (`python3-yaml` on Debian and Ubuntu) ([ADR-0261](docs/adr/0261-repo-name-gate-yaml-parser.md), #659).
