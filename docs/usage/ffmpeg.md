@@ -243,11 +243,10 @@ The default is `prev=3`, `lookahead=0`; the maximum is `prev=4` and
 value in a recipe disagrees. A chain that holds frames in both filters needs the
 sum.
 
-The table counts frames a filter keeps in its own state. A frame also stays
-referenced while GPU work that reads it is in flight: a filter that skips the
-per-frame wait for its command buffer keeps the frames that buffer reads until
-it reuses the buffer, up to four command buffers per queue of the compute queue family
-FFmpeg uses, so the count depends on the device. That applies to
+The table counts frames a filter keeps in its own state. When a filter skips
+the per-frame wait, each command buffer also holds its input and output frames
+until reuse. FFmpeg uses four command buffers per compute queue, so the count
+depends on the device. This applies to
 `pelorus_deband_vulkan`, `pelorus_dehalo_vulkan`, `pelorus_deblock_vulkan`,
 `pelorus_aa_vulkan`, `pelorus_borderfix_vulkan`, `pelorus_denoise_vulkan` at its
 default `meta=0`, and `pelorus_mc_vulkan=meta=0`, which also keeps each command
@@ -255,26 +254,31 @@ buffer's reference frame ([ADR-0260](../adr/0260-mc-gpu-predictors.md)). The
 zero-copy audit tracks a pool-size check for these frames as gap G8
 ([research 0172](../research/0172-zero-copy-audit.md)).
 
-Pass `-extra_hw_frames N` before `-i` with N at least the number of frames the
-chain keeps, so the decoder pool has room for them:
+Pass `-extra_hw_frames N` before `-i` to reserve enough surfaces for all the
+distinct frames the chain keeps from the decoder pool.
 
 ```bash
 ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk \
-       -hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan -extra_hw_frames 7 \
-       -i input.mkv \
+       -hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan \
+       -extra_hw_frames 11 -i input.mkv \
        -vf "pelorus_mc_vulkan=meta=1,pelorus_denoise_vulkan=prev=3:mc=1" \
        -c:v hevc_vulkan -qp 28 out.mkv
 ```
 
-The filter state alone is `mc` 1 + `prev=3` = 4 frames. `pelorus_denoise_vulkan`
-runs at its default `meta=0` here, so its in-flight command buffers keep frames
-too: with one compute queue, four command buffers that each read the current
-frame and the three before it span seven distinct frames until reuse, hence 7.
-Count four command buffers per compute queue on devices with more queues. An
-earlier run of this chain with `-extra_hw_frames 4` completed (RTX 4090, exit
-code 0, 120 frames). Starvation without the option was not reproduced: the same chain behind VAAPI decode on
-the Arc A380 and NVDEC with `mc` ran to completion without it, so the option is
-a safeguard sized by the table, not a measured fix.
+Here `pelorus_denoise_vulkan` runs at its default `meta=0`. On one compute
+queue, its four command buffers each read the current input and the three
+before it (`prev=3`). These overlapping reads retain seven distinct input
+frames, including the frames in the filter state. Each buffer also holds one
+output frame. With the default `tiling=optimal`, denoise reuses the input
+frames context when it fits. In this Vulkan decode chain, all four outputs
+therefore come from the decoder pool. Allow 7 inputs + 4 outputs = 11 frames.
+Allow more frames on devices with more compute queues, counting four command
+buffers per queue.
+
+An earlier run with `-extra_hw_frames 4` completed on an RTX 4090 (exit code 0,
+120 frames). Tests without the option did not reproduce pool starvation. Both
+the same chain with VAAPI decode on the Arc A380 and the NVDEC run with `mc`
+completed without it. The option is a safeguard.
 
 ## AMF and Windows
 
