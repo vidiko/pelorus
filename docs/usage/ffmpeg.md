@@ -276,8 +276,12 @@ holds its input and output frames until reuse, with four command buffers per
 compute queue. At `prev=3`, each reads the current input and the three before
 it. On one queue, those overlapping reads keep seven distinct inputs in GPU
 memory, including the frames in the filter state. With the default
-`tiling=optimal`, the chain also holds four outputs in GPU memory, all from
-the input frames context.
+`tiling=optimal`, the chain also holds four outputs in GPU memory. FFmpeg's
+`ff_vk_filter_config_output()` in `libavfilter/vulkan_filter.c` reuses the
+input frames context for these outputs only if the size and pixel format
+match, tiling is non-linear, and the input passes Vulkan's format and usage
+checks, including storage and sampled image usage. Otherwise, the outputs
+come from a separate output pool.
 
 An earlier Vulkan decode run with `-extra_hw_frames 4` on an RTX 4090 completed
 120 frames with exit code 0. VAAPI decode on an Arc A380 with `mc` and
