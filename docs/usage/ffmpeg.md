@@ -224,9 +224,8 @@ N`) and QSV bitrate control needs `-extbrc 1` (see below).
 
 ## Frames the filters keep: `-extra_hw_frames`
 
-Two filters hold on to input frames after they have output them. Hardware
-decoders allocate a fixed pool of surfaces, so frames a filter keeps are
-surfaces the decoder cannot reuse.
+Two filters keep input frames in GPU memory for use on later frames.
+The table counts only the frames each filter keeps in its own state.
 
 <!-- gate: retained-frames -->
 
@@ -235,18 +234,16 @@ surfaces the decoder cannot reuse.
 | `pelorus_mc_vulkan` | the previous input frame, always | 1 | 1 |
 | `pelorus_denoise_vulkan` | `prev` earlier frames plus the held frame when `lookahead=1` | 3 | 5 |
 
-The default is `prev=3`, `lookahead=0`; the maximum is `prev=4` and
+The default is `prev=3`, `lookahead=0`. The maximum is `prev=4` and
 `lookahead=1`. `scripts/check-doc-recipes.py` reads the numbers from
 `PEL_DENOISE_MAX_PREV`, the option defaults in
 `vf_pelorus_denoise_vulkan.c` and the single `AVFrame *prev` of
-`vf_pelorus_mc_vulkan.c`, and fails when this table or an `-extra_hw_frames`
-value in a recipe disagrees. A chain that holds frames in both filters needs the
-sum.
+`vf_pelorus_mc_vulkan.c`. It checks the table and uses the sum for the filters
+in each hardware decode recipe as a lower bound for `-extra_hw_frames`.
 
-The table counts frames a filter keeps in its own state. When a filter skips
-the per-frame wait, each command buffer also holds its input and output frames
-until reuse. FFmpeg uses four command buffers per compute queue, so the count
-depends on the device. This applies to
+When a filter skips the per-frame wait, each command buffer also holds its
+input and output frames until reuse. FFmpeg uses four command buffers per
+compute queue, so the count depends on the device. This applies to
 `pelorus_deband_vulkan`, `pelorus_dehalo_vulkan`, `pelorus_deblock_vulkan`,
 `pelorus_aa_vulkan`, `pelorus_borderfix_vulkan`, `pelorus_denoise_vulkan` at its
 default `meta=0`, and `pelorus_mc_vulkan=meta=0`, which also keeps each command
@@ -254,8 +251,17 @@ buffer's reference frame ([ADR-0260](../adr/0260-mc-gpu-predictors.md)). The
 zero-copy audit tracks a pool-size check for these frames as gap G8
 ([research 0172](../research/0172-zero-copy-audit.md)).
 
-Pass `-extra_hw_frames N` before `-i` to reserve enough surfaces for all the
-distinct frames the chain keeps from the decoder pool.
+In FFmpeg `n9.0.2`, `decode.c` adds `-extra_hw_frames` only when the hardware
+decoder sets a nonzero `initial_pool_size`. Vulkan's `ff_vk_frame_params` in
+`vulkan_decode.c` leaves it unset, and the pool in `hwcontext_vulkan.c` grows
+on demand. With current libva (`CONFIG_VAAPI_1`), `vaapi_decode.c` sets it to
+zero, so `-extra_hw_frames` reserves nothing for either Vulkan or VAAPI decode.
+
+For NVDEC, `hwupload` copies frames to Vulkan, so the frames the filters keep
+do not hold NVDEC surfaces.
+
+In this Vulkan decode chain, `-extra_hw_frames` has no effect and stays in the
+command because the recipe gate requires it (issue #667).
 
 ```bash
 ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk \
@@ -265,20 +271,17 @@ ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk \
        -c:v hevc_vulkan -qp 28 out.mkv
 ```
 
-Here `pelorus_denoise_vulkan` runs at its default `meta=0`. On one compute
-queue, its four command buffers each read the current input and the three
-before it (`prev=3`). These overlapping reads retain seven distinct input
-frames, including the frames in the filter state. Each buffer also holds one
-output frame. With the default `tiling=optimal`, denoise reuses the input
-frames context when it fits. In this Vulkan decode chain, all four outputs
-therefore come from the decoder pool. Allow 7 inputs + 4 outputs = 11 frames.
-Allow more frames on devices with more compute queues, counting four command
-buffers per queue.
+Here `pelorus_denoise_vulkan` runs at its default `meta=0`. Each command buffer
+holds its input and output frames until reuse, with four command buffers per
+compute queue. At `prev=3`, each reads the current input and the three before
+it. On one queue, those overlapping reads keep seven distinct inputs in GPU
+memory, including the frames in the filter state. With the default
+`tiling=optimal`, the chain also holds four outputs in GPU memory, all from
+the input frames context.
 
-An earlier run with `-extra_hw_frames 4` completed on an RTX 4090 (exit code 0,
-120 frames). Tests without the option did not reproduce pool starvation. Both
-the same chain with VAAPI decode on the Arc A380 and the NVDEC run with `mc`
-completed without it. The option is a safeguard.
+An earlier Vulkan decode run with `-extra_hw_frames 4` on an RTX 4090 completed
+120 frames with exit code 0. VAAPI decode on an Arc A380 with `mc` and
+`denoise`, and NVDEC with `mc`, both completed without the option.
 
 ## AMF and Windows
 
