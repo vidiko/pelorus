@@ -15,7 +15,7 @@ Three review rounds on #659 found gaps in matching workflow text. The first miss
 
 ## Decision
 
-Use PyYAML's `yaml.compose` with a `SafeLoader` subclass in [the checker](../../scripts/check-repo-name-literals.py) to retain source positions, decode scalars and preserve leading negation in `if` conditions. Walk tokens in conditions and embedded Actions expressions, normalize property access and grouping, and allow only known functions. Allow repository identities on either side of `==` or `!=` when both operands are context paths. Also allow bare interpolations and arguments to `format`, `join` or `toJSON` when the result is never tested. Report other uses, including comparisons through nested calls, as `repository-name gate`. Refuse invalid YAML as `unreadable-yaml` and unsupported expressions as `unreadable-expression`. Limit shell comparisons to line matches in `run` values.
+Use PyYAML's `yaml.compose` with a `SafeLoader` subclass in [the checker](../../scripts/check-repo-name-literals.py) to retain source positions, decode scalars and preserve leading negation in `if` conditions. Tokenize job and step conditions and explicit Actions expressions in all scalars. Normalize grouping and string-literal property access, and allow only known functions. Allow repository identities and computed indexes on `github`, `vars`, `env` or `inputs` in `==` and `!=` comparisons between context paths. Reject other computed indexes on those contexts as `unreadable-expression computed index`. Allow bare identity interpolations and arguments to `format`, `join` or `toJSON` when the result is never tested. In `jobs.<id>.steps[n].run` only, split shell commands at unquoted, unescaped boundaries. Permit repository variables and identity interpolations only in assignment values, arguments to commands listed in `SHELL_COMMANDS`, and here-document bodies. Report other identity uses as `repository-name gate`, invalid YAML as `unreadable-yaml` and unsupported expressions as `unreadable-expression`.
 
 ## Alternatives considered
 
@@ -30,6 +30,7 @@ Use PyYAML's `yaml.compose` with a `SafeLoader` subclass in [the checker](../../
 
 - Install `python3-yaml` for the non-Windows Meson fast suite. A missing import stops the checker with exit code 2.
 - A new Actions function needs an allow-list entry and a fixture. The checker still accepts comparisons between two contexts.
+- A new shell command that takes a repository identity needs a `SHELL_COMMANDS` entry and a fixture. The checker does not follow a value through a shell variable, so `R=$GITHUB_REPOSITORY; [ "$R" = a/b ]` passes.
 - Run `python3 -I scripts/check-repo-name-literals.py --self-test` to replay the review cases and `python3 -I scripts/check-repo-name-literals.py` to check tracked files.
 
 ## References

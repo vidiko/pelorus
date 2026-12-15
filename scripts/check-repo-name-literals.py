@@ -8,7 +8,7 @@ in tracked files outside documentation and an explicit allow-list, and the bare
 'VMAFx/pelorus' in workflows, where github.repository names the running
 repository. A workflow that compares the repository or owner name with a typed
 name can silently skip jobs after a rename. Read Actions expressions from YAML
-scalars. Shell tests use a line match inside parsed run scalars only.
+scalars. Check shell identity uses against an allow-list in step scripts.
 Gate on a setting the job needs instead.
 
 Usage:
@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import pathlib
 import re
+import shlex
 import shutil
 import string
 import subprocess  # nosec B404 - fixed git argv, no shell, explicit deadline
@@ -83,6 +84,7 @@ FUNCTIONS = RENDERERS | {
 }
 COMPARISONS = {"==", "!=", "<", "<=", ">", ">="}
 SEPARATORS = {"&&", "||", ","}
+INDEX_CONTEXTS = {"github", "vars", "env", "inputs"}
 
 
 class Token(NamedTuple):
@@ -91,6 +93,7 @@ class Token(NamedTuple):
     text: str
     offset: int
     derived: int | None = None
+    computed: bool = False
 
     @property
     def identity(self) -> int | None:
@@ -113,11 +116,12 @@ def _span(text: str, start: int, alphabet: str) -> int:
 
 
 def _number_end(text: str, start: int) -> int:
-    """Consume a hexadecimal or signed decimal number with optional exponent."""
-    if text.startswith(("0x", "0X"), start):
-        end = _span(text, start + 2, string.hexdigits)
+    """Consume hexadecimal, octal or signed decimal numbers with optional exponent."""
+    if text.startswith(("0x", "0o"), start):
+        digits = string.octdigits if text[start + 1] == "o" else string.hexdigits
+        end = _span(text, start + 2, digits)
         if end == start + 2:
-            raise ValueError("missing hexadecimal digits")
+            raise ValueError("missing digits after numeric prefix")
         return end
     pos = start + (text[start] == "-")
     for marker in ("", ".", "e"):
@@ -241,6 +245,8 @@ def _reduce(tokens: list[Token], function: str, gates: list[int]) -> Token:
         if _context_comparison(term):
             continue
         for token in term:
+            if token.computed:
+                raise ValueError("computed index")
             offset = token.identity
             if offset is None:
                 continue
@@ -251,17 +257,20 @@ def _reduce(tokens: list[Token], function: str, gates: list[int]) -> Token:
     return Token("", -1, derived)
 
 
-def _property(parent: list[Token], name: str, gates: list[int]) -> None:
+def _property(parent: list[Token], name: str | None, gates: list[int]) -> None:
     """Join one property, keeping a dynamic index distinct from a literal path."""
     if not parent:
         raise ValueError("missing property base")
     base = parent.pop()
     if base.identity is not None:
         gates.append(base.identity)
+    if name is None and base.text.partition(".")[0] in INDEX_CONTEXTS:
+        parent.append(Token(f"{base.text}.[]", base.offset, computed=True))
+        return
     path = ""
     if base.context and name and "." not in name:
         path = f"{base.text}.{name}"
-    parent.append(Token(path, base.offset))
+    parent.append(Token(path, base.offset, computed=base.computed))
 
 
 def _close_group(
@@ -275,10 +284,12 @@ def _close_group(
         raise ValueError("mismatched delimiters")
     result = _reduce(current, function, gates)
     if closer == "]":
+        if result.computed:
+            raise ValueError("computed index")
         if result.identity is not None:
             gates.append(result.identity)
         key = result.text
-        _property(parent, key[1:-1] if key.startswith("'") else "", gates)
+        _property(parent, key[1:-1] if key.startswith("'") else None, gates)
     else:
         parent.append(result)
     return parent
@@ -309,67 +320,95 @@ def _expression_result(tokens: list[Token], gates: list[int]) -> Token:
             current.append(token)
     if stack:
         raise ValueError("unclosed delimiter")
-    return _reduce(current, "", gates)
+    result = _reduce(current, "", gates)
+    if result.computed:
+        raise ValueError("computed index")
+    return result
 
 
-_SHELL_WORD = r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"';&|()]+)"""
-_SHELL_TEST = re.compile(
-    r"\s*(?:(?:if|elif|while|until|!)\s+)*"
-    rf"(?:\[\[?|test)\s+({_SHELL_WORD})\s+(?:==?|!=)\s+({_SHELL_WORD})(?=\s|$|\))",
+# A new command needs an allow-list entry and a planted case.
+SHELL_COMMANDS = frozenset(
+    "echo printf gh git curl cosign docker podman oras skopeo python3 bash sh "
+    "jq tee cat mkdir cd make meson ninja".split()
 )
 _SHELL_IDENTITY = re.compile(
-    r"\$(?:GITHUB_REPOSITORY(?:_OWNER)?|\{GITHUB_REPOSITORY(?:_OWNER)?\})"
+    r"\$(?:GITHUB_REPOSITORY(?:_OWNER)?(?![A-Za-z0-9_])|\{GITHUB_REPOSITORY(?:_OWNER)?\})"
+)
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# Match whole words, including adjacent quoted fragments and braced expansions.
+# Redirections take precedence over command boundaries such as & and |.
+_SHELL_TOKEN = re.compile(
+    r"(?P<skip>[ \t\r]+|\\\n|#[^\n]*)"
+    r"|(?P<redirect>[0-9]*(?:<<<|<<-|<<|<>|<&|&>>?|>>|>&|>\||[<>]))"
+    r"|(?P<boundary>[\n;&|(){}])"
+    r"""|(?P<word>(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|\$\{[^{}\n]*\}|[^\s"'\\;&|(){}<>])+)"""
+    r"|.",
+    re.DOTALL,
 )
 
 
-def _shell_commands(text: str) -> Iterator[tuple[int, int]]:
-    """Split only at unquoted, unescaped command boundaries in a run scalar."""
-    start = 0
-    quote = ""
-    escaped = comment = False
-    for pos, char in enumerate(text):
-        if comment:
-            if char != "\n":
-                continue
-            comment = False
-        elif escaped:
-            escaped = False
-            continue
-        elif char == "\\" and quote != "'":
-            escaped = True
-            continue
-        elif quote:
-            if char == quote:
-                quote = ""
-            continue
-        elif char in "\"'":
-            quote = char
-        elif char == "#" and (pos == start or text[pos - 1].isspace()):
-            comment = True
-        if char in "\n;&|(":
-            yield start, pos
-            start = pos + 1
-    yield start, len(text)
-
-
-def _shell_offsets(text: str, identities: dict[tuple[int, int], int]) -> Iterator[int]:
-    """Recognize whole shell variables or interpolations opposite literal operands."""
-    for start, end in _shell_commands(text):
-        match = _SHELL_TEST.match(text, start, end)
+def _after_heredocs(text: str, start: int, pending: list[tuple[str, bool]]) -> int:
+    """Skip queued bodies in order, stripping leading tabs only for <<-."""
+    for delimiter, strip_tabs in pending:
+        prefix = r"^\t*" if strip_tabs else "^"
+        close = re.compile(prefix + re.escape(delimiter) + "$", re.MULTILINE)
+        match = close.search(text, start)
         if not match:
+            break
+        start = match.end() + 1
+    return start
+
+
+def _shell_tokens(text: str) -> Iterator[re.Match[str]]:
+    """Split a step script at unquoted boundaries and preserve source offsets."""
+    end = 0
+    heredoc = ""
+    pending = []
+    for pos in range(len(text)):
+        if pos < end:
             continue
-        for index in (1, 2):
-            if "$" in match[3 - index]:
+        token = _SHELL_TOKEN.match(text, pos)
+        end = token.end()
+        if token.lastgroup == "skip":
+            continue
+        word = token[0]
+        if word == "\n" and pending:
+            end = _after_heredocs(text, end, pending)
+            pending.clear()
+        if heredoc and token.lastgroup == "word":
+            pending.append((shlex.split(word)[0], heredoc == "<<-"))
+        heredoc = word.lstrip(string.digits) if token.lastgroup == "redirect" else ""
+        if heredoc not in {"<<", "<<-"}:
+            heredoc = ""
+        yield token
+
+
+def _shell_offsets(text: str, identities: dict[int, int]) -> Iterator[int]:
+    """Permit identity values only in assignments and arguments of listed commands."""
+    command = ""
+    redirect = False
+    for token in _shell_tokens(text):
+        word = token[0]
+        if token.lastgroup == "boundary":
+            command = ""
+            redirect = False
+            continue
+        if token.lastgroup == "redirect":
+            redirect = True
+            continue
+        if not redirect:
+            if command in {"", "export"} and _ASSIGNMENT.match(word):
                 continue
-            word = match[index]
-            left, right = match.span(index)
-            if _SHELL_IDENTITY.fullmatch(word.strip('"')):
-                yield left
+            if command in SHELL_COMMANDS:
                 continue
-            if word[0] in "\"'":
-                left, right = left + 1, right - 1
-            if (left, right) in identities:
-                yield identities[left, right]
+            if not command:
+                command = word
+        redirect = False
+        for match in _SHELL_IDENTITY.finditer(text, token.start(), token.end()):
+            yield match.start()
+        for pos in range(token.start(), token.end()):
+            if pos in identities:
+                yield identities[pos]
 
 
 def _scalar_offsets(text: str, role: str) -> Iterator[int]:
@@ -378,14 +417,19 @@ def _scalar_offsets(text: str, role: str) -> Iterator[int]:
     identities = {}
     shell = list(text) if role == "run" else None
     for start, end, tokens in _expressions(text, role == "if"):
-        result = _expression_result(tokens, gates)
+        try:
+            result = _expression_result(tokens, gates)
+        except ValueError:
+            # Keep any identity used as an index alongside the parse diagnostic.
+            yield from gates
+            raise
         if role == "if" and result.identity is not None:
             gates.append(result.identity)
         if shell is not None:
             # One opaque expansion, preserving offsets and hiding Actions quoting.
-            shell[start:end] = "$" * (end - start)
-            if result.identity is not None:
-                identities[start, end] = result.identity
+            shell[start:end] = "@" * (end - start)
+            if result.text in IDENTITIES:
+                identities[start] = result.offset
     yield from gates
     if shell is not None:
         yield from _shell_offsets("".join(shell), identities)
@@ -407,7 +451,7 @@ def _workflow_role(path: _YamlPath) -> str:
             return "steps"
         case ("jobs", str(), "steps", int()):
             return "step"
-        case (*_, "run"):
+        case ("jobs", str(), "steps", int(), "run"):
             return "run"
         case _:
             return "data"
@@ -417,8 +461,12 @@ def _scalars(root: yaml.Node) -> Iterator[tuple[_YamlPath, yaml.ScalarNode]]:
     """Visit mapping keys as data and retain sequence indices in value paths."""
     stack = [((), root)]
     seen = set()
-    # Each collection contributes its children at most once per workflow role.
-    while stack:
+    # Each entry consumes source text and adds at most two children (key and
+    # value). Aliases can revisit a collection once per _workflow_role.
+    roles = 7
+    for _ in range(1 + 2 * roles * root.end_mark.index):
+        if not stack:
+            return
         path, node = stack.pop()
         if isinstance(node, yaml.ScalarNode):
             yield path, node
@@ -434,6 +482,8 @@ def _scalars(root: yaml.Node) -> Iterator[tuple[_YamlPath, yaml.ScalarNode]]:
                 stack.append(((*path, name), value))
         else:
             stack.extend(((*path, i), item) for i, item in enumerate(node.value))
+    if stack:
+        raise yaml.YAMLError("workflow traversal limit exceeded")
 
 
 def _source_line(node: yaml.ScalarNode, text: str, offset: int) -> int:
@@ -481,11 +531,14 @@ def _workflow_findings(content: str, path: str) -> list[str]:
     """Parse once and report unreadable input instead of silently skipping a gate."""
     try:
         root = yaml.compose(content, Loader=_WorkflowLoader)
-    except (yaml.YAMLError, RecursionError) as exc:
+        return [] if root is None else _parsed_findings(root, content, path)
+    except (yaml.YAMLError, RecursionError, ValueError) as exc:
         mark = getattr(exc, "problem_mark", None)
         return [f"{path}:{mark.line + 1 if mark else 1}: unreadable-yaml"]
-    if root is None:
-        return []
+
+
+def _parsed_findings(root: yaml.Node, content: str, path: str) -> list[str]:
+    """Collect distinct diagnostics for each scalar in its workflow role."""
     findings = set()
     for location, node in _scalars(root):
         try:
@@ -678,7 +731,37 @@ _SELF_CASES: tuple[
 )
 
 
+def _step_run(script: str) -> str:
+    """Keep shell fixtures under the exact step path used by Actions."""
+    return "steps:\n  - run: |\n" + textwrap.indent(script, "      ")
+
+
 _GATE_CASES = (
+    (
+        "compound shell test",
+        _step_run('[[ -n "$RUN" && "${{ github.repository }}" == a/b ]]'),
+        3,
+    ),
+    (
+        "grouped shell test",
+        _step_run('[[ ( a/b == "${{ github.repository }}" ) ]]'),
+        3,
+    ),
+    ("negated test", _step_run('test ! a/b = "${{ github.repository }}"'), 3),
+    (
+        "leading here-string",
+        _step_run('<<< "stdin" test "${{ github.repository }}" = a/b'),
+        3,
+    ),
+    ("shell case", _step_run('case "$GITHUB_REPOSITORY" in a/b) exit 0;; esac'), 3),
+    ("shell owner", _step_run('[ "$GITHUB_REPOSITORY_OWNER" != a ]'), 3),
+    ("unknown command", _step_run('FOO=ok 2>log check "$GITHUB_REPOSITORY"'), 3),
+    ("after heredoc", _step_run("cat <<EOF\ntext\nEOF\ntest $GITHUB_REPOSITORY"), 6),
+    ("redirect target", _step_run('echo ok > "$GITHUB_REPOSITORY"'), 3),
+    ("after assignment", _step_run('R=x test "$GITHUB_REPOSITORY" = "$OTHER"'), 3),
+    ("command name", _step_run('"${GITHUB_REPOSITORY}" arg'), 3),
+    ("brace group", _step_run('echo ok; { check "$GITHUB_REPOSITORY"; }'), 3),
+    ("explicit run data gate", "env: {run: \"${{ github.repository == 'a/b' }}\"}", 1),
     ("head name", "if: github.event.pull_request.head.repo.name == 'pelorus'", 1),
     ("base name", "if: github.event.pull_request.base.repo.name != 'pelorus'", 1),
     (
@@ -711,7 +794,7 @@ _GATE_CASES = (
         "steps:\n  - run: '[[ ${{ github.event.repository.name }} == b ]]'",
         2,
     ),
-    ("bracket after echo", 'run: echo ok; [ "$GITHUB_REPOSITORY" = a/b ]', 1),
+    ("bracket after echo", _step_run('echo ok; [ "$GITHUB_REPOSITORY" = a/b ]'), 3),
     (
         "explicit data gate",
         """steps:\n  - with: {if: "${{ github.repository == 'a/b' }}"}""",
@@ -753,8 +836,8 @@ _GATE_CASES = (
     ("grouped owner", "if: contains(('vidiko'), ((github)['repository_owner']))", 1),
     (
         "shell condition",
-        'run: |\n  if [ "${GITHUB_REPOSITORY}" != x/y ]; then exit 0; fi',
-        2,
+        _step_run('if [ "${GITHUB_REPOSITORY}" != x/y ]; then exit 0; fi'),
+        3,
     ),
     ("upstream-name gate", "if: github.repository == 'VMAFx/pelorus'", 1),
     ("renamed-repository gate", "if: ${{ github.repository != 'vidiko/pelorus' }}", 1),
@@ -789,12 +872,30 @@ _GATE_CASES = (
         "env:\n  OK: ${{ 'it''s }}' }} ${{ github.repository != 'x/y' }}",
         2,
     ),
-    ("shell test", 'run: |\n  [ "$GITHUB_REPOSITORY" = "vidiko/pelorus" ]', 2),
-    ("bare shell literal", 'run: test "$GITHUB_REPOSITORY" = vidiko/pelorus', 1),
-    ("reversed shell", 'run: |\n  [[ "vidiko" != "${GITHUB_REPOSITORY_OWNER}" ]]', 2),
+    ("shell test", _step_run('[ "$GITHUB_REPOSITORY" = "vidiko/pelorus" ]'), 3),
+    (
+        "bare shell literal",
+        _step_run('test "$GITHUB_REPOSITORY" = vidiko/pelorus'),
+        3,
+    ),
+    ("reversed shell", _step_run('[[ "vidiko" != "${GITHUB_REPOSITORY_OWNER}" ]]'), 3),
 )
 
 _ALLOWED_CASES = (
+    ("repository assignment", _step_run('REPO="${{ github.repository }}"')),
+    ("gh argument", _step_run('gh api "repos/$GITHUB_REPOSITORY/pulls"')),
+    ("export owner", _step_run("export OWNER=$GITHUB_REPOSITORY_OWNER")),
+    ("heredoc", _step_run("cat <<'EOF'\ntest $GITHUB_REPOSITORY = a/b\nEOF")),
+    ("command prefixes", _step_run('A=b 2>log <<< "in" gh api "$GITHUB_REPOSITORY"')),
+    ("longer variable", _step_run("test $GITHUB_REPOSITORY_ID = 123")),
+    ("with run data", """steps:\n  - with: {run: 'test "$GITHUB_REPOSITORY" = a/b'}"""),
+    ("env run data", """env: {run: 'test "$GITHUB_REPOSITORY" = a/b'}"""),
+    ("computed setting", "if: github.repository == vars[inputs.repo_key]"),
+    ("octal literal", "if: github.event.issue.number == 0o17"),
+    (
+        "indexed context comparison",
+        "if: github['repository'] == github.event.pull_request.head.repo.full_name",
+    ),
     (
         "head name context",
         "if: github.event.pull_request.head.repo.name == github.event.repository.name",
@@ -803,13 +904,15 @@ _ALLOWED_CASES = (
         "quoted test",
         """steps:\n  - run: 'echo "a; [ ${{ github.repository }} = b ]"'""",
     ),
-    ("single quoted test", """run: echo 'a && test $GITHUB_REPOSITORY = b '"""),
+    ("single quoted test", _step_run("echo 'a && test $GITHUB_REPOSITORY = b '")),
     (
         "quoted pipeline",
-        'run: echo "a || [ $GITHUB_REPOSITORY = b ] | [ $GITHUB_REPOSITORY = b ]"',
+        _step_run(
+            'echo "a || [ $GITHUB_REPOSITORY = b ] | [ $GITHUB_REPOSITORY = b ]"'
+        ),
     ),
-    ("escaped boundary", r"run: echo a\; test $GITHUB_REPOSITORY = b"),
-    ("escaped quote", r'run: echo "a\"; [ $GITHUB_REPOSITORY = b ]"'),
+    ("escaped boundary", _step_run(r"echo a\; test $GITHUB_REPOSITORY = b")),
+    ("escaped quote", _step_run(r'echo "a\"; [ $GITHUB_REPOSITORY = b ]"')),
     ("with if data", """steps:\n  - with: {if: "${{ github.repository }}"}"""),
     ("env if data", "steps:\n  - env: {if: plain}"),
     ("job env if data", "env: {if: github.repository == 'a/b'}"),
@@ -818,7 +921,7 @@ _ALLOWED_CASES = (
         "api interpolation",
         "steps:\n  - run: 'gh api repos/${{ github.repository }}/pulls'",
     ),
-    ("echo interpolation", 'run: echo "${{ github.repository }}"'),
+    ("echo interpolation", _step_run('echo "${{ github.repository }}"')),
     ("shell contexts", 'run: test "${{ github.repository }}" = "${{ vars.EXPECTED }}"'),
     ("bare interpolation", 'env: {R: "${{ github.repository }}"}'),
     ("format argument", "env: {R: \"${{ format('repo {0}', github.repository) }}\"}"),
@@ -828,7 +931,6 @@ _ALLOWED_CASES = (
     ("negated comparison", "if: !(github.repository != vars.EXPECTED)"),
     ("logical comparison", "if: success() && github.repository == vars.EXPECTED"),
     ("separate shell lines", 'run: |\n  test "$GITHUB_REPOSITORY" =\n  echo ok'),
-    ("dynamic index", "if: github[vars.FIELD] == 'x/y'"),
     ("index with dot", "if: github['event.repository.name'] == 'x/y'"),
     (
         "context comparison",
@@ -868,6 +970,13 @@ def _workflow_cases():
     """Exercise the parsed workflow path and require the specific diagnostic and line."""
     path = ".github/workflows/render.yaml"
     yield "root if data", {path: "if: github.repository == 'a/b'"}, {}, False, None
+    yield (
+        "invalid code point",
+        {path: r'name: "\U00110000"'},
+        {},
+        False,
+        f"{path}:1: unreadable-yaml",
+    )
     for label, body, line in _GATE_CASES:
         yield (
             label,
@@ -879,6 +988,19 @@ def _workflow_cases():
     for label, body in _ALLOWED_CASES:
         yield label, {path: _job(body)}, {}, False, None
     for label, body, reason in (
+        (
+            "computed index",
+            "if: github[format('{0}', 'repository')] == 'a/b'",
+            "unreadable-expression computed index",
+        ),
+        (
+            "dynamic index",
+            "if: github[vars.FIELD] == 'x/y'",
+            "unreadable-expression computed index",
+        ),
+        ("uppercase octal", "if: 0O17 == 15", "unreadable-expression"),
+        ("uppercase hex", "if: 0X17 == 23", "unreadable-expression"),
+        ("invalid octal", "if: 0o18 == 16", "unreadable-expression"),
         ("unknown function", "if: foo(github.repository)", "unreadable-expression"),
         ("bad grouping", "if: (github.repository]", "unreadable-expression"),
         ("dangling negation", 'if: "!"', "unreadable-expression"),

@@ -125,7 +125,7 @@ jobs:
             build-essential meson ninja-build pkg-config nasm yasm git ca-certificates \
             libvulkan-dev glslc glslang-tools libvpl-dev libaom-dev \
             libsvtav1enc-dev libffmpeg-nvenc-dev libdav1d-dev clang-tidy \
-            clang libclang-rt-dev
+            clang libclang-rt-dev python3-yaml
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Runner and toolchain receipt
@@ -226,7 +226,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential meson ninja-build pkg-config nasm yasm git ca-certificates \
             libvulkan-dev glslc glslang-tools libdav1d-dev \
-            mesa-vulkan-drivers vulkan-tools vulkan-validationlayers
+            mesa-vulkan-drivers vulkan-tools vulkan-validationlayers python3-yaml
       - name: Install cosign
         if: github.event.pull_request.draft != true
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
