@@ -20,9 +20,9 @@ Every frame of `pelorus_mc_vulkan`, even with `meta=0`, submitted a compute comm
 5. The search reads `gpred` from binding 6 instead of push constants; the push block shrinks from 40 to 32 bytes.
 6. The reduction uses a fixed-order int32 quotient/remainder fold of 256 partials with no atomics, matching the host `lround` form; the arithmetic model is checked by `scripts/test-mc-pred-arith.py`.
 7. Grids above `PEL_MC_PRED_MAX_BLOCKS` (2^26; largest real grid 16384×16384 at bsize 8 = 2^22) are refused with `AVERROR(EINVAL)` and a log line.
-8. `meta=0` incurs no host-read barrier, no per-frame host wait, and no copy; `meta=1` still waits once per frame for the side data. With `meta=0` the host can still block in `ff_vk_exec_start` when it reuses an exec context whose last submission is unfinished, and uninit drains pending work.
+8. `meta=0` skips the host-read barrier, the explicit post-submit wait and the copy. `meta=1` still waits once per frame for the side data. With `meta=0` the host can still block in `ff_vk_exec_start` when it reuses an exec context whose last submission is unfinished, and uninit drains pending work.
 9. Frame ordering needs no per-frame host wait: frame N+1's exec waits on the timeline semaphore of its reference frame, frame N, which frame N's exec signals when it completes, after its predictor dispatch.
-10. Each exec holds its own reference to the five buffers (`ff_vk_exec_add_dep_buf`, ref 1), released when the exec context is reused, waited, or freed.
+10. Each mc exec holds its own references to the five search and predictor buffers and, when packing, both output grids (`ff_vk_exec_add_dep_buf`, ref 1). It releases them when the exec context is reused, waited, or freed.
 
 ## Alternatives considered
 
@@ -33,16 +33,36 @@ Every frame of `pelorus_mc_vulkan`, even with `meta=0`, submitted a compute comm
 | One-workgroup pass | Constant cost, no per-frame host wait, no new device requirement | One extra dispatch and one extra barrier per frame (with `meta=0` it takes the place of the host-read barrier) | Chosen |
 | Fold the reduction into the next search | No extra dispatch | Every search workgroup re-reduces the whole field | Cost grows with blocks squared |
 
+## 3B-2 — Hand motion and confidence to denoise on the GPU
+
+FFmpeg n9.0.2 has no internal or opaque frame side-data type. API users own `AVFrame.opaque_ref`, and `private_ref` must be NULL when the frame leaves its library (`libavutil/frame.h:779-804`). Neither field can carry Pelorus device buffers across filters.
+
+| Carrier | Decision |
+| --- | --- |
+| Append a Pelorus `AV_FRAME_DATA` type in a libavutil enabler patch | Rejected because the fork's public enum would diverge from the upstream libavutil ABI. |
+| Ring in the mc private context | Chosen because direct neighbours can share device buffers without changing the frame ABI or waiting for host readback. Only a direct `pelorus_mc_vulkan` input exposes this prefix to denoise. |
+| Keep only the host side-data path | Rejected because mc would still wait for readback on every frame that supplies motion to denoise. |
+
+With `mc=1`, `denoise_config_input` checks the input filter name before accessing `PelorusMcPrefix` and registering for the handoff. A `static_assert` pins the offset of `handoff` in the producer (`ffmpeg-patches/files/vf_pelorus_denoise_vulkan.c:1135-1153`, `vf_pelorus_mc_vulkan.c:189-190`). Only then does mc record `pelorus_mc_pack.comp.glsl` after the predictors. It publishes the two `DEVICE_LOCAL` buffers after submission, with either `meta` setting. Denoise matches the Vulkan frame and PTS in the 16-entry ring. Another input or a missing or unusable entry sends that frame to the `PEL_SEC_MOTION` path and triggers one `AV_LOG_WARNING` per denoise instance.
+
+**Lifetime.** `avfilter_graph_free` frees `graph->filters[0]` first (`libavfilter/avfiltergraph.c:119-138`). A pooled `FFVkBuffer` is freed through the `FFVulkanContext` stored as pool opaque (`libavutil/vulkan.c:1264-1291`). If that context belonged to mc, denoise could release its last exec reference through a dead context. The handoff pool owns a heap-allocated `FFVulkanContext` with its own device reference. Its free callback releases both after the last buffer, in either filter teardown order (`pelorus_mc_handoff.h:58-117`).
+
+**Ordering.** Both execs add the same input frame as a dependency. Mc's submission signals its timeline semaphore after packing. Denoise waits on that semaphore for `cur` before reading the grids (`libavutil/vulkan.c:859-874,937-940,956-971`, `ff_vk_exec_add_dep_frame` and `ff_vk_exec_submit`). This ordering needs no host wait. The exec reuse and teardown limits in decision 8 still apply.
+
+Revisit the ring if upstream FFmpeg adds an internal or opaque side-data type or a reviewer rejects access to another filter's private state.
+
 ## Consequences
 
 - **Positive**: `meta=0` eliminates the per-frame host wait, copy, and barrier (exec-context reuse can still block, decision 8). The host oracle `pel_mc_build_predictors` stays as the mc-stats fast test reference; `ffmpeg-patches/test/mc-predictor-ab.py` checks on a device that every frame's Pelorus blob is byte-identical to a build of master without the pass.
-- **Negative**: one extra dispatch and one extra barrier per frame (with `meta=0` it takes the place of the host-read barrier); in-flight execs pin frames up to the exec pool size, so fixed decoder pools may need `-extra_hw_frames` (zero-copy audit G8 in [research 0172](../research/0172-zero-copy-audit.md)).
-- **Neutral**: follow-ups 3B-2 (hand the field to `pelorus_denoise_vulkan=mc=1` on the GPU) and 3B-3 (deferred `meta=1` readback) remain open.
+- **Negative**: the predictor pass adds one dispatch and a compute barrier per frame. With `meta=0` this replaces the host-read barrier. A registered denoise consumer adds a pack dispatch and two output buffers per frame. In-flight execs pin frames up to the exec pool size, so fixed decoder pools may need `-extra_hw_frames` (zero-copy audit G8 in [research 0172](../research/0172-zero-copy-audit.md)).
+- **Neutral**: only 3B-3 (deferred `meta=1` readback) remains open in this sequence.
 
 ## References
 
 - Source: `req` (paraphrased, 2026-12-07, controller order `rank-dispatch-20261207-0831-pelorus`, frontier rank): take issue #109 slice 3B-1, compute the motion-search predictors on the GPU so `meta=0` needs no per-frame host round trip.
 - Issue #109.
+- Controller decision (paraphrased), `pelorus-109-3b2-gpu-carrier`, 2026-12-16, direct-neighbour GPU handoff.
+- [Research 0109](../research/0109-mc-gpu-predictors.md) covers pack arithmetic, the handoff A/B and the outstanding exec fence issue #666.
 - [ADR-0222: device-local storage buffers](0222-device-local-storage-buffers.md).
 - [ADR-0255: mapped-memory host reads](0255-mapped-memory-host-reads.md).
 - [ADR-0143: FFmpeg 9 migration, build-time SPIR-V](0143-ffmpeg-9-migration.md).

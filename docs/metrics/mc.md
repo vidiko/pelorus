@@ -5,9 +5,8 @@
 
 A GPU block-matching **motion estimator**, run as a zero-copy pass in VRAM. It
 produces a per-block quarter-pel (sub-pel-refined) motion-vector field for the current frame
-relative to the previous frame and attaches it as the pre-reserved
-`PEL_SEC_MOTION` interop section. **The frame passes through unchanged** — this
-is a producer (the analyzer shape), not a transform.
+relative to the previous frame. By default it also attaches the field as the
+`PEL_SEC_MOTION` interop section. **Frame pixels pass through unchanged.**
 
 The field has two shipped, opt-in consumers. NVENC can feed it to
 `NV_ENC_EXTERNAL_ME_HINT` as an encode-search hint (a speed path, not a quality
@@ -104,11 +103,11 @@ counting scan (BUG-014).
 | --- | --- | --- | --- |
 | `bsize` | 16 | 8–32 | motion-estimation block edge in luma pixels |
 | `search` | 24 | 1–256 | max search radius per axis in luma pixels |
-| `meta` | on | bool | attach the `PEL_SEC_MOTION` interop section (the MV field + scalars); off, the filter skips the per-frame wait and reads nothing back |
+| `meta` | on | bool | read back and attach motion and confidence side data. Direct GPU handoff works with either setting |
 
 With `meta=0` this instance attaches no new motion data; motion data an earlier
 `pelorus_mc_vulkan=meta=1` attached passes through on the frame and stays
-available to `pelorus_denoise_vulkan=mc=1`, `pelorus_scenecut` and
+available to the denoise fallback, `pelorus_scenecut` and
 `-pelorus_me_hints`. The search still runs on the GPU (the lavapipe soak row `mc_meta0` covers that mode).
 Without the per-frame wait, each command buffer in flight keeps its input and
 reference frame until the filter reuses it, so a fixed decoder pool needs room
@@ -138,11 +137,37 @@ hwupload → pelorus_analyze → pelorus_mc → pelorus_denoise → pelorus_deba
 It keeps a 1-frame causal history (a clone — a refcount bump on the hwframe, no
 pixel copy) as the reference. Frame 0 has no reference and emits a zero field.
 
+### Motion handoff to denoise
+
+Place `pelorus_denoise_vulkan=mc=1` immediately after `pelorus_mc_vulkan`.
+Set mc's `meta=0` if denoise is the only consumer. Mc packs the quarter-pel
+vectors and confidence values into two device-local buffers and denoise reads
+them directly, with no motion readback. Keeping `meta=1` also produces side
+data for other consumers ([ADR-0260](../adr/0260-mc-gpu-predictors.md)).
+
+Any intervening filter, even `null`, forces the side-data path. Keep mc's
+`meta=1` and preserve both motion sections through that filter. Denoise also
+tries side data if the ring lacks a usable entry for a frame. It logs one
+warning per instance on the first fallback, naming its input filter, for example
+`motion handoff unavailable (input filter is null); using the PEL_SEC_MOTION side-data path`.
+Without both grids, denoise uses same-coordinate taps.
+
+At verbose log level the filters print these counters at shutdown.
+
+```text
+pelorus_mc_vulkan: frames=N host_waits=W
+pelorus_denoise_vulkan: frames=N host_waits=W gpu_mv_handoffs=H mv_fallbacks=F
+```
+
+`H` counts frames that used GPU buffers and `F` counts attempts to use side
+data. Each filter's `W` counts explicit readback waits (`ff_vk_exec_wait`).
+Exec reuse and teardown can still block with `W=0`.
+
 ## Interop (`meta=1`)
 
 With `meta=1` the producer also emits **`PEL_SEC_MOTION_CONF`** (interop ABI
-minor 2, ADR-0131): a per-block match-confidence field. The denoise `mc=1`
-consumer uses it to gate the motion-compensated warp, so a weakly matched block
+minor 2, ADR-0131): a per-block match-confidence field. The denoise fallback
+uses it to gate the motion-compensated warp, so a weakly matched block
 falls back to same-coordinate temporal averaging instead of dragging a bad
 vector into the result. Append-only, so an older consumer that does not know the
 section simply ignores it.
@@ -163,8 +188,8 @@ appended after it (the `vf_pelorus_analyze` map-payload convention):
 - `mv_field_offset` / `mv_field_size` — the appended `int16 (dx,dy)` grid,
   `grid_cols × grid_rows` cells, row-major.
 
-These are telemetry for vmafx and the input contract for the shipped denoise
-warp and NVENC ME-hint consumers.
+These are telemetry for vmafx and the input contract for the denoise
+fallback and NVENC ME hints.
 
 ## Scope and honesty
 
@@ -281,8 +306,8 @@ ffmpeg -init_hw_device vulkan=vk:0,disable_multiplane=1 -filter_hw_device vk \
        -c:v hevc_nvenc -cq 28 out.mkv
 ```
 
-The MV field rides the frames as `AV_FRAME_DATA_SEI_UNREGISTERED` (UUID-keyed)
+With `meta=1` the MV field rides the frames as `AV_FRAME_DATA_SEI_UNREGISTERED` (UUID-keyed)
 and round-trips the filtergraph via `av_frame_copy_props`. vmafx, the denoise
-`mc=1` path, and the NVENC ME-hint patch consume the same versioned section;
+fallback, and the NVENC ME-hint patch consume the same versioned section;
 the first two can use libpelorus parsing, while the codec-local NVENC bridge
 uses its bounded compatible parser.

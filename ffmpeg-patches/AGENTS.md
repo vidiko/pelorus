@@ -231,6 +231,9 @@ ffmpeg-patches/
     `scripts/test-mc-pred-arith.py` + `test/mc-predictor-ab.py`. `meta=0`:
     no per-frame host wait (exec reuse may block); next ref cloned before
     submit (ref semaphore orders pass).
+    Third shader `pelorus_mc_pack.comp.glsl` after predictors for registered denoise.
+    `pelorus_mc_handoff.h` ships in 0003 (consumer precedes producer 0007).
+    Keep `PelorusMcPrefix` handoff offset `static_assert` valid.
 
 ## Required checks
 

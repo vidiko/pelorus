@@ -20,10 +20,11 @@ every seed used is resolved before the dispatch.
 Honest scope: this is a SPEED tool, not a quality tool. The MV field is a
 HINT for an encoder's external motion search (e.g. NVENC
 NV_ENC_EXTERNAL_ME_HINT) so a fixed-function ASIC can skip or shorten its
-own search; it is not a flow field for warping, and it does NOT feed the
-denoiser (ADR-0113 found in-denoise raw-pixel MC noise-limited). The NVENC
-ME-hint consumer patch is a documented follow-up, gated on a measured win
-(ADR-0114 Tier 3).
+own search. A directly connected pelorus_denoise_vulkan=mc=1 also takes
+the field with per-block confidence for its confidence-gated temporal warp
+(ADR-0131): a pack pass writes both grids to device-local buffers and
+denoise binds them without a host readback (ADR-0260). The NVENC ME-hint
+consumer is patch 0008 (ADR-0114 Tier 3).
 
 Codec-agnostic producer: the MV field is on the source, encoder-independent.
 

@@ -81,7 +81,9 @@ def counters(log: str, frames: int) -> None:
         raise ValueError("counter frame count mismatch")
     if waits:
         raise ValueError(f"mc host_waits={waits}")
-    if hits + misses != frames or misses > 1:
+    # mc pushes a ring entry for every frame, the first included (its zero
+    # field), so a direct chain takes the GPU path for every frame.
+    if hits != frames or misses:
         raise ValueError(f"gpu_mv_handoffs={hits} mv_fallbacks={misses}")
 
 
@@ -144,14 +146,14 @@ def self_test() -> None:
     base, gpu = Run(output, WARNING), Run(output, log)
     compare(base, gpu, 8)
     boundary = log.replace("handoffs=8 mv_fallbacks=0", "handoffs=7 mv_fallbacks=1")
-    compare(base, Run(output, boundary), 8)
     compare(Run(row, WARNING), Run(row, log.replace("=8", "=1")), 1)
     plants = (
         ("frame 0 differs", base, Run(output.replace("aa", "ab", 1), log)),
         ("fallback warning", Run(output, ""), gpu),
         ("fallback warning", Run(output, WARNING * 2), gpu),
         ("host_waits=1", base, Run(output, log.replace("waits=0", "waits=1", 1))),
-        ("gpu_mv_handoffs", base, Run(output, boundary.replace("=7", "=6").replace("=1", "=2"))),
+        ("gpu_mv_handoffs", base, Run(output, boundary)),
+        ("gpu_mv_handoffs", base, Run(output, log.replace("handoffs=8", "handoffs=7"))),
         ("missing or duplicate", base, Run(output, "")),
         ("counter frame count", base, Run(output, log.replace("frames=8", "frames=7"))),
         ("7 hashes", base, Run(row * 7, log)),
