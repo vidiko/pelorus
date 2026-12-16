@@ -170,3 +170,4 @@ sibling keep vmafx's number (e.g. 0100, 0108) for an easy cross-walk.
 | [0257](0257-transcript-stdin-fixtures.md) | Transcript cases may feed one fixture file to the tool's stdin | Accepted |
 | [0258](0258-changed-code-lint-gate.md) | Lint changed code in the pre-push gate: cppcheck finding delta and ruff format on changed lines | Accepted |
 | [0259](0259-render-schedule-best-effort.md) | Keep the hourly changelog render schedule under best-effort platform delivery | Accepted |
+| [0260](0260-mc-gpu-predictors.md) | Compute the mc search predictors on the GPU | Proposed |
