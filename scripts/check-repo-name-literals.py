@@ -1,19 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Check for hardcoded upstream repository and container registry name literals.
-
-Refuses 'github.com/vmafx/pelorus' and 'ghcr.io/vmafx/pelorus' (case-insensitive)
-in tracked files outside documentation and an explicit allow-list, and the bare
-'VMAFx/pelorus' in workflows, where github.repository names the running
-repository. Workflow lines naming a repository must match the reviewed list
-in both wording and occurrence count (ADR-0261).
-
-Usage:
-    python3 -I scripts/check-repo-name-literals.py
-    python3 -I scripts/check-repo-name-literals.py [path ...]
-    python3 -I scripts/check-repo-name-literals.py --self-test
-"""
+"""Reject upstream literals and unreviewed workflow identity lines (ADR-0261)."""
 
 from __future__ import annotations
 
@@ -21,43 +9,22 @@ import argparse
 from collections import Counter
 import pathlib
 import re
-import shutil
-import subprocess  # nosec B404 - fixed git argv, no shell, explicit deadline
 import sys
 import tempfile
 
-_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS_DIR))
 
 import tracked_python  # noqa: E402
 
-DESCRIPTION = "Check upstream literals and reviewed workflow identity lines."
-
-FORBIDDEN_LITERALS = (
-    "github.com/vmafx/pelorus",
-    "ghcr.io/vmafx/pelorus",
-)
+FORBIDDEN_LITERALS = ("github.com/vmafx/pelorus", "ghcr.io/vmafx/pelorus")
 
 WORKFLOW_PREFIX = ".github/workflows/"
 BARE_REPO = re.compile(r"(?<![\w./-])vmafx/pelorus(?!\w)", re.IGNORECASE)
-
-
-def _field(name: str) -> str:
-    """Match one field in dot or quoted index notation."""
-    return rf"""\s*(?:\.\s*{name}\b|\[\s*['"]+{name}['"]+\s*\])"""
-
-
-EVENT = _field("event")
-IDENTITY = re.compile(
-    rf"\bgithub{_field('repository(?:_owner)?')}"
-    r"|\bGITHUB_REPOSITORY(?:_OWNER)?\b"
-    rf"|\bgithub{EVENT}{_field('repository')}"
-    rf"|(?=\.|\[){_field('(?:head|base)')}{_field('repo')}"
-    rf"|\btoJSON\s*\(\s*github(?:{EVENT}(?:{_field('pull_request')})?)?\s*\)"
-    rf"|\bgithub{EVENT}\s*(?=\.|\[).*(?:\.\s*\*|\[\s*\*\s*\])",
-    re.IGNORECASE,
+IDENTITY_WORD = re.compile(
+    r"repositor|full_name|\brepo\b|\bowner\b|workflow_ref|tojson", re.I
 )
+OBJECT_FILTER = re.compile(r"""\bgithub\b.*(\.\s*\*|\[\s*['"]?\*)""", re.I)
 
 # (workflow, stripped line, occurrence count, reason this is not a name gate)
 IDENTITY_ROWS = (
@@ -133,6 +100,24 @@ IDENTITY_ROWS = (
         1,
         "repository argument for SBOM attestation verification",
     ),
+    (
+        ".github/workflows/tester-publish.yml",
+        'if ! token="$(curl -fsS --max-time 30 "https://ghcr.io/token?service=ghcr.io&scope=repository:${repo}:pull" \\',
+        1,
+        "anonymous pull scope for the published image",
+    ),
+    (
+        ".github/workflows/tester-publish.yml",
+        'repo="${IMAGE#ghcr.io/}"',
+        1,
+        "image path from the IMAGE setting for the token scope",
+    ),
+    (
+        ".github/workflows/tester-publish.yml",
+        '"https://ghcr.io/v2/${repo}/manifests/${digest}"; then',
+        1,
+        "manifest probe for the published image",
+    ),
 )
 
 ALLOWLIST: dict[str, str] = {
@@ -153,32 +138,25 @@ ALLOWLIST: dict[str, str] = {
 }
 
 
-class GitListError(RuntimeError):
-    """git ls-files could not list tracked files."""
-
-
-def get_tracked_files(repo_root: pathlib.Path, git: str) -> list[pathlib.Path]:
-    """Retrieve git-tracked files via git ls-files -z; raise GitListError on failure."""
-    try:
-        proc = subprocess.run(  # nosec B603 - fixed git argv; list argv, no shell  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit - argv is the resolved git binary plus constants, no shell, explicit deadline
-            [git, "ls-files", "-z"],
-            cwd=repo_root,
-            capture_output=True,
-            check=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise GitListError(f"git ls-files failed: {exc}") from exc
-    try:
-        names = proc.stdout.decode("utf-8").split("\0")
-    except UnicodeDecodeError as exc:
-        raise GitListError(f"git ls-files output is not UTF-8: {exc}") from exc
-    try:
-        return tracked_python.require_files(
-            [repo_root / name for name in names if name], "git ls-files"
-        )
-    except RuntimeError as exc:
-        raise GitListError(str(exc)) from exc
+def _expected_counts(rows):
+    """Validate each row before indexing it by workflow and stripped line."""
+    expected = {}
+    for index, row in enumerate(rows):
+        prefix = f"IDENTITY_ROWS[{index}]"
+        if not isinstance(row, tuple):
+            raise ValueError(f"{prefix}: expected tuple")
+        if len(row) != 4:
+            raise ValueError(f"{prefix}: expected four fields")
+        file, line, count, reason = row
+        for field, value in (("file", file), ("line", line), ("reason", reason)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{prefix}: {field} must be a non-empty string")
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+            raise ValueError(f"{prefix}: count must be a positive integer")
+        if (file, line) in expected:
+            raise ValueError(f"{prefix}: duplicate file and line")
+        expected[file, line] = count
+    return expected
 
 
 def _check_lines(rel: str, content: str, expected: dict, seen: Counter):
@@ -194,8 +172,11 @@ def _check_lines(rel: str, content: str, expected: dict, seen: Counter):
             continue
         if BARE_REPO.search(line):
             yield f"{where}: found bare repository name 'VMAFx/pelorus'"
-        if IDENTITY.search(line):
-            key = (rel, line.strip())
+        stripped = line.strip()
+        if not stripped.startswith("#") and (
+            IDENTITY_WORD.search(line) or OBJECT_FILTER.search(line)
+        ):
+            key = (rel, stripped)
             seen[key] += 1
             if key not in expected:
                 yield f"{where}: repository identity line not listed: {key[1]}"
@@ -209,7 +190,10 @@ def check_paths(
     full_scan: bool = True,
 ) -> list[str]:
     """Check selected files and reject stale entries within the scan's scope."""
-    expected = {(file, line): count for file, line, count, _ in rows}
+    try:
+        expected = _expected_counts(rows)
+    except ValueError as exc:
+        return [str(exc)]
     seen = Counter()
     checked = set()
     findings = []
@@ -227,17 +211,16 @@ def check_paths(
                 findings.append(f"{rel}: unreadable file: {exc}")
                 continue
             content = None
-        found = any(s.encode("ascii") in data.lower() for s in FORBIDDEN_LITERALS)
-        if rel in allowlist and not rel.startswith(WORKFLOW_PREFIX):
-            if full_scan and not found:
-                findings.append(
-                    f"stale allow-list entry: '{rel}' contains none of the forbidden literals"
-                )
-        elif content is None:
-            if found:
-                findings.append(f"{rel}: found forbidden literal in non-UTF-8 file")
-        else:
+        allowed = rel in allowlist and not rel.startswith(WORKFLOW_PREFIX)
+        if content is not None and not allowed:
             findings.extend(_check_lines(rel, content, expected, seen))
+            continue
+        normalized = data.lower().replace(b"\\.", b".")
+        found = any(s.encode("ascii") in normalized for s in FORBIDDEN_LITERALS)
+        if allowed and full_scan and not found:
+            findings.append(f"stale allow-list entry: '{rel}' has no forbidden literal")
+        elif not allowed and found:
+            findings.append(f"{rel}: found forbidden literal in non-UTF-8 file")
 
     if full_scan:
         for missing in sorted(allowlist.keys() - checked):
@@ -251,6 +234,23 @@ def check_paths(
 
 
 _UNLISTED = (
+    "if: github.event.pull_request.base.repo.name == 'pelorus'",
+    "if: github.event.pull_request['head']['repo']",
+    "if: github.event.pull_request['base'].repo",
+    "if: (github).repository == 'a/b'",
+    "if: github[('repository')] == 'a/b'",
+    "if: (github.event).repository.full_name == 'a/b'",
+    "if: fromJSON(toJSON((github.event))).repository.full_name == 'a/b'",
+    "if: contains((github.event).*.full_name, 'a/b')",
+    "if: (github\n).repository == 'a/b'",
+    "if: contains((github).*, 'a/b')",
+    "if: contains((github)['*'], 'a/b')",
+    "if: contains(GitHub. *, 'a/b')",
+    "if: contains(github[ * ], 'a/b')",
+    "if: env.FULL_NAME == 'a/b'",
+    "if: github.event.issue.OWNER.login == 'a'",
+    "if: startsWith(github.workflow_ref, 'a/b/')",
+    "if: toJSON(inputs)",
     """bash -c '[ "$GITHUB_REPOSITORY" = a/b ]'""",
     """python3 -c 'assert "${{ github.repository }}" == "a/b"'""",
     """jq -en --arg repo "$GITHUB_REPOSITORY" '$repo == "a/b"'""",
@@ -261,16 +261,13 @@ _UNLISTED = (
     "if: contains(github.event.pull_request.*.repo.full_name, 'a/b')",
     "if: fromJSON(toJSON(github.event)).repository.full_name == 'a/b'",
     "if: github['REPOSITORY'] == 'a/b'",
-    "if: github.event.pull_request.base.repo.name == 'pelorus'",
+    "if: github.repository_id == github.repository_owner_id",
     "if: 'github[''repository''] == ''a/b'''",
     "if: github.repository_owner == 'a'",
     "echo $GITHUB_REPOSITORY_OWNER",
     'if: github["repository_owner"]',
     "if: github.event['repository']",
     "if: github['event'].repository",
-    "if: github.event.pull_request['head']['repo']",
-    "if: github.event.pull_request.head['repo']",
-    "if: github.event.pull_request['base'].repo",
     "if: toJSON( github )",
     "if: toJSON( github.event.pull_request )",
     "if: github.event.pull_request[*].repo",
@@ -288,10 +285,11 @@ def _cases():
     yield gate, workflow, gate, ("found bare repository name", unlisted)
     other = (
         "if: github.event.commits[0].message == 'build'\n"
-        "if: github.event.issue.labels[0].name == 'bug'\n"
-        "if: github.repository_id == github.repository_owner_id"
+        "if: github.event.issue.labels[0].name == 'bug'"
     )
     yield "other fields", workflow, other, ()
+    yield "comment", workflow, "  # github.repository", ()
+    yield "word boundaries", workflow, "mygithub.* owner_id coowner", ()
     image = "name: Test\nenv:\n  IMAGE: ghcr.io/vmafx/pelorus"
     yield "image literal", workflow, image, (f"{workflow}:3: found forbidden literal",)
     bare = "run: gh attestation verify x -R VMAFx/pelorus"
@@ -307,6 +305,9 @@ def _cases():
     yield "binary allowed, stale", "allowed.py", b"\xff", ("stale allow-list entry",)
     blob = b"\xff ghcr.io/vmafx/pelorus"
     yield "binary literal", "blob.bin", blob, ("found forbidden literal in non-UTF-8",)
+    escaped_blob = b"\xffgithub\\.com/VMAFx/pelorus"
+    yield "binary escaped", "blob.bin", escaped_blob, ("found forbidden literal",)
+    yield "binary allowed", "allowed.py", escaped_blob, ()
     yield "binary clean", "blob.bin", b"\xff\x00", ()
     file, line, _, _ = _TEST_ROW
     yield "listed", file, f"  {line}  ", ()
@@ -317,6 +318,21 @@ def _cases():
 
 
 _TEST_ROW = (".github/workflows/listed.yml", 'echo "$GITHUB_REPOSITORY"', 1, "output")
+
+
+def _bad_rows():
+    """Pair each invalid second row with the required diagnostic."""
+    file, line, _, reason = _TEST_ROW
+    yield list(_TEST_ROW), "expected tuple"
+    yield _TEST_ROW[:3], "expected four fields"
+    yield (*_TEST_ROW, "extra"), "expected four fields"
+    yield (file, line, 2, "another reason"), "duplicate"
+    for invalid in ("", " ", b"text"):
+        yield (invalid, line, 1, reason), "file"
+        yield (file, invalid, 1, reason), "line"
+        yield (file, line, 1, invalid), "reason"
+    for count in (0, True, 1.5):
+        yield (file, line, count, reason), "count"
 
 
 def run_self_test() -> int:
@@ -336,13 +352,18 @@ def run_self_test() -> int:
                 error = f"{label}: expected {expected}, got {found}"
                 print(f"self-test FAIL: {error}", file=sys.stderr)
                 return 1
+        for row, error in _bad_rows():
+            found = check_paths([], pathlib.Path(tmp), {}, (_TEST_ROW, row))
+            if len(found) != 1 or f"IDENTITY_ROWS[1]: {error}" not in found[0]:
+                print(f"self-test FAIL: {row!r}: {found}", file=sys.stderr)
+                return 1
     print("check-repo-name-literals self-test: ok")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     """Scan tracked files by default or check just the supplied paths."""
-    parser = argparse.ArgumentParser(description=DESCRIPTION)
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true", help="Run planted cases")
     parser.add_argument("paths", nargs="*", type=pathlib.Path, help="Files to check")
     args = parser.parse_args(argv)
@@ -350,21 +371,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.self_test:
         return run_self_test()
 
-    repo_root = pathlib.Path(__file__).resolve().parent.parent
-
+    repo_root = SCRIPTS_DIR.parent
     if args.paths:
         files = [p.resolve() for p in args.paths]
     else:
-        git = shutil.which("git")
-        if git is None or not pathlib.Path(git).is_file():
-            print(
-                "check-repo-name-literals: git not on PATH; pass files or use --self-test",
-                file=sys.stderr,
-            )
-            return 2
         try:
-            files = get_tracked_files(repo_root, git)
-        except GitListError as exc:
+            files = tracked_python.tracked_files(repo_root)
+            # The shared helper preserves undecodable bytes as surrogates.
+            for path in files:
+                path.relative_to(repo_root).as_posix().encode("utf-8")
+        except UnicodeEncodeError:
+            print("git ls-files output is not UTF-8", file=sys.stderr)
+            return 2
+        except RuntimeError as exc:
             print(f"check-repo-name-literals: {exc}", file=sys.stderr)
             return 2
     findings = check_paths(files, repo_root, ALLOWLIST, IDENTITY_ROWS, not args.paths)

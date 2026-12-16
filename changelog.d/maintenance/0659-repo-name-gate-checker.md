@@ -1,1 +1,1 @@
-- Workflow lines that refer to repository identity must now match a closed list of reviewed lines and their expected counts ([ADR-0261](docs/adr/0261-repo-name-gate-line-list.md), #659).
+- Workflow lines that name the repository, its owner or a pull request repository must now match a closed list of reviewed lines and their counts, so a job cannot silently gate on the repository name ([ADR-0261](docs/adr/0261-repo-name-gate-line-list.md), #659).
