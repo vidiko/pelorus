@@ -36,7 +36,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             meson ninja-build glslc glslang-tools clang clang-format clang-tidy \
-            locales pkg-config ffmpeg python3-numpy python3-yaml
+            locales pkg-config ffmpeg python3-numpy
       - name: Generate comma-decimal locale
         run: |
           sudo locale-gen de_DE.UTF-8
@@ -125,7 +125,7 @@ jobs:
             build-essential meson ninja-build pkg-config nasm yasm git ca-certificates \
             libvulkan-dev glslc glslang-tools libvpl-dev libaom-dev \
             libsvtav1enc-dev libffmpeg-nvenc-dev libdav1d-dev clang-tidy \
-            clang libclang-rt-dev python3-yaml
+            clang libclang-rt-dev
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Runner and toolchain receipt
@@ -226,7 +226,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential meson ninja-build pkg-config nasm yasm git ca-certificates \
             libvulkan-dev glslc glslang-tools libdav1d-dev \
-            mesa-vulkan-drivers vulkan-tools vulkan-validationlayers python3-yaml
+            mesa-vulkan-drivers vulkan-tools vulkan-validationlayers
       - name: Install cosign
         if: github.event.pull_request.draft != true
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -354,7 +354,7 @@ jobs:
             build-essential meson ninja-build pkg-config git ca-certificates \
             libvulkan-dev glslc glslang-tools libdav1d-dev \
             mesa-vulkan-drivers vulkan-tools vulkan-validationlayers \
-            clang clang-format clang-tidy locales python3-yaml
+            clang clang-format clang-tidy locales
       - name: Generate comma-decimal locale
         if: github.event.pull_request.draft != true
         run: |
@@ -507,7 +507,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            meson ninja-build clang pkg-config glslc glslang-tools python3-yaml
+            meson ninja-build clang pkg-config glslc glslang-tools
       - name: Runner and toolchain receipt
         run: |
           echo "ImageOS=${ImageOS:-unset}"

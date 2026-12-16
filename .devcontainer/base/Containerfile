@@ -47,7 +47,7 @@ RUN apt-get update \
         meson ninja-build clang clang-format clang-tidy cppcheck glslc glslang-tools \
         nasm yasm libvulkan-dev libvpl-dev libaom-dev libsvtav1enc-dev \
         libffmpeg-nvenc-dev \
-        locales python3 python3-venv python3-yaml black shellcheck \
+        locales python3 python3-venv black shellcheck \
     && localedef -i de_DE -f UTF-8 de_DE.UTF-8 \
     && test -s /usr/share/doc/locales/copyright \
     && rm -rf /var/lib/apt/lists/*

@@ -829,8 +829,7 @@ test('python-argv-self-test',
 
 # Every tracked file outside docs/ and an explicit allow-list must avoid hardcoded
 # upstream repository and container registry name literals (#499).
-# Windows lanes do not install PyYAML or run workflows. The tree scan also
-# needs git, which Windows CI does not guarantee on PATH.
+# The tree scan lists files with git, which Windows CI does not guarantee on PATH.
 if build_machine.system() != 'windows'
   test('repo-name-literals',
        python_prog,
@@ -838,14 +837,15 @@ if build_machine.system() != 'windows'
        workdir: meson.project_source_root(),
        timeout: 90,
        suite: 'fast')
-  test('repo-name-literals-self-test',
-       python_prog,
-       args: ['-I', meson.project_source_root() / 'scripts' / 'check-repo-name-literals.py',
-              '--self-test'],
-       workdir: meson.project_source_root(),
-       timeout: 90,
-       suite: 'fast')
 endif
+
+test('repo-name-literals-self-test',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'check-repo-name-literals.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     timeout: 90,
+     suite: 'fast')
 
 # Per-frame external-ME-hint setup of patch 0008 (BUG-031): a frame without
 # Pelorus motion data must still submit one zero-MV candidate per block, or the
