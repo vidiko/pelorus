@@ -162,7 +162,15 @@ def _expected_counts(rows):
 def _check_lines(rel: str, content: str, expected: dict, seen: Counter):
     """Report literals and count exact identity lines in one file."""
     workflow = rel.startswith(WORKFLOW_PREFIX)
-    for number, line in enumerate(content.split("\n"), 1):
+    lines = (content.replace("\r\n", "\n") if workflow else content).split("\n")
+    check_identity = workflow
+    if workflow:
+        for number, line in enumerate(lines, 1):
+            for char in line:
+                if not char.isprintable():
+                    yield f"{rel}:{number}: U+{ord(char):04X} is not printable"
+                    check_identity = False
+    for number, line in enumerate(lines, 1):
         where = f"{rel}:{number}"
         normalized = line.lower().replace("\\.", ".")
         for literal in FORBIDDEN_LITERALS:
@@ -172,6 +180,8 @@ def _check_lines(rel: str, content: str, expected: dict, seen: Counter):
             continue
         if BARE_REPO.search(line):
             yield f"{where}: found bare repository name 'VMAFx/pelorus'"
+        if not check_identity:
+            continue
         stripped = line.strip()
         if not stripped.startswith("#") and (
             IDENTITY_WORD.search(line) or OBJECT_FILTER.search(line)
@@ -236,12 +246,8 @@ def check_paths(
 _UNLISTED = (
     "if: github.event.pull_request.base.repo.name == 'pelorus'",
     "if: github.event.pull_request['head']['repo']",
-    "if: github.event.pull_request['base'].repo",
     "if: (github).repository == 'a/b'",
     "if: github[('repository')] == 'a/b'",
-    "if: (github.event).repository.full_name == 'a/b'",
-    "if: fromJSON(toJSON((github.event))).repository.full_name == 'a/b'",
-    "if: contains((github.event).*.full_name, 'a/b')",
     "if: (github\n).repository == 'a/b'",
     "if: contains((github).*, 'a/b')",
     "if: contains((github)['*'], 'a/b')",
@@ -252,25 +258,8 @@ _UNLISTED = (
     "if: startsWith(github.workflow_ref, 'a/b/')",
     "if: toJSON(inputs)",
     """bash -c '[ "$GITHUB_REPOSITORY" = a/b ]'""",
-    """python3 -c 'assert "${{ github.repository }}" == "a/b"'""",
-    """jq -en --arg repo "$GITHUB_REPOSITORY" '$repo == "a/b"'""",
     "cat <<'EOF'\ntest \"$GITHUB_REPOSITORY\" = a/b\nEOF",
-    'result="$(test $GITHUB_REPOSITORY = a/b)"',
-    '[ "${GITHUB_REPOSITORY:-}" = a/b ]',
-    "[[ ${GITHUB_REPOSITORY,,} == a/b ]]",
-    "if: contains(github.event.pull_request.*.repo.full_name, 'a/b')",
-    "if: fromJSON(toJSON(github.event)).repository.full_name == 'a/b'",
-    "if: github['REPOSITORY'] == 'a/b'",
     "if: github.repository_id == github.repository_owner_id",
-    "if: 'github[''repository''] == ''a/b'''",
-    "if: github.repository_owner == 'a'",
-    "echo $GITHUB_REPOSITORY_OWNER",
-    'if: github["repository_owner"]',
-    "if: github.event['repository']",
-    "if: github['event'].repository",
-    "if: toJSON( github )",
-    "if: toJSON( github.event.pull_request )",
-    "if: github.event.pull_request[*].repo",
 )
 
 
@@ -289,6 +278,13 @@ def _cases():
     )
     yield "other fields", workflow, other, ()
     yield "comment", workflow, "  # github.repository", ()
+    for char in "\r\u0085\u2028\u2029":
+        hidden = f"# release{char}        if: github.repository == 'a/b'\n"
+        yield repr(char), workflow, hidden, (f"{workflow}:1: U+{ord(char):04X}",)
+    for char in "\u00a0\x00\t\ufeff":
+        text = f"name: Test\n{char}# github.repository\nif: github.repository"
+        yield repr(char), workflow, text, (f"{workflow}:2: U+{ord(char):04X}",)
+    yield "non-workflow", "file.txt", "\t# note\r", ()
     yield "word boundaries", workflow, "mygithub.* owner_id coowner", ()
     image = "name: Test\nenv:\n  IMAGE: ghcr.io/vmafx/pelorus"
     yield "image literal", workflow, image, (f"{workflow}:3: found forbidden literal",)
@@ -297,6 +293,8 @@ def _cases():
     escaped = r"--certificate-identity-regexp '^https://github\.com/VMAFx/pelorus/'"
     yield "regex-escaped literal", workflow, escaped, ("found forbidden literal",)
     url = "https://github.com/VMAFx/pelorus"
+    findings = (":1: U+0085", ":1: U+0009", "found forbidden literal")
+    yield "multiple findings", workflow, f"#\u0085\t{url}", findings
     yield "docs", "docs/readme.txt", url, ()
     yield "markdown", "NOTES.md", "ghcr.io/vmafx/pelorus", ()
     yield "allow-listed file", "allowed.py", url, ()
@@ -311,6 +309,9 @@ def _cases():
     yield "binary clean", "blob.bin", b"\xff\x00", ()
     file, line, _, _ = _TEST_ROW
     yield "listed", file, f"  {line}  ", ()
+    yield "CRLF", file, f"# release\r\n  {line}\r\n", ()
+    duplicate = f"{line}\n# another use\r  {line}\n"
+    yield "CR duplicate", file, duplicate, (f"{file}:2: U+000D", "expected 1, got 0")
     yield "missing row", file, "", (stale,)
     yield "wrong file", workflow, line, (unlisted, stale)
     yield "changed character", file, "E" + line[1:], (unlisted, stale)

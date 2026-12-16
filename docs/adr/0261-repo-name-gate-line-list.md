@@ -13,7 +13,7 @@ A job that compares the running repository with a fixed name can silently stop r
 
 ## Decision
 
-[The checker](../../scripts/check-repo-name-literals.py) reviews one physical line at a time under `.github/workflows/`. It skips lines whose first non-whitespace character is `#` for the identity check. Matching ignores case. A line needs review if it contains any of the following.
+[The checker](../../scripts/check-repo-name-literals.py) reviews one physical line at a time under `.github/workflows/`. After converting CRLF to LF, it accepts only LF and characters for which Python's `str.isprintable()` returns true. It skips lines whose first non-whitespace character is `#` for the identity check. Matching ignores case. A line needs review if it contains any of the following.
 
 - The substring `repositor`, `full_name`, `workflow_ref` or `toJSON`
 - The whole word `repo` or `owner`, which covers the head and base repositories of a pull request
@@ -23,7 +23,7 @@ Each match must appear in `IDENTITY_ROWS`. Each row is a four-field tuple contai
 
 ## Threat model and limits
 
-The check targets accidental repository-name gates in this repository's workflows. It can miss a name that never appears in full on one line, for example when a script builds it from parts, escapes letters or reads it from a Git remote address or the checkout path.
+The check targets accidental repository-name gates in this repository's workflows. The identity check treats a line starting with `#` after indentation as a comment even inside a YAML block scalar. It can miss a name that never appears in full on one line, for example when a script builds it from parts, escapes letters or reads it from a Git remote address or the checkout path.
 
 ## Alternatives considered
 
