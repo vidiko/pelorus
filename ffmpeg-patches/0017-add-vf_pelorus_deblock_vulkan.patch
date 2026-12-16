@@ -379,11 +379,11 @@ index 0000000000000000000000000000000000000000..e92637c068f73c1419a64d2eccb2ce40
 +    .flags_internal = FF_FILTER_FLAG_HWFRAME_AWARE,
 +};
 diff --git a/libavfilter/vulkan/Makefile b/libavfilter/vulkan/Makefile
-index ce21054e5cf472e142d9cd6400440dce4bbae6dc..da2bda977f9f5931fbdf628bda64224b8725bd39 100644
+index 84b6507dd312ea2759c7e1a32aed2a98e3e6c86f..94c9dda14861a0789eb83fc1985bd94212a1ffe2 100644
 --- a/libavfilter/vulkan/Makefile
 +++ b/libavfilter/vulkan/Makefile
-@@ -33,3 +33,4 @@ OBJS-$(CONFIG_PELORUS_MC_VULKAN_FILTER) += vulkan/pelorus_mc.comp.spv.o
- OBJS-$(CONFIG_PELORUS_MC_VULKAN_FILTER) += vulkan/pelorus_mc_pred.comp.spv.o
+@@ -34,3 +34,4 @@ OBJS-$(CONFIG_PELORUS_MC_VULKAN_FILTER) += vulkan/pelorus_mc_pred.comp.spv.o
+ OBJS-$(CONFIG_PELORUS_MC_VULKAN_FILTER) += vulkan/pelorus_mc_pack.comp.spv.o
  OBJS-$(CONFIG_PELORUS_DEHALO_VULKAN_FILTER) += vulkan/pelorus_dehalo.comp.spv.o
  OBJS-$(CONFIG_PELORUS_AA_VULKAN_FILTER) += vulkan/pelorus_aa.comp.spv.o
 +OBJS-$(CONFIG_PELORUS_DEBLOCK_VULKAN_FILTER) += vulkan/pelorus_deblock.comp.spv.o

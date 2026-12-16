@@ -257,6 +257,10 @@ for filter in deband analyze denoise; do
         # (ffmpeg-patches/test/analyze_maps_test.c).
         cp "$FILES_DIR/pelorus_analyze_maps.h" "$WORKTREE/libavfilter/"
     fi
+    if [[ "$filter" == "denoise" ]]; then
+        # The consumer precedes the optional producer (0007).
+        cp "$FILES_DIR/pelorus_mc_handoff.h" "$WORKTREE/libavfilter/"
+    fi
     cp "$FILES_DIR/vf_pelorus_${filter}_vulkan.c" "$WORKTREE/libavfilter/"
     install_vk_shader "$filter"
     python3 - "$WORKTREE" "$filter" <<'PY'
@@ -396,6 +400,7 @@ cp "$FILES_DIR/vf_pelorus_mc_vulkan.c" "$WORKTREE/libavfilter/"
 install_vk_shader "mc"
 # the mc predictor pass, ADR-0260.
 install_vk_shader "mc_pred" "mc"
+install_vk_shader "mc_pack" "mc"
 python3 - "$WORKTREE" <<'PY'
 import sys, pathlib
 root = pathlib.Path(sys.argv[1])

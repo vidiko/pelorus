@@ -19,12 +19,11 @@
  * Pelorus block-matching motion estimator, Vulkan compute (zero-copy).
  *
  * Produces a per-block QUARTER-PEL motion-vector field for the CURRENT frame
- * relative to the PREVIOUS frame, on the GPU, and attaches it as the
- * pre-reserved Pelorus PEL_SEC_MOTION interop section (the dense int16 (dx,dy)
- * grid, Q2 fixed-point = round(pel*4), + pixel-domain frame scalars). The
+ * relative to the PREVIOUS frame on the GPU. With meta=1 it attaches the
+ * Pelorus PEL_SEC_MOTION section (a dense int16 (dx,dy) grid in Q2 fixed
+ * point, round(pel*4), plus pixel-domain frame scalars) and confidence. The
  * integer block-match minimum is sub-pel refined by a parabolic fit of the SAD
- * surface (ADR-0130). The frame passes through UNCHANGED; only side data is
- * added (the analyzer shape). The value is ENCODE SPEED, not quality: the MV
+ * surface (ADR-0130). Frame pixels pass through unchanged. The MV
  * field is a HINT a downstream encoder can feed its external motion-search
  * (e.g. NVENC NV_ENC_EXTERNAL_ME_HINT) so a fixed-function ASIC skips or
  * shortens its own search. See <pelorus/interop.h>, docs/metrics/mc.md, and
@@ -36,8 +35,8 @@
  * in shared memory. The search is a predictor-seeded diamond descent transcribed
  * from FFmpeg's libavfilter/motion_estimation.c (ff_me_search_epzs / _ds). The
  * predictors are the zero MV, the previous frame's global-motion MV, and the
- * collocated previous-frame block MV (a persistent MV SSBO ping-ponged frame to
- * frame) — every predictor is resolved BEFORE the dispatch, so there is no
+ * collocated previous-frame block MV (a persistent MV SSBO updated in
+ * place). Every predictor is resolved BEFORE the dispatch, so there is no
  * cross-workgroup intra-frame neighbour race. The shader emits Q2 quarter-pel
  * vectors but searches on the integer-pel grid, so a second shader, the
  * predictor pass (vulkan/pelorus_mc_pred.comp.glsl), rounds the Q2 field to
@@ -50,7 +49,8 @@
  * matches grain as readily as motion (ADR-0113 found in-denoise raw-pixel MC
  * noise-limited); the sub-pel refinement (ADR-0130) sharpens the field for a
  * motion-compensated denoise consumer, which the winning-SAD per-block
- * confidence (a follow-up) gates so noise-matched vectors are not trusted.
+ * confidence gates. A directly connected mc-enabled denoiser registers at
+ * graph configuration to receive both grids from a GPU packing pass.
  *
  * The search itself lives in vulkan/pelorus_mc.comp.glsl, compiled to SPIR-V at
  * build time and linked in here. FFmpeg 9 removed the runtime GLSL builder
@@ -64,6 +64,7 @@
 #include "libavutil/mem.h"
 #include "libavutil/opt.h"
 #include "libavutil/pixdesc.h"
+#include "pelorus_mc_handoff.h"
 #include "pelorus_mc_stats.h"
 #include "pelorus_sidedata_attach.h"
 #include "pelorus_vulkan_input.h"
@@ -72,6 +73,7 @@
 
 #include "filters.h"
 
+#include <inttypes.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -108,6 +110,8 @@ extern const unsigned char ff_pelorus_mc_comp_spv_data[];
 extern const unsigned int ff_pelorus_mc_comp_spv_len;
 extern const unsigned char ff_pelorus_mc_pred_comp_spv_data[];
 extern const unsigned int ff_pelorus_mc_pred_comp_spv_len;
+extern const unsigned char ff_pelorus_mc_pack_comp_spv_data[];
+extern const unsigned int ff_pelorus_mc_pack_comp_spv_len;
 
 /* Per-frame push constants. Mirrors the std430 push-constant block in
  * vulkan/pelorus_mc.comp.glsl, byte-for-byte. */
@@ -125,14 +129,19 @@ typedef struct PelorusMcPush {
 typedef struct PelorusMcVulkanContext {
     FFVulkanContext vkctx; /* MUST be first — generic init casts priv to this */
 
+    PelorusMcHandoff handoff;
+    uint64_t frames;
+    uint64_t host_waits;
     int initialized;
     FFVkExecPool e;
     AVVulkanDeviceQueueFamily *qf;
     FFVulkanShader shd;      /* the block search                              */
     FFVulkanShader shd_pred; /* the predictor pass, on the same exec pool     */
 
+    FFVulkanShader shd_pack;
+
     /* AVOptions */
-    int bsize;  /* block edge in luma pixels (8/16/32)                       */
+    int bsize;  /* block edge in luma pixels (8..32) */
     int search; /* max search radius per axis, luma pixels                   */
     int meta;   /* attach the PEL_SEC_MOTION interop section                 */
 
@@ -176,6 +185,9 @@ typedef struct PelorusMcVulkanContext {
     int grid_cols;
     int grid_rows;
 } PelorusMcVulkanContext;
+
+static_assert(offsetof(PelorusMcVulkanContext, handoff) == offsetof(PelorusMcPrefix, handoff),
+              "denoise and mc must agree on the handoff offset");
 
 static void mc_add_descriptors(FFVulkanContext *vkctx, FFVulkanShader *shd, int planes)
 {
@@ -255,12 +267,57 @@ static av_cold int mc_init_pred_shader(FFVulkanContext *vkctx, FFVkExecPool *e,
     RET(ff_vk_shader_add_push_const(shd, 0, sizeof(int32_t), VK_SHADER_STAGE_COMPUTE_BIT));
     mc_add_pred_descriptors(vkctx, shd);
 
-    RET(ff_vk_shader_link(vkctx, shd, ff_pelorus_mc_pred_comp_spv_data,
+    RET(ff_vk_shader_link(vkctx, shd, (const char *)ff_pelorus_mc_pred_comp_spv_data,
                           ff_pelorus_mc_pred_comp_spv_len, "main"));
     RET(ff_vk_shader_register_exec(vkctx, e, shd));
 
 fail:
     return err;
+}
+
+static void mc_add_pack_descriptors(FFVulkanContext *vkctx, FFVulkanShader *shd)
+{
+    FFVulkanDescriptorSetBinding desc[] = {
+        {.name = "mv_x_buf",
+         .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .stages = VK_SHADER_STAGE_COMPUTE_BIT},
+        {.name = "mv_y_buf",
+         .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .stages = VK_SHADER_STAGE_COMPUTE_BIT},
+        {.name = "sad_buf",
+         .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .stages = VK_SHADER_STAGE_COMPUTE_BIT},
+        {.name = "mv_grid",
+         .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .stages = VK_SHADER_STAGE_COMPUTE_BIT},
+        {.name = "conf_grid",
+         .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .stages = VK_SHADER_STAGE_COMPUTE_BIT},
+    };
+
+    ff_vk_shader_add_descriptor_set(vkctx, shd, desc, FF_ARRAY_ELEMS(desc), 0);
+}
+
+static av_cold int mc_init_pack_shader(PelorusMcVulkanContext *s)
+{
+    FFVulkanShader *shd = &s->shd_pack;
+    FFVulkanContext *vkctx = &s->vkctx;
+    int err = pel_mc_pool_init(&s->handoff, vkctx);
+
+    if (err < 0)
+        return err;
+    err = ff_vk_shader_load(shd, VK_SHADER_STAGE_COMPUTE_BIT, NULL, (uint32_t[]){64, 1, 1}, 0);
+    if (err < 0)
+        return err;
+    err = ff_vk_shader_add_push_const(shd, 0, 2 * sizeof(uint32_t), VK_SHADER_STAGE_COMPUTE_BIT);
+    if (err < 0)
+        return err;
+    mc_add_pack_descriptors(vkctx, shd);
+    err = ff_vk_shader_link(vkctx, shd, (const char *)ff_pelorus_mc_pack_comp_spv_data,
+                            ff_pelorus_mc_pack_comp_spv_len, "main");
+    if (err < 0)
+        return err;
+    return ff_vk_shader_register_exec(vkctx, &s->e, shd);
 }
 
 static av_cold int init_filter(AVFilterContext *ctx)
@@ -284,17 +341,18 @@ static av_cold int init_filter(AVFilterContext *ctx)
     SPEC_LIST_ADD(sl, 0, 32, (uint32_t)PEL_MC_BLOCK_DIM);
     SPEC_LIST_ADD(sl, 1, 32, 0u);
 
-    ff_vk_shader_load(shd, VK_SHADER_STAGE_COMPUTE_BIT, sl,
-                      (uint32_t[]){PEL_MC_BLOCK_DIM, PEL_MC_BLOCK_DIM, 1}, 0);
-
-    ff_vk_shader_add_push_const(shd, 0, sizeof(PelorusMcPush), VK_SHADER_STAGE_COMPUTE_BIT);
+    RET(ff_vk_shader_load(shd, VK_SHADER_STAGE_COMPUTE_BIT, sl,
+                          (uint32_t[]){PEL_MC_BLOCK_DIM, PEL_MC_BLOCK_DIM, 1}, 0));
+    RET(ff_vk_shader_add_push_const(shd, 0, sizeof(PelorusMcPush), VK_SHADER_STAGE_COMPUTE_BIT));
 
     mc_add_descriptors(vkctx, shd, av_pix_fmt_count_planes(vkctx->input_format));
 
-    RET(ff_vk_shader_link(vkctx, shd, ff_pelorus_mc_comp_spv_data, ff_pelorus_mc_comp_spv_len,
-                          "main"));
+    RET(ff_vk_shader_link(vkctx, shd, (const char *)ff_pelorus_mc_comp_spv_data,
+                          ff_pelorus_mc_comp_spv_len, "main"));
     RET(ff_vk_shader_register_exec(vkctx, &s->e, shd));
     RET(mc_init_pred_shader(vkctx, &s->e, &s->shd_pred));
+    if (s->handoff.registered)
+        RET(mc_init_pack_shader(s));
 
     s->initialized = 1;
 
@@ -575,10 +633,10 @@ static int mc_bind_images(FFVulkanContext *vkctx, FFVkExecContext *exec, FFVulka
             return err;
     }
 
-    ff_vk_shader_update_img_array(vkctx, exec, shd, cur, cur_views, 0, 0,
+    ff_vk_shader_update_img_array(vkctx, exec, shd, cur, cur_views, 0, 0, VK_IMAGE_LAYOUT_GENERAL,
+                                  VK_NULL_HANDLE);
+    ff_vk_shader_update_img_array(vkctx, exec, shd, ref, shared_image ? cur_views : ref_views, 0, 1,
                                   VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE);
-    ff_vk_shader_update_img_array(vkctx, exec, shd, ref, shared_image ? cur_views : ref_views,
-                                  0, 1, VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE);
 
     ff_vk_frame_barrier(vkctx, exec, cur, img_bar, nb_img_bar,
                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
@@ -592,13 +650,31 @@ static int mc_bind_images(FFVulkanContext *vkctx, FFVkExecContext *exec, FFVulka
     return 0;
 }
 
-/* The three per-frame SSBOs of one dispatch: the search writes them, the
- * predictor pass reads mvx/mvy, and meta=1 reads all three back on the host. */
+/* Search writes mvx/mvy/sad. The optional pack pass reads all three and
+ * writes the two grids in entry. Only meta=1 reads the search results back. */
 typedef struct PelorusMcFrameBufs {
     AVBufferRef *mvx;
     AVBufferRef *mvy;
     AVBufferRef *sad;
+    PelorusMcEntry entry;
 } PelorusMcFrameBufs;
+
+static int mc_prepare_entry(PelorusMcVulkanContext *s, const AVFrame *cur, int nblocks,
+                            PelorusMcEntry *entry)
+{
+    const size_t bytes = (size_t)nblocks * sizeof(uint32_t);
+    int err;
+
+    entry->frame = (const AVVkFrame *)cur->data[0];
+    entry->pts = cur->pts;
+    entry->grid_cols = s->grid_cols;
+    entry->grid_rows = s->grid_rows;
+    entry->bsize = s->bsize;
+    err = pel_mc_get_buffer(&s->handoff, &entry->mv, bytes);
+    if (err < 0)
+        return err;
+    return pel_mc_get_buffer(&s->handoff, &entry->conf, bytes);
+}
 
 static VkBufferMemoryBarrier2
 mc_buf_barrier(const AVBufferRef *ref, VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
@@ -665,14 +741,14 @@ static void mc_pre_dispatch_barrier(PelorusMcVulkanContext *s, FFVkExecContext *
     mc_barrier(vk, exec, img_bar, nb_img_bar, buf_bar, 2);
 }
 
-/* Between the search and the predictor pass: this frame's MV field, written by
+/* Between search and the predictor and pack passes: this frame's MV field, written by
  * the search, becomes readable, and the predictors the search just read may be
  * rewritten in place (write-after-read on prev_mv and gpred). */
 static void mc_pred_barrier(PelorusMcVulkanContext *s, FFVkExecContext *exec,
                             const PelorusMcFrameBufs *fb)
 {
     const VkPipelineStageFlags2 cs = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-    const VkBufferMemoryBarrier2 buf_bar[4] = {
+    VkBufferMemoryBarrier2 buf_bar[5] = {
         mc_buf_barrier(fb->mvx, cs, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, cs,
                        VK_ACCESS_2_SHADER_STORAGE_READ_BIT),
         mc_buf_barrier(fb->mvy, cs, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, cs,
@@ -683,11 +759,14 @@ static void mc_pred_barrier(PelorusMcVulkanContext *s, FFVkExecContext *exec,
                        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT),
     };
 
-    mc_barrier(&s->vkctx.vkfn, exec, NULL, 0, buf_bar, 4);
+    if (fb->entry.mv)
+        buf_bar[4] = mc_buf_barrier(fb->sad, cs, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, cs,
+                                    VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+    mc_barrier(&s->vkctx.vkfn, exec, NULL, 0, buf_bar, fb->entry.mv ? 5 : 4);
 }
 
 /* meta=1 only: make the MV and SAD writes visible to the host read after the
- * wait. The predictor barrier covers neither sad nor the host stage. */
+ * wait. The compute barrier does not cover the host stage. */
 static void mc_post_dispatch_barrier(PelorusMcVulkanContext *s, FFVkExecContext *exec,
                                      const PelorusMcFrameBufs *fb)
 {
@@ -761,7 +840,7 @@ static int mc_record_search(PelorusMcVulkanContext *s, FFVkExecContext *exec,
 static int mc_record_predictors(PelorusMcVulkanContext *s, FFVkExecContext *exec,
                                 const PelorusMcFrameBufs *fb, int nblocks)
 {
-    const int32_t push_nblocks = nblocks;
+    int32_t push_nblocks = nblocks;
     int err;
 
     mc_pred_barrier(s, exec, fb);
@@ -775,6 +854,28 @@ static int mc_record_predictors(PelorusMcVulkanContext *s, FFVkExecContext *exec
     return 0;
 }
 
+/* mc_pred_barrier made all three search results visible to both passes.
+ * Each workgroup covers up to 64 consecutive cells in one block row. */
+static int mc_record_pack(PelorusMcVulkanContext *s, FFVkExecContext *exec,
+                          const PelorusMcFrameBufs *fb)
+{
+    FFVulkanShader *shd = &s->shd_pack;
+    uint32_t push[] = {s->grid_cols, s->bsize};
+    AVBufferRef *bufs[] = {fb->mvx, fb->mvy, fb->sad, fb->entry.mv, fb->entry.conf};
+
+    for (int i = 0; i < 5; i++) {
+        int err = mc_update_buf(&s->vkctx, exec, shd, i, bufs[i]);
+        if (err < 0)
+            return err;
+    }
+    ff_vk_exec_bind_shader(&s->vkctx, exec, shd);
+    ff_vk_shader_update_push_const(&s->vkctx, exec, shd, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                                   sizeof(push), push);
+    s->vkctx.vkfn.CmdDispatch(exec->buf, (push[0] + shd->lg_size[0] - 1) / shd->lg_size[0],
+                              s->grid_rows, 1);
+    return 0;
+}
+
 /* The exec takes its own reference to every buffer it touches (ref = 1), so
  * the caller's references stay valid for the meta=1 readback. The exec drops
  * them when its context is reused (ff_vk_exec_start waits on the fence first),
@@ -784,13 +885,14 @@ static int mc_record_predictors(PelorusMcVulkanContext *s, FFVkExecContext *exec
 static int mc_add_exec_deps(PelorusMcVulkanContext *s, FFVkExecContext *exec,
                             const PelorusMcFrameBufs *fb)
 {
-    AVBufferRef *deps[5] = {fb->mvx, fb->mvy, fb->sad, s->prevmv_buf, s->gpred_buf};
+    AVBufferRef *deps[] = {fb->mvx,      fb->mvy,      fb->sad,       s->prevmv_buf,
+                           s->gpred_buf, fb->entry.mv, fb->entry.conf};
 
-    return ff_vk_exec_add_dep_buf(&s->vkctx, exec, deps, 5, 1);
+    return ff_vk_exec_add_dep_buf(&s->vkctx, exec, deps, fb->entry.mv ? 7 : 5, 1);
 }
 
-/* Record one frame: images, start barrier (and prev_mv fill), search,
- * predictor pass, and for meta=1 the host-read barrier. */
+/* Record images, start barrier (and prev_mv fill), search, predictors,
+ * optional packing, and for meta=1 the host-read barrier. */
 static int mc_record(PelorusMcVulkanContext *s, FFVkExecContext *exec, AVFrame *cur, AVFrame *ref,
                      const PelorusMcFrameBufs *fb, PelorusMcPush *pc, int nblocks)
 {
@@ -812,6 +914,11 @@ static int mc_record(PelorusMcVulkanContext *s, FFVkExecContext *exec, AVFrame *
     err = mc_record_predictors(s, exec, fb, nblocks);
     if (err < 0)
         return err;
+    if (fb->entry.mv) {
+        err = mc_record_pack(s, exec, fb);
+        if (err < 0)
+            return err;
+    }
     if (s->meta)
         mc_post_dispatch_barrier(s, exec, fb);
     return 0;
@@ -832,11 +939,14 @@ static int mc_dispatch(PelorusMcVulkanContext *s, AVFrame *cur, AVFrame *ref, Pe
     int err = 0;
     FFVulkanContext *vkctx = &s->vkctx;
     FFVkExecContext *exec = NULL;
-    PelorusMcFrameBufs fb = {NULL, NULL, NULL};
+    PelorusMcFrameBufs fb = {0};
 
     *mvx_ref = *mvy_ref = *sad_ref = NULL;
 
     RET(mc_alloc_dispatch_buffers(s, nblocks, &fb.mvx, &fb.mvy, &fb.sad));
+
+    if (s->handoff.registered)
+        RET(mc_prepare_entry(s, cur, nblocks, &fb.entry));
 
     exec = ff_vk_exec_get(vkctx, &s->e);
     RET(ff_vk_exec_start(vkctx, exec));
@@ -844,8 +954,13 @@ static int mc_dispatch(PelorusMcVulkanContext *s, AVFrame *cur, AVFrame *ref, Pe
 
     RET(ff_vk_exec_submit(vkctx, exec));
     s->prevmv_clear = 0;
-    if (s->meta)
+    s->frames++;
+    if (fb.entry.mv)
+        pel_mc_push(&s->handoff, &fb.entry);
+    if (s->meta) {
+        s->host_waits++;
         ff_vk_exec_wait(vkctx, exec);
+    }
 
     *mvx_ref = fb.mvx;
     *mvy_ref = fb.mvy;
@@ -858,6 +973,7 @@ fail:
     av_buffer_unref(&fb.mvx);
     av_buffer_unref(&fb.mvy);
     av_buffer_unref(&fb.sad);
+    pel_mc_entry_release(&fb.entry);
     return err;
 }
 
@@ -1042,6 +1158,9 @@ static void mc_vulkan_uninit(AVFilterContext *avctx)
     PelorusMcVulkanContext *s = avctx->priv;
     FFVulkanContext *vkctx = &s->vkctx;
 
+    av_log(avctx, AV_LOG_VERBOSE, "pelorus_mc_vulkan: frames=%" PRIu64 " host_waits=%" PRIu64 "\n",
+           s->frames, s->host_waits);
+
     /* Free the exec pool first: it waits on every in-flight submission (a
      * meta=0 run leaves several in flight at EOF) and only then drops the
      * buffer and frame references those execs hold. */
@@ -1056,6 +1175,8 @@ static void mc_vulkan_uninit(AVFilterContext *avctx)
 
     ff_vk_shader_free(vkctx, &s->shd);
     ff_vk_shader_free(vkctx, &s->shd_pred);
+    ff_vk_shader_free(vkctx, &s->shd_pack);
+    pel_mc_handoff_uninit(&s->handoff);
     av_buffer_pool_uninit(&s->mvx_pool);
     av_buffer_pool_uninit(&s->mvy_pool);
     av_buffer_pool_uninit(&s->sad_pool);
@@ -1085,7 +1206,7 @@ static const AVOption pelorus_mc_vulkan_options[] = {
      256,
      FLAGS},
     {"meta",
-     "attach the PEL_SEC_MOTION interop section (the MV field)",
+     "read back and attach motion side data (direct GPU handoff works with either setting)",
      OFFSET(meta),
      AV_OPT_TYPE_BOOL,
      {.i64 = 1},
