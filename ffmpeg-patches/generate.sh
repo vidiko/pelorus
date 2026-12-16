@@ -203,14 +203,18 @@ fi
 # generate.sh must not duplicate the OBJS line.
 install_vk_shader() {
     local name="$1"                     # e.g. deband
-    local cfg                           # e.g. CONFIG_PELORUS_DEBAND_VULKAN_FILTER
+    # The second argument is the owning filter (used to build the CONFIG_ symbol)
+    # and defaults to $1 when omitted; e.g. `install_vk_shader mc_pred mc` links
+    # the mc predictor pass shader into the mc filter.
+    local owner="${2:-$name}"           # e.g. deband -> CONFIG_PELORUS_DEBAND_VULKAN_FILTER
+    local cfg
     # The CONFIG_ prefix is load-bearing: OBJS-$(PELORUS_..._FILTER) is an
     # UNDEFINED make variable that expands to empty, so the shader object is
     # silently never built and the filter fails at LINK with an undefined
     # ff_pelorus_<name>_comp_spv_data. Naming the .spv.o directly on a make
     # command line still builds it via the pattern rule, which is exactly how
     # this hid from a targeted build -- verify by LINKING, not by building objects.
-    cfg="CONFIG_PELORUS_$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')_VULKAN_FILTER"
+    cfg="CONFIG_PELORUS_$(printf '%s' "$owner" | tr '[:lower:]' '[:upper:]')_VULKAN_FILTER"
     cp "$FILES_DIR/vulkan/pelorus_${name}.comp.glsl" "$WORKTREE/libavfilter/vulkan/"
     python3 - "$WORKTREE" "$name" "$cfg" <<'PYSHADER'
 import sys, pathlib
@@ -390,6 +394,8 @@ commit_patch "$HERE/.commit-msg-grain_estimate.txt"
 cp "$FILES_DIR/pelorus_mc_stats.h" "$WORKTREE/libavfilter/"
 cp "$FILES_DIR/vf_pelorus_mc_vulkan.c" "$WORKTREE/libavfilter/"
 install_vk_shader "mc"
+# the mc predictor pass, ADR-0260.
+install_vk_shader "mc_pred" "mc"
 python3 - "$WORKTREE" <<'PY'
 import sys, pathlib
 root = pathlib.Path(sys.argv[1])
