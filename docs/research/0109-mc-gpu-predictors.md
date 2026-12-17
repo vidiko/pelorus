@@ -85,17 +85,17 @@ pelorus_mc_vulkan: frames=N host_waits=W
 pelorus_denoise_vulkan: frames=N host_waits=W gpu_mv_handoffs=H mv_fallbacks=F
 ```
 
-`ffmpeg-patches/test/mc-denoise-handoff-ab.py` compares the direct `meta=0` chain with `meta=1` followed by `null` to force side data on the same build. It requires byte-identical frame pixels by `framemd5`, one warning on the reference path and mc `host_waits=0` on the direct path. Every frame must take the GPU handoff with no fallback, because mc fills the ring for every frame, the first included. Cases cross 1080p and 2160p, block sizes 16 and 32, and runs of 1 and 8 frames. All eight use the default `lookahead=0` (`mc-denoise-handoff-ab.py:23,45-49`, `vf_pelorus_denoise_vulkan.c:1292-1303`). They do not exercise duplicate references held for lookahead. The lavapipe soak rows are `mc_handoff` and `mc_fallback` (`ffmpeg-patches/test/vulkan-lavapipe-filters.sh:60-61`).
+`ffmpeg-patches/test/mc-denoise-handoff-ab.py` compares the direct `meta=0` chain with `meta=1` followed by `null` to force side data on the same build. It requires byte-identical frame pixels by `framemd5`, one warning on the reference path and mc `host_waits=0` on the direct path. Every frame must take the GPU handoff with no fallback, because mc fills the ring for every frame, the first included. The 16 cases cross 1080p and 2160p, block sizes 16 and 32, runs of 1 and 8 frames, and denoise `lookahead=0` and `lookahead=1` (`mc-denoise-handoff-ab.py:23-25`). With `lookahead=1` denoise holds each frame while mc publishes the next one, so those cases exercise the sequence lookup. The lavapipe soak rows are `mc_handoff` and `mc_fallback` (`ffmpeg-patches/test/vulkan-lavapipe-filters.sh:60-61`).
 
 ### Results
 
-Measured 2026-12-17 before the switch to sequence-based lookup, with one build from the full series replay of this branch (`ffmpeg-patches/test/build-and-run.sh`, exit 0, MC_GAIN_SKIP naming the stale driver records of the mc gain smoke). The replay compiled against Vulkan-Headers 1.4.363: the host's 1.4.370 no longer defines `VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME`, which FFmpeg n9.0.2 `libavutil/hwcontext_vulkan.c` uses. The first round, before the review fixes, passed the same eight cases on all four devices on 2026-12-16. `mc-denoise-handoff-ab.py` passed all eight cases on each device: byte-identical frames between the handoff and the side-data path, mc `host_waits=0`, a GPU handoff on every frame with no fallback, and one fallback warning on the `null` chain.
+Measured 2026-12-17 after the switch to sequence-based lookup, with one build from the full series replay of this branch (`ffmpeg-patches/test/build-and-run.sh`, exit 0, MC_GAIN_SKIP naming the stale driver records of the mc gain smoke). The replay compiled against Vulkan-Headers 1.4.363: the host's 1.4.370 no longer defines `VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME`, which FFmpeg n9.0.2 `libavutil/hwcontext_vulkan.c` uses. Earlier rounds passed the eight `lookahead=0` cases on all four devices: before the review fixes on 2026-12-16 and after them on 2026-12-17. `mc-denoise-handoff-ab.py` passed all 16 cases on each device: byte-identical frames between the handoff and the side-data path, mc `host_waits=0`, a GPU handoff on every frame with no fallback, and one fallback warning on the `null` chain.
 
 | Device | Driver | Cases | Log sha256 |
 | --- | --- | --- | --- |
-| NVIDIA GeForce RTX 4090 | NVIDIA 620.85.02 | 8/8 | `9f00927c78d6` |
-| Intel Arc A380 (DG2) | Mesa 26.3.2 ANV | 8/8 | `4b433b841c96` |
-| AMD Raphael iGPU (RADV) | Mesa 26.3.2 RADV | 8/8 | `6abc6eca692e` |
-| llvmpipe (lavapipe) | Mesa 26.2.5, LLVM 23.1.3 | 8/8 | `211a96aa7366` |
+| NVIDIA GeForce RTX 4090 | NVIDIA 620.85.02 | 16/16 | `da2276d2210c` |
+| Intel Arc A380 (DG2) | Mesa 26.3.2 ANV | 16/16 | `3c5e05eeadc6` |
+| AMD Raphael iGPU (RADV) | Mesa 26.3.2 RADV | 16/16 | `687f9456d5fa` |
+| llvmpipe (lavapipe) | Mesa 26.2.5, LLVM 23.1.3 | 16/16 | `9bff18a49fb1` |
 
-The logs are kept in the maintainer's local evidence store (`.workingdir/evidence/109-3b2/ab-*-r3.log`); rerun the tool with `--ffmpeg` on a replay build to reproduce them.
+The logs are kept in the maintainer's local evidence store (`.workingdir/evidence/109-3b2/ab-*-r4.log`); rerun the tool with `--ffmpeg` on a replay build to reproduce them.
