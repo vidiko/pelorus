@@ -89,13 +89,13 @@ pelorus_denoise_vulkan: frames=N host_waits=W gpu_mv_handoffs=H mv_fallbacks=F
 
 ### Results
 
-Measured 2026-12-17 after the switch to sequence-based lookup, with one build from the full series replay of this branch (`ffmpeg-patches/test/build-and-run.sh`, exit 0, MC_GAIN_SKIP naming the stale driver records of the mc gain smoke). The replay compiled against Vulkan-Headers 1.4.363: the host's 1.4.370 no longer defines `VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME`, which FFmpeg n9.0.2 `libavutil/hwcontext_vulkan.c` uses. Earlier rounds passed the eight `lookahead=0` cases on all four devices: before the review fixes on 2026-12-16 and after them on 2026-12-17. `mc-denoise-handoff-ab.py` passed all 16 cases on each device: byte-identical frames between the handoff and the side-data path, mc `host_waits=0`, a GPU handoff on every frame with no fallback, and one fallback warning on the `null` chain.
+Measured 2026-12-17 after the switch to sequence-based lookup and the pack-failure fallback, with one build from the full series replay of this branch (`ffmpeg-patches/test/build-and-run.sh`, exit 0, MC_GAIN_SKIP naming the stale driver records of the mc gain smoke). The replay compiled against Vulkan-Headers 1.4.363: the host's 1.4.370 no longer defines `VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME`, which FFmpeg n9.0.2 `libavutil/hwcontext_vulkan.c` uses. Earlier rounds passed the eight `lookahead=0` cases on all four devices: before the review fixes on 2026-12-16 and after them on 2026-12-17. `mc-denoise-handoff-ab.py` passed all 16 cases on each device: byte-identical frames between the handoff and the side-data path, mc `host_waits=0`, a GPU handoff on every frame with no fallback, and one fallback warning on the `null` chain.
 
 | Device | Driver | Cases | Log sha256 |
 | --- | --- | --- | --- |
-| NVIDIA GeForce RTX 4090 | NVIDIA 620.85.02 | 16/16 | `da2276d2210c` |
-| Intel Arc A380 (DG2) | Mesa 26.3.2 ANV | 16/16 | `3c5e05eeadc6` |
-| AMD Raphael iGPU (RADV) | Mesa 26.3.2 RADV | 16/16 | `687f9456d5fa` |
-| llvmpipe (lavapipe) | Mesa 26.2.5, LLVM 23.1.3 | 16/16 | `9bff18a49fb1` |
+| NVIDIA GeForce RTX 4090 | NVIDIA 620.85.02 | 16/16 | `72dbe3e4c0ae` |
+| Intel Arc A380 (DG2) | Mesa 26.3.2 ANV | 16/16 | `2366c29d61b4` |
+| AMD Raphael iGPU (RADV) | Mesa 26.3.2 RADV | 16/16 | `1e629dc8f90c` |
+| llvmpipe (lavapipe) | Mesa 26.2.5, LLVM 23.1.3 | 16/16 | `45096064cb17` |
 
-The logs are kept in the maintainer's local evidence store (`.workingdir/evidence/109-3b2/ab-*-r4.log`); rerun the tool with `--ffmpeg` on a replay build to reproduce them.
+The logs are kept in the maintainer's local evidence store (`.workingdir/evidence/109-3b2/ab-*-r5.log`); rerun the tool with `--ffmpeg` on a replay build to reproduce them.
