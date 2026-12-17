@@ -6,6 +6,7 @@
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/vmafx/pelorus/badge)](https://securityscorecards.dev/viewer/?uri=github.com/vmafx/pelorus)
 [![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ff69b4.svg)](https://github.com/sponsors/lusoris)
 [![ko-fi](https://img.shields.io/badge/ko--fi-support-FF5E5B.svg)](https://ko-fi.com/lusoris)
+[![Discord](https://img.shields.io/badge/Discord-join-ff5e5b.svg?logo=discord&logoColor=white)](https://discord.gg/xrNmh56vb7)
 
 **Turn the GPU into an intelligent pre-processor so a hardware encoder rivals a
 CPU encoder.** Pelorus runs Vulkan compute filters on frames *while they stay in
