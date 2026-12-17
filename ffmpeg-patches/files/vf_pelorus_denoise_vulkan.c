@@ -166,6 +166,7 @@ typedef struct PelorusDenoiseVulkanContext {
     uint64_t host_waits;
     uint64_t gpu_mv_handoffs;
     uint64_t mv_fallbacks;
+    uint64_t in_seq;
     PelorusMcHandoff *handoff; /* borrowed during processing only, never touched in uninit */
     const char *input_name;
 
@@ -173,6 +174,7 @@ typedef struct PelorusDenoiseVulkanContext {
      * awaiting its forward tap (the NEXT frame). NULL when lookahead==0 or no
      * frame is currently held. */
     AVFrame *held;
+    uint64_t held_seq;
 
     /* Per-frame MV (quarter-pel int16 (dx,dy)) + confidence (uint8) grids,
      * parsed from PEL_SEC_MOTION / PEL_SEC_MOTION_CONF and uploaded as SSBOs. */
@@ -519,13 +521,13 @@ static void denoise_set_grid(PelorusDenoiseVulkanContext *s, int gc, int gr, int
     s->opts.cell_h = pitch;
 }
 
-static int denoise_take_motion(PelorusDenoiseVulkanContext *s, const AVFrame *cur, int width,
-                               int height, AVBufferRef **mv, AVBufferRef **conf)
+static int denoise_take_motion(PelorusDenoiseVulkanContext *s, const AVFrame *cur, uint64_t seq,
+                               int width, int height, AVBufferRef **mv, AVBufferRef **conf)
 {
     PelorusMcEntry entry;
     int pitch;
 
-    if (s->handoff && pel_mc_take(s->handoff, cur, &entry)) {
+    if (s->handoff && pel_mc_take(s->handoff, cur, seq, &entry)) {
         if (denoise_check_motion_fit(s, NULL, 0, width, height, entry.grid_cols, entry.grid_rows,
                                      entry.bsize, &pitch) &&
             (uint64_t)entry.grid_cols * entry.grid_rows <= PEL_DENOISE_MAX_CELLS) {
@@ -594,7 +596,7 @@ static int denoise_alloc_motion_buffers(PelorusDenoiseVulkanContext *s, const ui
 }
 
 static int denoise_setup_buffers(PelorusDenoiseVulkanContext *s, const AVFrame *cur,
-                                int width, int height, AVBufferRef **buf,
+                                uint64_t seq, int width, int height, AVBufferRef **buf,
                                 AVBufferRef **mvbuf, AVBufferRef **confbuf)
 {
     int err;
@@ -621,7 +623,7 @@ static int denoise_setup_buffers(PelorusDenoiseVulkanContext *s, const AVFrame *
     /* Both paths supply bindings 6/7. Without motion data, bind dummy
      * buffers and use grid_cols == 0 to select same-coordinate taps. */
     s->opts.grid_cols = 0;
-    if (s->mc && denoise_take_motion(s, cur, width, height, mvbuf, confbuf))
+    if (s->mc && denoise_take_motion(s, cur, seq, width, height, mvbuf, confbuf))
         return 0;
     denoise_parse_motion_grid(s, cur, width, height, &mv_field, &conf_field, &gc, &gr, &pitch,
                               &cells);
@@ -890,7 +892,7 @@ static int denoise_finish_exec(PelorusDenoiseVulkanContext *s, FFVkExecContext *
  * when there is no forward frame (lookahead==0 or EOF flush) — then next0 is
  * bound to cur as filler and actual_next is 0 (the forward tap never fires). */
 static int denoise_dispatch(PelorusDenoiseVulkanContext *s, AVFrame *out, AVFrame *cur,
-                            AVFrame *const prev[], int actual_prev, AVFrame *next,
+                            uint64_t seq, AVFrame *const prev[], int actual_prev, AVFrame *next,
                             const PelorusDenoiseBuf **acc_out, AVBufferRef **buf_out)
 {
     int err = 0, i;
@@ -915,7 +917,7 @@ static int denoise_dispatch(PelorusDenoiseVulkanContext *s, AVFrame *out, AVFram
     s->opts.actual_next = (next != NULL) ? 1 : 0;
     s->opts.want_meta = s->meta;
 
-    RET(denoise_setup_buffers(s, cur, out->width, out->height, &buf, &mvbuf, &confbuf));
+    RET(denoise_setup_buffers(s, cur, seq, out->width, out->height, &buf, &mvbuf, &confbuf));
     buf_vk = (FFVkBuffer *)buf->data;
 
     exec = ff_vk_exec_get(vkctx, &s->e);
@@ -943,7 +945,8 @@ fail:
     return err;
 }
 
-static int denoise_run(AVFilterContext *ctx, AVFrame *out, AVFrame *cur, AVFrame *next)
+static int denoise_run(AVFilterContext *ctx, AVFrame *out, AVFrame *cur, uint64_t seq,
+                       AVFrame *next)
 {
     int err;
     PelorusDenoiseVulkanContext *s = ctx->priv;
@@ -964,7 +967,7 @@ static int denoise_run(AVFilterContext *ctx, AVFrame *out, AVFrame *cur, AVFrame
      * depth. ring[0] is the most recent previous frame. */
     actual_prev = FFMIN(s->n_prev, s->ring_count);
 
-    err = denoise_dispatch(s, out, cur, prev, actual_prev, next, &acc, &buf);
+    err = denoise_dispatch(s, out, cur, seq, prev, actual_prev, next, &acc, &buf);
     if (err < 0)
         return err;
 
@@ -1017,7 +1020,7 @@ static int denoise_ring_push(PelorusDenoiseVulkanContext *s, AVFrame *cur)
  * frame); pass NULL for the causal (lookahead==0) and EOF-flush paths. The output
  * is pushed downstream via ff_filter_frame. The causal prev-ring push always
  * happens for the PROCESSED frame so the temporal history stays intact. */
-static int denoise_process_one(AVFilterContext *ctx, AVFrame *cur, AVFrame *next)
+static int denoise_process_one(AVFilterContext *ctx, AVFrame *cur, uint64_t seq, AVFrame *next)
 {
     int err;
     AVFrame *out = NULL;
@@ -1029,7 +1032,7 @@ static int denoise_process_one(AVFilterContext *ctx, AVFrame *cur, AVFrame *next
         return AVERROR(ENOMEM);
     }
 
-    err = denoise_run(ctx, out, cur, next);
+    err = denoise_run(ctx, out, cur, seq, next);
     if (err < 0) {
         av_frame_free(&cur);
         av_frame_free(&out);
@@ -1050,8 +1053,8 @@ static int denoise_process_one(AVFilterContext *ctx, AVFrame *cur, AVFrame *next
 /* Buffered-filter lifecycle (ADR-0137). lookahead==0 processes each frame
  * immediately (cur=in, next=NULL) — bit-identical to the old causal filter_frame.
  * lookahead==1 delays output by one frame: hold the incoming frame, and when the
- * NEXT one arrives process the held frame with the new frame as its forward tap,
- * then hold the new frame. At input EOF, flush any held frame (next=NULL) before
+ * NEXT one arrives replace the held frame and process the old one with the new
+ * frame as its forward tap. At input EOF, flush the held frame (next=NULL) before
  * forwarding the status, so the output count equals the input count. */
 static int denoise_vulkan_activate(AVFilterContext *ctx)
 {
@@ -1068,21 +1071,22 @@ static int denoise_vulkan_activate(AVFilterContext *ctx)
     if (ret < 0)
         return ret;
     if (ret > 0) {
+        const uint64_t seq = s->in_seq++;
+        AVFrame *cur = s->held;
+        const uint64_t cur_seq = s->held_seq;
+
         if ((ret = pel_vk_refuse_interlaced(ctx, in)) < 0) {
             av_frame_free(&in);
             return ret;
         }
         if (!s->lookahead)
-            return denoise_process_one(ctx, in, NULL); /* causal: emit now */
+            return denoise_process_one(ctx, in, seq, NULL); /* causal: emit now */
 
-        /* lookahead: process the previously held frame with `in` as its forward
-         * tap, then hold `in`. The first frame simply becomes the held frame. */
-        if (s->held) {
-            AVFrame *cur = s->held;
-            s->held = in; /* hold the new frame before we may re-enter */
-            return denoise_process_one(ctx, cur, in);
-        }
+        /* Hold the new frame and its sequence before we may re-enter. */
         s->held = in;
+        s->held_seq = seq;
+        if (cur)
+            return denoise_process_one(ctx, cur, cur_seq, in);
         ff_filter_set_ready(ctx, 100); /* re-enter to pull the next frame */
         return 0;
     }
@@ -1093,7 +1097,7 @@ static int denoise_vulkan_activate(AVFilterContext *ctx)
         if (s->held) {
             AVFrame *cur = s->held;
             s->held = NULL;
-            ret = denoise_process_one(ctx, cur, NULL);
+            ret = denoise_process_one(ctx, cur, s->held_seq, NULL);
             if (ret < 0)
                 return ret;
         }

@@ -20,7 +20,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import NamedTuple
 
-CASES = tuple(product(("1920x1080", "3840x2160"), (16, 32), (1, 8)))
+# The last field is denoise lookahead: 1 holds a frame while mc publishes the
+# next one, which exercises the per-link sequence lookup of the handoff ring.
+CASES = tuple(product(("1920x1080", "3840x2160"), (16, 32), (1, 8), (0, 1)))
 WARNING = "motion handoff unavailable (input filter is null); using the PEL_SEC_MOTION side-data path"
 MC = re.compile(r"pelorus_mc_vulkan: frames=([1-9]\d*) host_waits=(\d+)\s*$", re.M)
 DENOISE = re.compile(
@@ -39,13 +41,13 @@ class Run(NamedTuple):
 
 
 def argv_for(
-    device: int, size: str, bsize: int, frames: int, direct: bool
+    device: int, size: str, bsize: int, frames: int, lookahead: int, direct: bool
 ) -> list[str]:
     """Trim before upload so the counters and frame hashes cover the same input."""
     route = "meta=0" if direct else "meta=1,null"
     filters = (
         f"format=yuv420p,hwupload,pelorus_mc_vulkan=bsize={bsize}:{route},"
-        "pelorus_denoise_vulkan=mc=1,hwdownload,format=yuv420p"
+        f"pelorus_denoise_vulkan=mc=1:lookahead={lookahead},hwdownload,format=yuv420p"
     )
     source = f"testsrc2=size={size}:rate=30,scroll=horizontal=-0.003:vertical=0.002"
     return [
@@ -117,7 +119,7 @@ def compare(reference: Run, direct: Run, frames: int) -> None:
 
 
 def run_case(
-    runner: ModuleType, binary: Path, device: int, case: tuple[str, int, int]
+    runner: ModuleType, binary: Path, device: int, case: tuple[str, int, int, int]
 ) -> None:
     """Reuse the predictor A/B runner's process deadline and kept-build setup."""
     runs = []
@@ -135,12 +137,15 @@ def run_case(
     compare(runs[0], runs[1], case[2])
 
 
-def matches(argv: list[str], case: tuple[str, int, int], route: str) -> bool:
+def matches(argv: list[str], case: tuple[str, int, int, int], route: str) -> bool:
     """Check that the requested source, trim and motion path reach FFmpeg."""
-    size, bsize, frames = case
+    size, bsize, frames, lookahead = case
     source = argv[argv.index("-i") + 1]
     chain = argv[argv.index("-vf") + 1]
-    path = f"pelorus_mc_vulkan=bsize={bsize}:{route},pelorus_denoise_vulkan=mc=1"
+    path = (
+        f"pelorus_mc_vulkan=bsize={bsize}:{route},"
+        f"pelorus_denoise_vulkan=mc=1:lookahead={lookahead},"
+    )
     return (
         f"size={size}:" in source
         and source.endswith(f"trim=end_frame={frames}")
@@ -156,6 +161,9 @@ def self_test() -> None:
                 raise ValueError(f"incorrect arguments for {case} {route}")
             if matches(argv_for(0, *case, not direct), case, route):
                 raise ValueError(f"accepted reversed route for {case} {route}")
+            flipped = (*case[:3], 1 - case[3])
+            if matches(argv_for(0, *flipped, direct), case, route):
+                raise ValueError(f"accepted wrong lookahead for {case} {route}")
     row = "0, 0, 0, 1, 3110400, " + "a" * 32 + "\n"
     output = "#stream#, dts, pts, duration, size, hash\n" + row * 8
     log = (

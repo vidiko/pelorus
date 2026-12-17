@@ -929,18 +929,15 @@ static int mc_record(PelorusMcVulkanContext *s, FFVkExecContext *exec, AVFrame *
  * reference frame's timeline semaphore, so meta=0 adds no per-frame host wait
  * (ff_vk_exec_start() still waits when it reuses an unfinished exec context).
  * meta=1 waits here and the caller reads the three mapped spans handed back.
- * The caller owns the returned references either way (the exec holds its
- * own); for meta=0 it only unrefs them. */
+ * The caller unrefs the search buffers and publishes or releases the
+ * optional packed grids. The exec holds its own references. */
 static int mc_dispatch(PelorusMcVulkanContext *s, AVFrame *cur, AVFrame *ref, PelorusMcPush *pc,
-                       int nblocks, AVBufferRef **mvx_ref, AVBufferRef **mvy_ref,
-                       AVBufferRef **sad_ref)
+                       int nblocks, PelorusMcFrameBufs *out)
 {
     int err = 0;
     FFVulkanContext *vkctx = &s->vkctx;
     FFVkExecContext *exec = NULL;
     PelorusMcFrameBufs fb = {0};
-
-    *mvx_ref = *mvy_ref = *sad_ref = NULL;
 
     RET(mc_alloc_dispatch_buffers(s, nblocks, &fb.mvx, &fb.mvy, &fb.sad));
 
@@ -954,16 +951,12 @@ static int mc_dispatch(PelorusMcVulkanContext *s, AVFrame *cur, AVFrame *ref, Pe
     RET(ff_vk_exec_submit(vkctx, exec));
     s->prevmv_clear = 0;
     s->frames++;
-    if (fb.entry.mv)
-        pel_mc_push(&s->handoff, &fb.entry);
     if (s->meta) {
         s->host_waits++;
         ff_vk_exec_wait(vkctx, exec);
     }
 
-    *mvx_ref = fb.mvx;
-    *mvy_ref = fb.mvy;
-    *sad_ref = fb.sad;
+    *out = fb;
     return 0;
 
 fail:
@@ -1090,7 +1083,7 @@ static int mc_prepare_frame(AVFilterContext *ctx, AVFrame *in, int *nblocks_out,
 static int mc_run(AVFilterContext *ctx, AVFrame *in)
 {
     PelorusMcVulkanContext *s = ctx->priv;
-    AVBufferRef *mvx_ref = NULL, *mvy_ref = NULL, *sad_ref = NULL;
+    PelorusMcFrameBufs fb;
     AVFrame *next_ref;
     PelorusMcPush pc;
     int nblocks = 0;
@@ -1111,7 +1104,7 @@ static int mc_run(AVFilterContext *ctx, AVFrame *in)
     /* With no reference yet (first frame), the dispatch emits a zero field but
      * we still bind a valid ref image — reuse the current frame as a harmless
      * stand-in (the shader's has_prev==0 path never reads it). */
-    err = mc_dispatch(s, in, s->prev ? s->prev : in, &pc, nblocks, &mvx_ref, &mvy_ref, &sad_ref);
+    err = mc_dispatch(s, in, s->prev ? s->prev : in, &pc, nblocks, &fb);
     if (err < 0) {
         av_frame_free(&next_ref);
         return err;
@@ -1123,18 +1116,24 @@ static int mc_run(AVFilterContext *ctx, AVFrame *in)
      * predictors stay on the device, and the exec holds its own references to
      * the buffers released below. */
     if (s->meta) {
-        mc_snapshot(s, mvx_ref, mvy_ref, sad_ref, nblocks);
+        mc_snapshot(s, fb.mvx, fb.mvy, fb.sad, nblocks);
         err = attach_motion(s, in, s->mv_host, s->mv_host + nblocks, s->sad_host, nblocks);
     }
-    av_buffer_unref(&mvx_ref);
-    av_buffer_unref(&mvy_ref);
-    av_buffer_unref(&sad_ref);
+    av_buffer_unref(&fb.mvx);
+    av_buffer_unref(&fb.mvy);
+    av_buffer_unref(&fb.sad);
+    /* A failed metadata attachment leaves out_seq for the next frame. */
+    if (err < 0)
+        pel_mc_entry_release(&fb.entry);
+    else if (fb.entry.mv)
+        pel_mc_push(&s->handoff, &fb.entry);
     return err;
 }
 
 static int mc_vulkan_filter_frame(AVFilterLink *link, AVFrame *in)
 {
     AVFilterContext *ctx = link->dst;
+    PelorusMcVulkanContext *s = ctx->priv;
     AVFilterLink *outlink = ctx->outputs[0];
     int err;
 
@@ -1149,6 +1148,7 @@ static int mc_vulkan_filter_frame(AVFilterLink *link, AVFrame *in)
         return err;
     }
 
+    s->handoff.out_seq++;
     return ff_filter_frame(outlink, in);
 }
 

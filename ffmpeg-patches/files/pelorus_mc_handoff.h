@@ -25,6 +25,7 @@
 #define PEL_MC_HANDOFF_DEPTH 16
 
 typedef struct PelorusMcEntry {
+    uint64_t seq;
     const AVVkFrame *frame;
     int64_t pts;
     AVBufferRef *mv;
@@ -35,6 +36,12 @@ typedef struct PelorusMcEntry {
 } PelorusMcEntry;
 
 /* Direct neighbours run serially in the filter graph. Only mc owns the ring.
+ * Registration in config_output precedes the first frame. Mc's output and
+ * denoise's input are the same FIFO link, so out_seq and in_seq start at
+ * zero and count every frame, even when no entry is pushed. Lookahead
+ * keeps the sequence with the held frame even if the next frame shares
+ * its AVVkFrame and PTS.
+ *
  * FFmpeg n9.0.2 libavutil/vulkan.c:859-874 (ff_vk_exec_add_dep_frame)
  * records waits at sem_value and signals at sem_value + 1 for each image.
  * ff_vk_exec_submit (937-940, 956-971) submits both and advances sem_value.
@@ -44,6 +51,7 @@ typedef struct PelorusMcEntry {
  * The buffers use VK_SHARING_MODE_EXCLUSIVE (vulkan.c:1063). Registration
  * requires the same queue family, so no ownership transfer is needed. */
 typedef struct PelorusMcHandoff {
+    uint64_t out_seq;
     int queue_family;
     int registered;
     int head;
@@ -146,36 +154,32 @@ static inline void pel_mc_push(PelorusMcHandoff *h, PelorusMcEntry *entry)
     } else {
         h->count++;
     }
+    entry->seq = h->out_seq;
     h->entries[slot] = *entry;
     *entry = (PelorusMcEntry){0};
 }
 
-static inline int pel_mc_take(PelorusMcHandoff *h, const AVFrame *cur, PelorusMcEntry *out)
+static inline int pel_mc_take(PelorusMcHandoff *h, const AVFrame *cur, uint64_t seq,
+                              PelorusMcEntry *out)
 {
-    int removed = 0;
+    /* Denoise processes frames in order. Discard stranded entries and stop
+     * at the first future frame, leaving the rest of the FIFO untouched. */
+    for (int i = 0; i < PEL_MC_HANDOFF_DEPTH && h->count; i++) {
+        PelorusMcEntry *entry = &h->entries[h->head];
 
-    /* A recycled AVVkFrame may repeat a missing or duplicate PTS. Only the
-     * newest match is live. Compact survivors toward the tail in FIFO order. */
-    for (int i = 0; i < PEL_MC_HANDOFF_DEPTH && i < h->count; i++) {
-        int slot = (h->head + h->count - 1 - i) % PEL_MC_HANDOFF_DEPTH;
-        PelorusMcEntry *entry = &h->entries[slot];
-
-        if (entry->frame == (const AVVkFrame *)cur->data[0] && entry->pts == cur->pts) {
-            if (removed)
-                pel_mc_entry_release(entry);
-            else
-                *out = *entry;
-            removed++;
-        } else if (removed) {
-            h->entries[(slot + removed) % PEL_MC_HANDOFF_DEPTH] = *entry;
-        } else {
-            continue;
+        if (entry->seq > seq)
+            break;
+        h->head = (h->head + 1) % PEL_MC_HANDOFF_DEPTH;
+        h->count--;
+        if (entry->seq == seq && entry->frame == (const AVVkFrame *)cur->data[0] &&
+            entry->pts == cur->pts) {
+            *out = *entry;
+            *entry = (PelorusMcEntry){0};
+            return 1;
         }
-        *entry = (PelorusMcEntry){0};
+        pel_mc_entry_release(entry);
     }
-    h->head = (h->head + removed) % PEL_MC_HANDOFF_DEPTH;
-    h->count -= removed;
-    return removed != 0;
+    return 0;
 }
 
 static inline void pel_mc_handoff_uninit(PelorusMcHandoff *h)
