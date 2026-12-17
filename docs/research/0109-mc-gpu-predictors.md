@@ -87,13 +87,13 @@ pelorus_denoise_vulkan: frames=N host_waits=W gpu_mv_handoffs=H mv_fallbacks=F
 
 ### Results
 
-Measured 2026-12-16 with one build from the full series replay of this branch (`ffmpeg-patches/test/build-and-run.sh`, exit 0, MC_GAIN_SKIP naming the stale driver records of the mc gain smoke). `mc-denoise-handoff-ab.py` passed all eight cases on each device: byte-identical frames between the handoff and the side-data path, mc `host_waits=0`, a GPU handoff on every frame with no fallback, and one fallback warning on the `null` chain.
+Measured 2026-12-17 after the review fixes, with one build from the full series replay of this branch (`ffmpeg-patches/test/build-and-run.sh`, exit 0, MC_GAIN_SKIP naming the stale driver records of the mc gain smoke). The replay compiled against Vulkan-Headers 1.4.363: the host's 1.4.370 no longer defines `VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME`, which FFmpeg n9.0.2 `libavutil/hwcontext_vulkan.c` uses. The first round, before the review fixes, passed the same eight cases on all four devices on 2026-12-16. `mc-denoise-handoff-ab.py` passed all eight cases on each device: byte-identical frames between the handoff and the side-data path, mc `host_waits=0`, a GPU handoff on every frame with no fallback, and one fallback warning on the `null` chain.
 
 | Device | Driver | Cases | Log sha256 |
 | --- | --- | --- | --- |
-| NVIDIA GeForce RTX 4090 | NVIDIA 620.85.02 | 8/8 | `736c21ef149f` |
-| Intel Arc A380 (DG2) | Mesa 26.3.2 ANV | 8/8 | `7429fc065753` |
-| AMD Raphael iGPU (RADV) | Mesa 26.3.2 RADV | 8/8 | `fafe9178d622` |
-| llvmpipe (lavapipe) | Mesa 26.2.5, LLVM 23.1.3 | 8/8 | `daae11587142` |
+| NVIDIA GeForce RTX 4090 | NVIDIA 620.85.02 | 8/8 | `9f00927c78d6` |
+| Intel Arc A380 (DG2) | Mesa 26.3.2 ANV | 8/8 | `4b433b841c96` |
+| AMD Raphael iGPU (RADV) | Mesa 26.3.2 RADV | 8/8 | `6abc6eca692e` |
+| llvmpipe (lavapipe) | Mesa 26.2.5, LLVM 23.1.3 | 8/8 | `211a96aa7366` |
 
-The logs are kept in the maintainer's local evidence store (`.workingdir/evidence/109-3b2/ab-*-r1c.log`); rerun the tool with `--ffmpeg` on a replay build to reproduce them.
+The logs are kept in the maintainer's local evidence store (`.workingdir/evidence/109-3b2/ab-*-r3.log`); rerun the tool with `--ffmpeg` on a replay build to reproduce them.
