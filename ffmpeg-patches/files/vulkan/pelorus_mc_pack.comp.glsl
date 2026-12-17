@@ -20,6 +20,7 @@ layout (local_size_x_id = 253, local_size_y_id = 254, local_size_z_id = 255) in;
 
 layout (push_constant, std430) uniform pushConstants {
     uint grid_cols;
+    uint grid_rows;
     uint bsize;
 };
 
@@ -52,7 +53,7 @@ uint confidence(uint sad, uint edge)
 void main()
 {
     uvec2 pos = gl_GlobalInvocationID.xy;
-    if (pos.x >= grid_cols)
+    if (pos.x >= grid_cols || pos.y >= grid_rows)
         return;
     uint i = pos.y * grid_cols + pos.x;
     mv[i] = pack_mv(mv_x[i], mv_y[i]);

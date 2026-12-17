@@ -27,8 +27,8 @@
  * similarity threshold (a delta above `tcut` breaks the walk so motion /
  * scene-cuts cannot ghost) and decayed by `tdecay` per frame. With mc=1 the
  * filter takes device-local motion and confidence grids from a direct
- * pelorus_mc_vulkan input, looking in frame side data if the input differs
- * or the frame has no handoff entry. With mc=0 it skips both lookups.
+ * pelorus_mc_vulkan input in the same queue family, looking in frame side
+ * data otherwise or on a missing entry. With mc=0 it skips both lookups.
  *
  * One-output-per-input: each input frame yields exactly one output. The filter
  * keeps a ring of up to PEL_DENOISE_MAX_PREV previous frames as cheap
@@ -310,7 +310,6 @@ static av_cold int init_filter(AVFilterContext *ctx)
 
     denoise_init_opts(s, planes, &semi_planar);
 
-    RET(pel_vk_init_compute_exec(ctx, vkctx, &s->qf, &s->e));
     /* The plane count, the `planes` bitmask and the ADR-0134 `tile` switch were
      * const-folded into the generated GLSL before FFmpeg 9 (the per-plane main()
      * was unrolled in C). With precompiled SPIR-V they become specialization
@@ -1132,13 +1131,16 @@ static void denoise_vulkan_uninit(AVFilterContext *avctx)
     s->initialized = 0;
 }
 
-static int denoise_config_input(AVFilterLink *inlink)
+static int pelorus_denoise_vulkan_config_output(AVFilterLink *outlink)
 {
-    AVFilterContext *ctx = inlink->dst;
+    AVFilterContext *ctx = outlink->src;
     AVFilterContext *src = ctx->inputs[0]->src;
     PelorusDenoiseVulkanContext *s = ctx->priv;
-    int err = pel_vk_config_input_yuv_rgba(inlink);
+    int err = pel_vk_pool_config_output(outlink, &s->pool);
 
+    if (err < 0)
+        return err;
+    err = pel_vk_init_compute_exec(ctx, &s->vkctx, &s->qf, &s->e);
     if (err < 0)
         return err;
     /* Register before mc lazily initializes its shaders on frame one.
@@ -1147,17 +1149,14 @@ static int denoise_config_input(AVFilterLink *inlink)
     s->handoff = NULL;
     if (s->mc && !strcmp(s->input_name, "pelorus_mc_vulkan")) {
         PelorusMcPrefix *prefix = (PelorusMcPrefix *)src->priv;
+        if (prefix->handoff.queue_family != s->qf->idx) {
+            s->input_name = "pelorus_mc_vulkan on another queue family";
+            return 0;
+        }
         s->handoff = &prefix->handoff;
         s->handoff->registered = 1;
     }
     return 0;
-}
-
-static int pelorus_denoise_vulkan_config_output(AVFilterLink *outlink)
-{
-    PelorusDenoiseVulkanContext *s = outlink->src->priv;
-
-    return pel_vk_pool_config_output(outlink, &s->pool);
 }
 
 #define OFFSET(x) offsetof(PelorusDenoiseVulkanContext, x)
@@ -1309,7 +1308,7 @@ static const AVFilterPad pelorus_denoise_vulkan_inputs[] = {
          * the .activate callback below (ADR-0137). */
         .name = "default",
         .type = AVMEDIA_TYPE_VIDEO,
-        .config_props = &denoise_config_input,
+        .config_props = &pel_vk_config_input_yuv_rgba,
     },
 };
 

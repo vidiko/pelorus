@@ -41,11 +41,11 @@ ADR: docs/adr/0112-temporal-denoise.md
  configure                                    |    3 +
  libavfilter/Makefile                         |    1 +
  libavfilter/allfilters.c                     |    1 +
- libavfilter/pelorus_mc_handoff.h             |  178 +++
- libavfilter/vf_pelorus_denoise_vulkan.c      | 1337 ++++++++++++++++++++
+ libavfilter/pelorus_mc_handoff.h             |  189 +++
+ libavfilter/vf_pelorus_denoise_vulkan.c      | 1336 ++++++++++++++++++++
  libavfilter/vulkan/Makefile                  |    1 +
  libavfilter/vulkan/pelorus_denoise.comp.glsl |  518 ++++++++
- 7 files changed, 2039 insertions(+)
+ 7 files changed, 2049 insertions(+)
 
 diff --git a/configure b/configure
 index 974c5e3e75051a61c81fec15d264b9627a5933ec..d26ae6933549cc65a8a1852f2de02ff2980902a1 100755
@@ -94,10 +94,10 @@ index 796756c874547d1bb9ccba79c99350e5214e31c2..2efa0d5f6850fdd7b62e228caaba41db
  extern const FFFilter ff_vf_phase;
 diff --git a/libavfilter/pelorus_mc_handoff.h b/libavfilter/pelorus_mc_handoff.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..63af832db4a8bc2c9cbf7d7ed948aae507d0d8a4
+index 0000000000000000000000000000000000000000..416eb994db2fbfc759636d1aa74224a50b3da35d
 --- /dev/null
 +++ b/libavfilter/pelorus_mc_handoff.h
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,189 @@
 +/*
 + * Copyright 2026 Lusoris
 + *
@@ -140,8 +140,11 @@ index 0000000000000000000000000000000000000000..63af832db4a8bc2c9cbf7d7ed948aae5
 + * ff_vk_exec_submit (937-940, 956-971) submits both and advances sem_value.
 + * mc binds the input before the search and signals after compute, including
 + * pack. Denoise binds that same frame as cur and waits before compute, so
-+ * both SSBOs are visible without a host wait, even across compute queues. */
++ * both SSBOs are visible without a host wait, even across compute queues.
++ * The buffers use VK_SHARING_MODE_EXCLUSIVE (vulkan.c:1063). Registration
++ * requires the same queue family, so no ownership transfer is needed. */
 +typedef struct PelorusMcHandoff {
++    int queue_family;
 +    int registered;
 +    int head;
 +    int count;
@@ -192,8 +195,11 @@ index 0000000000000000000000000000000000000000..63af832db4a8bc2c9cbf7d7ed948aae5
 +
 +static inline int pel_mc_pool_init(PelorusMcHandoff *h, const FFVulkanContext *src)
 +{
-+    FFVulkanContext *allocator = av_mallocz(sizeof(*allocator));
++    FFVulkanContext *allocator;
 +
++    if (h->pool)
++        return 0; /* Retrying shader initialization after pool creation. */
++    allocator = av_mallocz(sizeof(*allocator));
 +    if (!allocator)
 +        return AVERROR(ENOMEM);
 +    allocator->device_ref = av_buffer_ref(src->frames->device_ref);
@@ -246,25 +252,30 @@ index 0000000000000000000000000000000000000000..63af832db4a8bc2c9cbf7d7ed948aae5
 +
 +static inline int pel_mc_take(PelorusMcHandoff *h, const AVFrame *cur, PelorusMcEntry *out)
 +{
-+    for (int i = 0; i < h->count; i++) {
-+        int slot = (h->head + i) % PEL_MC_HANDOFF_DEPTH;
-+        const PelorusMcEntry *entry = &h->entries[slot];
++    int removed = 0;
 +
-+        if (entry->frame != (const AVVkFrame *)cur->data[0] || entry->pts != cur->pts)
++    /* A recycled AVVkFrame may repeat a missing or duplicate PTS. Only the
++     * newest match is live. Compact survivors toward the tail in FIFO order. */
++    for (int i = 0; i < PEL_MC_HANDOFF_DEPTH && i < h->count; i++) {
++        int slot = (h->head + h->count - 1 - i) % PEL_MC_HANDOFF_DEPTH;
++        PelorusMcEntry *entry = &h->entries[slot];
++
++        if (entry->frame == (const AVVkFrame *)cur->data[0] && entry->pts == cur->pts) {
++            if (removed)
++                pel_mc_entry_release(entry);
++            else
++                *out = *entry;
++            removed++;
++        } else if (removed) {
++            h->entries[(slot + removed) % PEL_MC_HANDOFF_DEPTH] = *entry;
++        } else {
 +            continue;
-+        *out = *entry;
-+        /* Usually i == 0. Close an interior hole without changing FIFO order. */
-+        for (int j = i; j > 0; j--) {
-+            int prev = (h->head + j - 1) % PEL_MC_HANDOFF_DEPTH;
-+            h->entries[slot] = h->entries[prev];
-+            slot = prev;
 +        }
-+        h->entries[h->head] = (PelorusMcEntry){0};
-+        h->head = (h->head + 1) % PEL_MC_HANDOFF_DEPTH;
-+        h->count--;
-+        return 1;
++        *entry = (PelorusMcEntry){0};
 +    }
-+    return 0;
++    h->head = (h->head + removed) % PEL_MC_HANDOFF_DEPTH;
++    h->count -= removed;
++    return removed != 0;
 +}
 +
 +static inline void pel_mc_handoff_uninit(PelorusMcHandoff *h)
@@ -278,10 +289,10 @@ index 0000000000000000000000000000000000000000..63af832db4a8bc2c9cbf7d7ed948aae5
 +#endif /* AVFILTER_PELORUS_MC_HANDOFF_H */
 diff --git a/libavfilter/vf_pelorus_denoise_vulkan.c b/libavfilter/vf_pelorus_denoise_vulkan.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..fe8548e1a3c4dc51d8c4ddff99a2138db2fef087
+index 0000000000000000000000000000000000000000..54f5bf80999f783bfc8ecfe6f617009130c213ac
 --- /dev/null
 +++ b/libavfilter/vf_pelorus_denoise_vulkan.c
-@@ -0,0 +1,1337 @@
+@@ -0,0 +1,1336 @@
 +/*
 + * Copyright 2026 Lusoris
 + *
@@ -311,8 +322,8 @@ index 0000000000000000000000000000000000000000..fe8548e1a3c4dc51d8c4ddff99a2138d
 + * similarity threshold (a delta above `tcut` breaks the walk so motion /
 + * scene-cuts cannot ghost) and decayed by `tdecay` per frame. With mc=1 the
 + * filter takes device-local motion and confidence grids from a direct
-+ * pelorus_mc_vulkan input, looking in frame side data if the input differs
-+ * or the frame has no handoff entry. With mc=0 it skips both lookups.
++ * pelorus_mc_vulkan input in the same queue family, looking in frame side
++ * data otherwise or on a missing entry. With mc=0 it skips both lookups.
 + *
 + * One-output-per-input: each input frame yields exactly one output. The filter
 + * keeps a ring of up to PEL_DENOISE_MAX_PREV previous frames as cheap
@@ -594,7 +605,6 @@ index 0000000000000000000000000000000000000000..fe8548e1a3c4dc51d8c4ddff99a2138d
 +
 +    denoise_init_opts(s, planes, &semi_planar);
 +
-+    RET(pel_vk_init_compute_exec(ctx, vkctx, &s->qf, &s->e));
 +    /* The plane count, the `planes` bitmask and the ADR-0134 `tile` switch were
 +     * const-folded into the generated GLSL before FFmpeg 9 (the per-plane main()
 +     * was unrolled in C). With precompiled SPIR-V they become specialization
@@ -1416,13 +1426,16 @@ index 0000000000000000000000000000000000000000..fe8548e1a3c4dc51d8c4ddff99a2138d
 +    s->initialized = 0;
 +}
 +
-+static int denoise_config_input(AVFilterLink *inlink)
++static int pelorus_denoise_vulkan_config_output(AVFilterLink *outlink)
 +{
-+    AVFilterContext *ctx = inlink->dst;
++    AVFilterContext *ctx = outlink->src;
 +    AVFilterContext *src = ctx->inputs[0]->src;
 +    PelorusDenoiseVulkanContext *s = ctx->priv;
-+    int err = pel_vk_config_input_yuv_rgba(inlink);
++    int err = pel_vk_pool_config_output(outlink, &s->pool);
 +
++    if (err < 0)
++        return err;
++    err = pel_vk_init_compute_exec(ctx, &s->vkctx, &s->qf, &s->e);
 +    if (err < 0)
 +        return err;
 +    /* Register before mc lazily initializes its shaders on frame one.
@@ -1431,17 +1444,14 @@ index 0000000000000000000000000000000000000000..fe8548e1a3c4dc51d8c4ddff99a2138d
 +    s->handoff = NULL;
 +    if (s->mc && !strcmp(s->input_name, "pelorus_mc_vulkan")) {
 +        PelorusMcPrefix *prefix = (PelorusMcPrefix *)src->priv;
++        if (prefix->handoff.queue_family != s->qf->idx) {
++            s->input_name = "pelorus_mc_vulkan on another queue family";
++            return 0;
++        }
 +        s->handoff = &prefix->handoff;
 +        s->handoff->registered = 1;
 +    }
 +    return 0;
-+}
-+
-+static int pelorus_denoise_vulkan_config_output(AVFilterLink *outlink)
-+{
-+    PelorusDenoiseVulkanContext *s = outlink->src->priv;
-+
-+    return pel_vk_pool_config_output(outlink, &s->pool);
 +}
 +
 +#define OFFSET(x) offsetof(PelorusDenoiseVulkanContext, x)
@@ -1593,7 +1603,7 @@ index 0000000000000000000000000000000000000000..fe8548e1a3c4dc51d8c4ddff99a2138d
 +         * the .activate callback below (ADR-0137). */
 +        .name = "default",
 +        .type = AVMEDIA_TYPE_VIDEO,
-+        .config_props = &denoise_config_input,
++        .config_props = &pel_vk_config_input_yuv_rgba,
 +    },
 +};
 +

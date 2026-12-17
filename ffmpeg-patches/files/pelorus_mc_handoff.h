@@ -40,8 +40,11 @@ typedef struct PelorusMcEntry {
  * ff_vk_exec_submit (937-940, 956-971) submits both and advances sem_value.
  * mc binds the input before the search and signals after compute, including
  * pack. Denoise binds that same frame as cur and waits before compute, so
- * both SSBOs are visible without a host wait, even across compute queues. */
+ * both SSBOs are visible without a host wait, even across compute queues.
+ * The buffers use VK_SHARING_MODE_EXCLUSIVE (vulkan.c:1063). Registration
+ * requires the same queue family, so no ownership transfer is needed. */
 typedef struct PelorusMcHandoff {
+    int queue_family;
     int registered;
     int head;
     int count;
@@ -92,8 +95,11 @@ static inline AVBufferRef *pel_mc_buffer_alloc(void *opaque, size_t size)
 
 static inline int pel_mc_pool_init(PelorusMcHandoff *h, const FFVulkanContext *src)
 {
-    FFVulkanContext *allocator = av_mallocz(sizeof(*allocator));
+    FFVulkanContext *allocator;
 
+    if (h->pool)
+        return 0; /* Retrying shader initialization after pool creation. */
+    allocator = av_mallocz(sizeof(*allocator));
     if (!allocator)
         return AVERROR(ENOMEM);
     allocator->device_ref = av_buffer_ref(src->frames->device_ref);
@@ -146,25 +152,30 @@ static inline void pel_mc_push(PelorusMcHandoff *h, PelorusMcEntry *entry)
 
 static inline int pel_mc_take(PelorusMcHandoff *h, const AVFrame *cur, PelorusMcEntry *out)
 {
-    for (int i = 0; i < h->count; i++) {
-        int slot = (h->head + i) % PEL_MC_HANDOFF_DEPTH;
-        const PelorusMcEntry *entry = &h->entries[slot];
+    int removed = 0;
 
-        if (entry->frame != (const AVVkFrame *)cur->data[0] || entry->pts != cur->pts)
+    /* A recycled AVVkFrame may repeat a missing or duplicate PTS. Only the
+     * newest match is live. Compact survivors toward the tail in FIFO order. */
+    for (int i = 0; i < PEL_MC_HANDOFF_DEPTH && i < h->count; i++) {
+        int slot = (h->head + h->count - 1 - i) % PEL_MC_HANDOFF_DEPTH;
+        PelorusMcEntry *entry = &h->entries[slot];
+
+        if (entry->frame == (const AVVkFrame *)cur->data[0] && entry->pts == cur->pts) {
+            if (removed)
+                pel_mc_entry_release(entry);
+            else
+                *out = *entry;
+            removed++;
+        } else if (removed) {
+            h->entries[(slot + removed) % PEL_MC_HANDOFF_DEPTH] = *entry;
+        } else {
             continue;
-        *out = *entry;
-        /* Usually i == 0. Close an interior hole without changing FIFO order. */
-        for (int j = i; j > 0; j--) {
-            int prev = (h->head + j - 1) % PEL_MC_HANDOFF_DEPTH;
-            h->entries[slot] = h->entries[prev];
-            slot = prev;
         }
-        h->entries[h->head] = (PelorusMcEntry){0};
-        h->head = (h->head + 1) % PEL_MC_HANDOFF_DEPTH;
-        h->count--;
-        return 1;
+        *entry = (PelorusMcEntry){0};
     }
-    return 0;
+    h->head = (h->head + removed) % PEL_MC_HANDOFF_DEPTH;
+    h->count -= removed;
+    return removed != 0;
 }
 
 static inline void pel_mc_handoff_uninit(PelorusMcHandoff *h)

@@ -14,9 +14,9 @@ clean-referenced proof.
 
 `PEL_DENOISER_BILATERAL_TEMPORAL` — a single Vulkan compute pass over a **causal**
 window (the current frame + *N* previous frames held in VRAM). Temporal taps are
-same-coordinate by default; the optional `mc=1` mode (ADR-0131) instead warps
-each tap by an upstream `pelorus_mc` motion vector, gated by per-block
-confidence, to follow motion instead of ghosting it:
+same-coordinate by default. With `mc=1` (ADR-0131), denoise warps each tap
+using motion vectors and per-block confidence from an adjacent
+`pelorus_mc_vulkan` GPU handoff or from frame side data.
 
 - **Spatial** (current frame): an NLM-lite joint bilateral whose *range* weight is
   a 3×3-patch SSD. A real edge has high patch SSD across it, so the weight
@@ -93,18 +93,41 @@ hwupload → pelorus_analyze → [pelorus_mc] → pelorus_denoise → pelorus_de
 
 ### Motion input with `mc=1`
 
-Put `pelorus_denoise_vulkan=mc=1` directly after `pelorus_mc_vulkan` to
-consume the packed motion and confidence grids on the GPU. Mc's `meta=0`
-is enough. With denoise's own `meta=0` default, neither filter reads anything
-back. Mc's `meta=1` keeps the GPU handoff and also exports motion side data.
-Denoise's separate `meta=1` reads back residual statistics.
+Put `pelorus_denoise_vulkan=mc=1` directly after `pelorus_mc_vulkan` on the
+same Vulkan queue family. Denoise reads both grids from GPU buffers. Mc's
+`meta=0` skips motion readback, while `meta=1` keeps the GPU handoff and
+also exports motion side data. Denoise's own `meta` option controls readback
+of residual statistics and defaults to off.
+
+```bash
+ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk \
+       -hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan \
+       -extra_hw_frames 11 -i input.mkv \
+       -vf "pelorus_mc_vulkan=meta=0,pelorus_denoise_vulkan=mc=1" \
+       -c:v hevc_vulkan -qp 28 direct.mkv
+```
 
 If any filter intervenes, keep mc's `meta=1` and ensure that filter preserves
-`PEL_SEC_MOTION` and `PEL_SEC_MOTION_CONF`. Denoise also looks for those
-sections when a frame has no usable ring entry. The first fallback logs one
-warning per denoise instance, for example
-`motion handoff unavailable (input filter is null); using the PEL_SEC_MOTION side-data path`.
-Without a valid pair of grids, denoise samples the same coordinates.
+`PEL_SEC_MOTION` and `PEL_SEC_MOTION_CONF`. Insert `null` to force this path.
+
+```bash
+ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk \
+       -hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan \
+       -extra_hw_frames 11 -i input.mkv \
+       -vf "pelorus_mc_vulkan=meta=1,null,pelorus_denoise_vulkan=mc=1" \
+       -c:v hevc_vulkan -qp 28 fallback.mkv
+```
+
+Denoise logs this warning once per instance on the first fallback through `null`.
+
+```text
+motion handoff unavailable (input filter is null); using the PEL_SEC_MOTION side-data path
+```
+
+Denoise also checks side data if the queue families differ or the frame has
+no usable handoff entry. A queue mismatch adds `on another queue family` to
+the input name in the warning. Without both grids, denoise samples the same
+coordinates.
 
 At verbose log level, check the shutdown counters to see which path ran.
 

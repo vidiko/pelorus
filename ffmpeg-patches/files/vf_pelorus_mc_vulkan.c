@@ -309,7 +309,7 @@ static av_cold int mc_init_pack_shader(PelorusMcVulkanContext *s)
     err = ff_vk_shader_load(shd, VK_SHADER_STAGE_COMPUTE_BIT, NULL, (uint32_t[]){64, 1, 1}, 0);
     if (err < 0)
         return err;
-    err = ff_vk_shader_add_push_const(shd, 0, 2 * sizeof(uint32_t), VK_SHADER_STAGE_COMPUTE_BIT);
+    err = ff_vk_shader_add_push_const(shd, 0, 3 * sizeof(uint32_t), VK_SHADER_STAGE_COMPUTE_BIT);
     if (err < 0)
         return err;
     mc_add_pack_descriptors(vkctx, shd);
@@ -327,7 +327,6 @@ static av_cold int init_filter(AVFilterContext *ctx)
     FFVulkanContext *vkctx = &s->vkctx;
     FFVulkanShader *shd = &s->shd;
 
-    RET(pel_vk_init_compute_exec(ctx, vkctx, &s->qf, &s->e));
     /* PEL_MC_BLOCK_DIM was const-folded into the generated GLSL before FFmpeg 9
      * (workgroup size + the shared SAD-partial array bound). With precompiled
      * SPIR-V the workgroup size rides the reserved 253/254/255 IDs and the array
@@ -860,7 +859,7 @@ static int mc_record_pack(PelorusMcVulkanContext *s, FFVkExecContext *exec,
                           const PelorusMcFrameBufs *fb)
 {
     FFVulkanShader *shd = &s->shd_pack;
-    uint32_t push[] = {s->grid_cols, s->bsize};
+    uint32_t push[] = {s->grid_cols, s->grid_rows, s->bsize};
     AVBufferRef *bufs[] = {fb->mvx, fb->mvy, fb->sad, fb->entry.mv, fb->entry.conf};
 
     for (int i = 0; i < 5; i++) {
@@ -1217,6 +1216,21 @@ static const AVOption pelorus_mc_vulkan_options[] = {
 
 AVFILTER_DEFINE_CLASS(pelorus_mc_vulkan);
 
+/* Publish the exec family before denoise registers and before frame one. */
+static int mc_config_output(AVFilterLink *outlink)
+{
+    PelorusMcVulkanContext *s = outlink->src->priv;
+    int err = ff_vk_filter_config_output(outlink);
+
+    if (err < 0)
+        return err;
+    err = pel_vk_init_compute_exec(outlink->src, &s->vkctx, &s->qf, &s->e);
+    if (err < 0)
+        return err;
+    s->handoff.queue_family = s->qf->idx;
+    return 0;
+}
+
 static const AVFilterPad pelorus_mc_vulkan_inputs[] = {
     {
         .name = "default",
@@ -1230,7 +1244,7 @@ static const AVFilterPad pelorus_mc_vulkan_outputs[] = {
     {
         .name = "default",
         .type = AVMEDIA_TYPE_VIDEO,
-        .config_props = &ff_vk_filter_config_output,
+        .config_props = &mc_config_output,
     },
 };
 

@@ -50,12 +50,12 @@ ADR: docs/adr/0116-pelorus-mc.md
  libavfilter/Makefile                         |    1 +
  libavfilter/allfilters.c                     |    1 +
  libavfilter/pelorus_mc_stats.h               |  164 +++
- libavfilter/vf_pelorus_mc_vulkan.c           | 1249 ++++++++++++++++++++
+ libavfilter/vf_pelorus_mc_vulkan.c           | 1263 ++++++++++++++++++++
  libavfilter/vulkan/Makefile                  |    3 +
  libavfilter/vulkan/pelorus_mc.comp.glsl      |  240 ++++
- libavfilter/vulkan/pelorus_mc_pack.comp.glsl |   60 +
+ libavfilter/vulkan/pelorus_mc_pack.comp.glsl |   61 +
  libavfilter/vulkan/pelorus_mc_pred.comp.glsl |  170 +++
- 9 files changed, 1891 insertions(+)
+ 9 files changed, 1906 insertions(+)
 
 diff --git a/configure b/configure
 index ca410e098775c7ba9b7cd7e5774796f071c48511..33f7c8f665cd7a52b4d4c83e62cf4f70a6f91a4d 100755
@@ -274,10 +274,10 @@ index 0000000000000000000000000000000000000000..6608c8e877ae0ee3f8c9d8f47c93d538
 +#endif /* AVFILTER_PELORUS_MC_STATS_H */
 diff --git a/libavfilter/vf_pelorus_mc_vulkan.c b/libavfilter/vf_pelorus_mc_vulkan.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..0ffa0dc0a062c925cfbe003b1b91fb7a2a3d78f4
+index 0000000000000000000000000000000000000000..773e888401d33dc17f3e00c4b15f588299ce3b38
 --- /dev/null
 +++ b/libavfilter/vf_pelorus_mc_vulkan.c
-@@ -0,0 +1,1249 @@
+@@ -0,0 +1,1263 @@
 +/*
 + * Copyright 2026 Lusoris
 + *
@@ -589,7 +589,7 @@ index 0000000000000000000000000000000000000000..0ffa0dc0a062c925cfbe003b1b91fb7a
 +    err = ff_vk_shader_load(shd, VK_SHADER_STAGE_COMPUTE_BIT, NULL, (uint32_t[]){64, 1, 1}, 0);
 +    if (err < 0)
 +        return err;
-+    err = ff_vk_shader_add_push_const(shd, 0, 2 * sizeof(uint32_t), VK_SHADER_STAGE_COMPUTE_BIT);
++    err = ff_vk_shader_add_push_const(shd, 0, 3 * sizeof(uint32_t), VK_SHADER_STAGE_COMPUTE_BIT);
 +    if (err < 0)
 +        return err;
 +    mc_add_pack_descriptors(vkctx, shd);
@@ -607,7 +607,6 @@ index 0000000000000000000000000000000000000000..0ffa0dc0a062c925cfbe003b1b91fb7a
 +    FFVulkanContext *vkctx = &s->vkctx;
 +    FFVulkanShader *shd = &s->shd;
 +
-+    RET(pel_vk_init_compute_exec(ctx, vkctx, &s->qf, &s->e));
 +    /* PEL_MC_BLOCK_DIM was const-folded into the generated GLSL before FFmpeg 9
 +     * (workgroup size + the shared SAD-partial array bound). With precompiled
 +     * SPIR-V the workgroup size rides the reserved 253/254/255 IDs and the array
@@ -1140,7 +1139,7 @@ index 0000000000000000000000000000000000000000..0ffa0dc0a062c925cfbe003b1b91fb7a
 +                          const PelorusMcFrameBufs *fb)
 +{
 +    FFVulkanShader *shd = &s->shd_pack;
-+    uint32_t push[] = {s->grid_cols, s->bsize};
++    uint32_t push[] = {s->grid_cols, s->grid_rows, s->bsize};
 +    AVBufferRef *bufs[] = {fb->mvx, fb->mvy, fb->sad, fb->entry.mv, fb->entry.conf};
 +
 +    for (int i = 0; i < 5; i++) {
@@ -1497,6 +1496,21 @@ index 0000000000000000000000000000000000000000..0ffa0dc0a062c925cfbe003b1b91fb7a
 +
 +AVFILTER_DEFINE_CLASS(pelorus_mc_vulkan);
 +
++/* Publish the exec family before denoise registers and before frame one. */
++static int mc_config_output(AVFilterLink *outlink)
++{
++    PelorusMcVulkanContext *s = outlink->src->priv;
++    int err = ff_vk_filter_config_output(outlink);
++
++    if (err < 0)
++        return err;
++    err = pel_vk_init_compute_exec(outlink->src, &s->vkctx, &s->qf, &s->e);
++    if (err < 0)
++        return err;
++    s->handoff.queue_family = s->qf->idx;
++    return 0;
++}
++
 +static const AVFilterPad pelorus_mc_vulkan_inputs[] = {
 +    {
 +        .name = "default",
@@ -1510,7 +1524,7 @@ index 0000000000000000000000000000000000000000..0ffa0dc0a062c925cfbe003b1b91fb7a
 +    {
 +        .name = "default",
 +        .type = AVMEDIA_TYPE_VIDEO,
-+        .config_props = &ff_vk_filter_config_output,
++        .config_props = &mc_config_output,
 +    },
 +};
 +
@@ -1786,10 +1800,10 @@ index 0000000000000000000000000000000000000000..1f7524ad0f9eb0d75a49d18118f3035c
 +}
 diff --git a/libavfilter/vulkan/pelorus_mc_pack.comp.glsl b/libavfilter/vulkan/pelorus_mc_pack.comp.glsl
 new file mode 100644
-index 0000000000000000000000000000000000000000..0f2b0a4b94b384b742ccb9bb3073a5649b7d2d16
+index 0000000000000000000000000000000000000000..bc85e514e466d240b83a494a803a78d95827996a
 --- /dev/null
 +++ b/libavfilter/vulkan/pelorus_mc_pack.comp.glsl
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,61 @@
 +/*
 + * Copyright 2026 Lusoris
 + *
@@ -1812,6 +1826,7 @@ index 0000000000000000000000000000000000000000..0f2b0a4b94b384b742ccb9bb3073a564
 +
 +layout (push_constant, std430) uniform pushConstants {
 +    uint grid_cols;
++    uint grid_rows;
 +    uint bsize;
 +};
 +
@@ -1844,7 +1859,7 @@ index 0000000000000000000000000000000000000000..0f2b0a4b94b384b742ccb9bb3073a564
 +void main()
 +{
 +    uvec2 pos = gl_GlobalInvocationID.xy;
-+    if (pos.x >= grid_cols)
++    if (pos.x >= grid_cols || pos.y >= grid_rows)
 +        return;
 +    uint i = pos.y * grid_cols + pos.x;
 +    mv[i] = pack_mv(mv_x[i], mv_y[i]);

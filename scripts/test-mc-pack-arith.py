@@ -33,11 +33,15 @@ PINNED = (
     "if (sad > scale / 10u) return 0u; uint residual = scale - 10u * sad; "
     "uint bias = (100u * sad == 7u * scale || 300u * sad == 7u * scale) ? 1u : 0u; "
     "return (255u * residual + scale / 2u - bias) / scale; }",
-    "void main() { uvec2 pos = gl_GlobalInvocationID.xy; if (pos.x >= grid_cols) "
+    "void main() { uvec2 pos = gl_GlobalInvocationID.xy; "
+    "if (pos.x >= grid_cols || pos.y >= grid_rows) "
     "return; uint i = pos.y * grid_cols + pos.x; mv[i] = pack_mv(mv_x[i], mv_y[i]); "
     "conf[i] = confidence(sad_out[i], bsize); }",
+    "uniform pushConstants { uint grid_cols; uint grid_rows; uint bsize; };",
 )
 HOST_PINS = (
+    "uint32_t push[] = {s->grid_cols, s->grid_rows, s->bsize};",
+    "ff_vk_shader_add_push_const(shd, 0, 3 * sizeof(uint32_t), VK_SHADER_STAGE_COMPUTE_BIT)",
     "#define PEL_MC_BLOCK_DIM 32",
     "OFFSET(bsize), AV_OPT_TYPE_INT, {.i64 = 16}, 8, PEL_MC_BLOCK_DIM, FLAGS}",
     "#define PEL_MC_SAD_SCALE 256.0",
@@ -124,11 +128,21 @@ def naive(sad: int, bsize: int) -> int:
 
 
 def self_test(shader: str, host: str) -> None:
-    """Reject edits to each shader function, the option range and model mutants."""
+    """Reject changes to the push layout, shader, option range and arithmetic."""
     plants = (
         ("MV mask", lambda: check_pins(shader.replace("0xFFFFu", "0xFFu"), PINNED)),
         ("tie", lambda: check_pins(shader.replace("300u", "301u"), PINNED)),
         ("stride", lambda: check_pins(shader.replace("pos.y *", "pos.x *"), PINNED)),
+        (
+            "row guard",
+            lambda: check_pins(shader.replace(" || pos.y >= grid_rows", ""), PINNED),
+        ),
+        ("rows", lambda: check_pins(shader.replace("uint grid_rows;", ""), PINNED)),
+        ("host row", lambda: check_pins(host.replace("s->grid_rows, ", ""), HOST_PINS)),
+        (
+            "push size",
+            lambda: check_pins(host.replace("3 * sizeof(uint32_t)", "8"), HOST_PINS),
+        ),
         ("range", lambda: check_pins(host.replace("DIM 32", "DIM 33"), HOST_PINS)),
         ("swapped", lambda: check_vectors(lambda x, y: pack_mv(y, x))),
         ("rounding", lambda: check_confidence(naive)),
