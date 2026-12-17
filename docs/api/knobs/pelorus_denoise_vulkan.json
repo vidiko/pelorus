@@ -171,7 +171,7 @@
       "constants": [],
       "effect_class": "topology",
       "tunable": false,
-      "help": "motion-compensated temporal taps (consume an upstream pelorus_mc PEL_SEC_MOTION field; requires mc before denoise)"
+      "help": "motion-compensated temporal taps from direct pelorus_mc_vulkan buffers or PEL_SEC_MOTION side data"
     },
     {
       "name": "tile",

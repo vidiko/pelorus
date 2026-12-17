@@ -13,8 +13,8 @@
 # the device.
 #
 # --soak (issue #466): each config in SOAK_TABLE (the nine compute filters,
-# denoise without its ring, mc with meta=0 and no per-frame host wait, the mc -> denoise
-# side-data chain) runs a short (SOAK_WARMUP) and a long (SOAK_FRAMES)
+# denoise without its ring, mc with meta=0, and direct and side-data paths
+# from mc to denoise) runs a short (SOAK_WARMUP) and a long (SOAK_FRAMES)
 # 320x180 sequence under validation. The denoise causal ring holds frame
 # refs across calls, so a missed unref only shows after many frames. A
 # config fails on:
@@ -53,10 +53,12 @@ VULKAN_FILTERS=(
 LAYER=VK_LAYER_KHRONOS_validation
 
 # name|chain|Pelorus UUID entries per frame|AV1 film-grain entries per frame
-# Counts measured with showinfo on the patched stack; 0 asserts no entry.
+# Expected showinfo counts on the patched stack. Zero asserts no entry.
 SOAK_TABLE=(
     "denoise_ring|pelorus_denoise_vulkan=prev=4:lookahead=1:meta=1|1|0"
     "mc_denoise|pelorus_mc_vulkan=meta=1,pelorus_denoise_vulkan=mc=1:meta=1|2|0"
+    "mc_handoff|pelorus_mc_vulkan=meta=0,pelorus_denoise_vulkan=mc=1|0|0"
+    "mc_fallback|pelorus_mc_vulkan=meta=1,null,pelorus_denoise_vulkan=mc=1|1|0"
     "denoise_prev0|pelorus_denoise_vulkan=prev=0:meta=1|1|0"
     "mc|pelorus_mc_vulkan=meta=1|1|0"
     # meta=0: the predictor pass runs with no per-frame host wait and attaches nothing.

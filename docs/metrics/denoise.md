@@ -14,9 +14,9 @@ clean-referenced proof.
 
 `PEL_DENOISER_BILATERAL_TEMPORAL` — a single Vulkan compute pass over a **causal**
 window (the current frame + *N* previous frames held in VRAM). Temporal taps are
-same-coordinate by default; the optional `mc=1` mode (ADR-0131) instead warps
-each tap by an upstream `pelorus_mc` motion vector, gated by per-block
-confidence, to follow motion instead of ghosting it:
+same-coordinate by default. With `mc=1` (ADR-0131), denoise warps each tap
+using motion vectors and per-block confidence from an adjacent
+`pelorus_mc_vulkan` GPU handoff or from frame side data.
 
 - **Spatial** (current frame): an NLM-lite joint bilateral whose *range* weight is
   a 3×3-patch SSD. A real edge has high patch SSD across it, so the weight
@@ -62,7 +62,7 @@ options follow the `{Y, Cb, Cr}` split.
 | `protect` | on | bool | damp strength on textured regions |
 | `planes` | 0xF | bitmask | physical planes to process; a selected semi-planar chroma plane contains both U and V |
 | `meta` | off | bool | attach the `PEL_SEC_DENOISE` interop section (adds one GPU→host readback) |
-| `mc` | off | bool | motion-compensated temporal taps: warp the temporal fetch by an upstream `pelorus_mc` quarter-pel MV field, gated by per-block confidence + `tcut` ([ADR-0131](../adr/0131-mc-denoise-warp.md)). Requires `pelorus_mc_vulkan=meta=1` **before** denoise; with no upstream MV field denoise falls back to same-coordinate taps |
+| `mc` | off | bool | warp temporal taps with quarter-pel vectors from direct `pelorus_mc_vulkan` buffers or frame side data, gated by per-block confidence and `tcut` ([ADR-0131](../adr/0131-mc-denoise-warp.md)) |
 | `tile` | off | bool | cache the current-frame spatial search window in shared memory before the NLM scan ([ADR-0134](../adr/0134-denoise-shared-mem-tile.md)). Output is **bit-identical** on every driver tested (RTX 4090, Arc A380, RADV; 8/10/12-bit, planar and semi-planar, with `mc=1`); a large throughput win on bandwidth-limited GPUs (~2.9× on an Arc A380), ~neutral on cache-rich GPUs (a 4090's L2 already absorbs the redundant fetches). Default off (flagship-first) — enable on weak / integrated / mobile GPUs |
 | `lookahead` | 0 | 0–1 | forward-lookahead temporal depth ([ADR-0137](../adr/0137-denoise-forward-lookahead-cadence.md)). `1` delays output by one frame so the temporal walk also samples the **next** frame (same-coordinate, `tcut`-gated), recovering the leading frame of a held animation drawing (2s/3s cadence). `0` (default) is causal, bit-identical, no latency. Opt-in for cadence / animation content (+0.37 dB on a 2s-cadence clip); neutral on motion (the forward tap `tcut`-breaks) |
 | `tiling` | optimal | optimal, drm | output pool: `optimal` is FFmpeg's pool; `drm` is a DRM-format-modifier pool that `hwmap=derive_device=vaapi` maps to VAAPI and QSV without `hwdownload` ([Vulkan output pools](../backends/vulkan-drm-modifiers.md)) |
@@ -91,8 +91,56 @@ field (not noise mistaken for texture) and re-injects its dither *after*:
 hwupload → pelorus_analyze → [pelorus_mc] → pelorus_denoise → pelorus_deband → (hwdownload) → encoder
 ```
 
-The bracketed producer is required only for `pelorus_denoise_vulkan=mc=1`; use
-`pelorus_mc_vulkan=meta=1` so both motion and confidence sections are present.
+### Motion input with `mc=1`
+
+Put `pelorus_denoise_vulkan=mc=1` directly after `pelorus_mc_vulkan` on the
+same Vulkan queue family. Denoise reads both grids from GPU buffers. Mc's
+`meta=0` skips motion readback, while `meta=1` keeps the GPU handoff and
+also exports motion side data. Denoise's own `meta` option controls readback
+of residual statistics and defaults to off.
+
+```bash
+ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk \
+       -hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan \
+       -extra_hw_frames 11 -i input.mkv \
+       -vf "pelorus_mc_vulkan=meta=0,pelorus_denoise_vulkan=mc=1" \
+       -c:v hevc_vulkan -qp 28 direct.mkv
+```
+
+If any filter intervenes, keep mc's `meta=1` and ensure that filter preserves
+`PEL_SEC_MOTION` and `PEL_SEC_MOTION_CONF`. Insert `null` to force this path.
+
+```bash
+ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk \
+       -hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan \
+       -extra_hw_frames 11 -i input.mkv \
+       -vf "pelorus_mc_vulkan=meta=1,null,pelorus_denoise_vulkan=mc=1" \
+       -c:v hevc_vulkan -qp 28 fallback.mkv
+```
+
+Denoise logs this warning once per instance on the first fallback through `null`.
+
+```text
+motion handoff unavailable (input filter is null); using the PEL_SEC_MOTION side-data path
+```
+
+Denoise also checks side data if the queue families differ or the frame has
+no usable handoff entry. A queue mismatch adds `on another queue family` to
+the input name in the warning. Without both grids, denoise samples the same
+coordinates.
+
+At verbose log level, check the shutdown counters to see which path ran.
+
+```text
+pelorus_mc_vulkan: frames=N host_waits=W
+pelorus_denoise_vulkan: frames=N host_waits=W gpu_mv_handoffs=H mv_fallbacks=F
+```
+
+For `mc=1`, `H` counts GPU handoffs and `F` counts side-data lookups, even
+when no usable grids were found. `W` counts each filter's explicit
+`ff_vk_exec_wait` calls. Even at zero, `ff_vk_exec_start` can block on a
+previous submission and teardown drains pending work
+([ADR-0260](../adr/0260-mc-gpu-predictors.md)).
 
 ## Interop (`meta=1`)
 

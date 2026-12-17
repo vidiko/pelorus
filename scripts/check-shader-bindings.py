@@ -15,11 +15,10 @@ FILES = pathlib.Path(__file__).resolve().parent.parent / "ffmpeg-patches" / "fil
 FILTERS = ["deband", "analyze", "denoise", "grain_estimate", "mc",
            "dehalo", "aa", "deblock", "borderfix"]
 
-# A filter may link more than one shader: mc also runs the predictor pass
-# (mc_pred, ADR-0260), whose descriptor array follows the search shader's in
-# the C file. The GLSL list is the filter's own shader, then each extra shader
+# In the mc filter the predictor and packing descriptor arrays follow the
+# search array. The GLSL list is the filter's own shader, then each extra shader
 # in list order, so it matches what c_bindings() returns in file order.
-EXTRA_SHADERS = {"mc": ["mc_pred"]}
+EXTRA_SHADERS = {"mc": ["mc_pred", "mc_pack"]}
 
 
 def c_bindings(text):
