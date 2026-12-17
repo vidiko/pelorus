@@ -56,7 +56,11 @@ def check_pins(source: str, pins: tuple[str, ...]) -> None:
     """Require modeled expressions outside comments and exact macro values."""
     text = re.sub(r"/\*.*?\*/|//[^\n]*", " ", source, flags=re.S)
     code = " ".join(text.split())
-    definitions = {" ".join(line.split()) for line in text.splitlines() if line.startswith("#define")}
+    definitions = {
+        " ".join(line.split())
+        for line in text.splitlines()
+        if line.startswith("#define")
+    }
     for pin in pins:
         if pin not in (definitions if pin.startswith("#define") else code):
             raise ValueError(f"source changed, update the arithmetic model for {pin}")
@@ -116,7 +120,9 @@ def check_confidence(model: Model) -> int:
         for sad in chain(range(stop), (U32_MAX - 1, U32_MAX)):
             actual, expected = model(sad, bsize), oracle(sad, bsize)
             if actual != expected:
-                raise ValueError(f"bsize={bsize} sad={sad} got {actual}, want {expected}")
+                raise ValueError(
+                    f"bsize={bsize} sad={sad} got {actual}, want {expected}"
+                )
             count += 1
     return count
 
@@ -146,7 +152,10 @@ def self_test(shader: str, host: str) -> None:
         ("range", lambda: check_pins(host.replace("DIM 32", "DIM 33"), HOST_PINS)),
         ("swapped", lambda: check_vectors(lambda x, y: pack_mv(y, x))),
         ("rounding", lambda: check_confidence(naive)),
-        ("overflow", lambda: check_confidence(lambda s, b: confidence(u32(s * 10) // 10, b))),
+        (
+            "overflow",
+            lambda: check_confidence(lambda s, b: confidence(u32(s * 10) // 10, b)),
+        ),
     )
     for name, check in plants:
         try:
@@ -168,7 +177,9 @@ def main() -> int:
         check_pins(host, HOST_PINS)
         check_vectors(pack_mv)
         count = check_confidence(confidence)
-        print(f"mc pack: {count} SAD cases (bsize 8..32), {len(MV_EDGES) ** 2} MV pairs ok")
+        print(
+            f"mc pack: {count} SAD cases (bsize 8..32), {len(MV_EDGES) ** 2} MV pairs ok"
+        )
         if args.self_test:
             self_test(shader, host)
     except (OSError, ValueError, OverflowError) as exc:

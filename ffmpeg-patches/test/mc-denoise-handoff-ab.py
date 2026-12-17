@@ -38,7 +38,9 @@ class Run(NamedTuple):
     log: str
 
 
-def argv_for(device: int, size: str, bsize: int, frames: int, direct: bool) -> list[str]:
+def argv_for(
+    device: int, size: str, bsize: int, frames: int, direct: bool
+) -> list[str]:
     """Trim before upload so the counters and frame hashes cover the same input."""
     route = "meta=0" if direct else "meta=1,null"
     filters = (
@@ -47,11 +49,26 @@ def argv_for(device: int, size: str, bsize: int, frames: int, direct: bool) -> l
     )
     source = f"testsrc2=size={size}:rate=30,scroll=horizontal=-0.003:vertical=0.002"
     return [
-        "-hide_banner", "-nostdin", "-nostats", "-v", "verbose",
-        "-init_hw_device", f"vulkan=pelorus_vk:{device}",
-        "-filter_hw_device", "pelorus_vk",
-        "-f", "lavfi", "-i", f"{source},trim=end_frame={frames}",
-        "-vf", filters, "-fps_mode", "passthrough", "-f", "framemd5", "-",
+        "-hide_banner",
+        "-nostdin",
+        "-nostats",
+        "-v",
+        "verbose",
+        "-init_hw_device",
+        f"vulkan=pelorus_vk:{device}",
+        "-filter_hw_device",
+        "pelorus_vk",
+        "-f",
+        "lavfi",
+        "-i",
+        f"{source},trim=end_frame={frames}",
+        "-vf",
+        filters,
+        "-fps_mode",
+        "passthrough",
+        "-f",
+        "framemd5",
+        "-",
     ]
 
 
@@ -99,7 +116,9 @@ def compare(reference: Run, direct: Run, frames: int) -> None:
             raise ValueError(f"frame {index} differs")
 
 
-def run_case(runner: ModuleType, binary: Path, device: int, case: tuple[str, int, int]) -> None:
+def run_case(
+    runner: ModuleType, binary: Path, device: int, case: tuple[str, int, int]
+) -> None:
     """Reuse the predictor A/B runner's process deadline and kept-build setup."""
     runs = []
     for direct in (False, True):
