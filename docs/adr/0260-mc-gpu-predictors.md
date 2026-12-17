@@ -48,9 +48,16 @@ FFmpeg n9.0.2 has no internal or opaque frame side-data type. API users own `AVF
 
 **Packing.** Only a registered consumer adds `pelorus_mc_pack.comp.glsl` after the predictors. The host pushes three uint32 values in order (`grid_cols`, `grid_rows`, `bsize`). Each invocation checks both column and row bounds before indexing either grid. Mc publishes both `DEVICE_LOCAL` buffers after submission with either `meta` setting.
 
+Mc disables the handoff for the instance on setup failure and skips only the affected frame's pack pass on grid allocation failure. Both paths preserve frame delivery and `meta=1` side data, with one warning per mc instance (`%s` is the FFmpeg error).
+
+```text
+Pack setup failed (%s). GPU motion handoff disabled. Denoise will use side data if available.
+Grid allocation failed (%s). Skipping GPU motion handoff for this frame.
+```
+
 **Lookup.** Mc and denoise count frames from zero on their shared link. Denoise keeps the sequence number with the frame it holds for lookahead, so two references with the same `AVVkFrame` pointer and PTS still have distinct keys. `pel_mc_take` releases older entries from the head of the 16-entry ring and takes the requested sequence only if the pointer and PTS also match. It releases a mismatched entry for that sequence and leaves later entries in FIFO order. Another input, a queue family mismatch or an unusable or absent entry triggers a `PEL_SEC_MOTION` lookup and one `AV_LOG_WARNING` per denoise instance.
 
-**Lifetime.** `avfilter_graph_free` frees `graph->filters[0]` first (`libavfilter/avfiltergraph.c:119-138`). A pooled `FFVkBuffer` is freed through the `FFVulkanContext` stored as pool opaque (`libavutil/vulkan.c:1264-1291`). If that context belonged to mc, denoise could release its last exec reference through a dead context. The handoff pool owns a heap-allocated `FFVulkanContext` with its own device reference. If shader initialization fails after pool creation, `pel_mc_pool_init` reuses that pool and allocator on retry. Its free callback releases both after the last buffer, in either filter teardown order (`pelorus_mc_handoff.h`).
+**Lifetime.** `avfilter_graph_free` frees `graph->filters[0]` first (`libavfilter/avfiltergraph.c:119-138`). A pooled `FFVkBuffer` is freed through the `FFVulkanContext` stored as pool opaque (`libavutil/vulkan.c:1264-1291`). If that context belonged to mc, denoise could release its last exec reference through a dead context. The handoff pool owns a heap-allocated `FFVulkanContext` with its own device reference. Mc releases the pool on pack setup failure or at teardown. Its free callback releases the allocator and device reference after the last buffer, in either filter teardown order (`pelorus_mc_handoff.h`).
 
 **Ordering.** Both execs add the same input frame as a dependency. Mc's submission signals its timeline semaphore after packing. Denoise waits on that semaphore for `cur` before reading the grids (`libavutil/vulkan.c:859-874,937-940,956-971`, `ff_vk_exec_add_dep_frame` and `ff_vk_exec_submit`). The buffers use `VK_SHARING_MODE_EXCLUSIVE` (`libavutil/vulkan.c:1063`). Keeping both execs in one queue family avoids an ownership transfer even when they use different queues. This ordering needs no host wait. The exec reuse and teardown limits in decision 8 still apply.
 

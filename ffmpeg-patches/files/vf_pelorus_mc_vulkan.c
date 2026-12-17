@@ -60,6 +60,7 @@
 
 #include "libavutil/buffer.h"
 #include "libavutil/common.h"
+#include "libavutil/error.h"
 #include "libavutil/frame.h"
 #include "libavutil/mem.h"
 #include "libavutil/opt.h"
@@ -139,6 +140,7 @@ typedef struct PelorusMcVulkanContext {
     FFVulkanShader shd_pred; /* the predictor pass, on the same exec pool     */
 
     FFVulkanShader shd_pack;
+    int warned_pack_alloc;
 
     /* AVOptions */
     int bsize;  /* block edge in luma pixels (8..32) */
@@ -320,6 +322,28 @@ static av_cold int mc_init_pack_shader(PelorusMcVulkanContext *s)
     return ff_vk_shader_register_exec(vkctx, &s->e, shd);
 }
 
+static av_cold void mc_init_handoff(AVFilterContext *ctx)
+{
+    PelorusMcVulkanContext *s = ctx->priv;
+    FFVulkanContext *vkctx = &s->vkctx;
+    int err = mc_init_pack_shader(s);
+
+    if (err >= 0)
+        return;
+    av_log(ctx, AV_LOG_WARNING,
+           "Pack setup failed (%s). GPU motion handoff disabled. "
+           "Denoise will use side data if available.\n",
+           av_err2str(err));
+    /* A slot that ff_vk_shader_register_exec() left behind stays in the exec
+     * pool: it is never bound, and ff_vk_exec_pool_free() (FFmpeg n9.0.2
+     * libavutil/vulkan.c:326-336) frees its descriptors without touching the
+     * shader. */
+    ff_vk_shader_free(vkctx, &s->shd_pack);
+    memset(&s->shd_pack, 0, sizeof(s->shd_pack));
+    pel_mc_handoff_uninit(&s->handoff);
+    s->handoff.registered = 0;
+}
+
 static av_cold int init_filter(AVFilterContext *ctx)
 {
     int err = 0;
@@ -351,7 +375,7 @@ static av_cold int init_filter(AVFilterContext *ctx)
     RET(ff_vk_shader_register_exec(vkctx, &s->e, shd));
     RET(mc_init_pred_shader(vkctx, &s->e, &s->shd_pred));
     if (s->handoff.registered)
-        RET(mc_init_pack_shader(s));
+        mc_init_handoff(ctx);
 
     s->initialized = 1;
 
@@ -658,8 +682,8 @@ typedef struct PelorusMcFrameBufs {
     PelorusMcEntry entry;
 } PelorusMcFrameBufs;
 
-static int mc_prepare_entry(PelorusMcVulkanContext *s, const AVFrame *cur, int nblocks,
-                            PelorusMcEntry *entry)
+static void mc_prepare_entry(PelorusMcVulkanContext *s, const AVFrame *cur, int nblocks,
+                             PelorusMcEntry *entry)
 {
     const size_t bytes = (size_t)nblocks * sizeof(uint32_t);
     int err;
@@ -670,9 +694,18 @@ static int mc_prepare_entry(PelorusMcVulkanContext *s, const AVFrame *cur, int n
     entry->grid_rows = s->grid_rows;
     entry->bsize = s->bsize;
     err = pel_mc_get_buffer(&s->handoff, &entry->mv, bytes);
-    if (err < 0)
-        return err;
-    return pel_mc_get_buffer(&s->handoff, &entry->conf, bytes);
+    if (err >= 0)
+        err = pel_mc_get_buffer(&s->handoff, &entry->conf, bytes);
+    if (err >= 0)
+        return;
+
+    pel_mc_entry_release(entry);
+    if (!s->warned_pack_alloc) {
+        av_log(&s->vkctx, AV_LOG_WARNING,
+               "Grid allocation failed (%s). Skipping GPU motion handoff for this frame.\n",
+               av_err2str(err));
+        s->warned_pack_alloc = 1;
+    }
 }
 
 static VkBufferMemoryBarrier2
@@ -942,7 +975,7 @@ static int mc_dispatch(PelorusMcVulkanContext *s, AVFrame *cur, AVFrame *ref, Pe
     RET(mc_alloc_dispatch_buffers(s, nblocks, &fb.mvx, &fb.mvy, &fb.sad));
 
     if (s->handoff.registered)
-        RET(mc_prepare_entry(s, cur, nblocks, &fb.entry));
+        mc_prepare_entry(s, cur, nblocks, &fb.entry);
 
     exec = ff_vk_exec_get(vkctx, &s->e);
     RET(ff_vk_exec_start(vkctx, exec));

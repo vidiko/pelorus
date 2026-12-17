@@ -175,6 +175,15 @@ no usable handoff entry. A queue mismatch adds `on another queue family` to
 the input name in the warning. Without both grids, denoise samples the same
 coordinates.
 
+Mc still forwards frames and attaches motion side data with `meta=1` after
+either warning below (`%s` is the FFmpeg error). Mc warns once per instance
+and retries a failed grid allocation on the next frame.
+
+```text
+Pack setup failed (%s). GPU motion handoff disabled. Denoise will use side data if available.
+Grid allocation failed (%s). Skipping GPU motion handoff for this frame.
+```
+
 At verbose log level the filters print these counters at shutdown.
 
 ```text
