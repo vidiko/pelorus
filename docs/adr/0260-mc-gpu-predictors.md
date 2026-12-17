@@ -1,11 +1,11 @@
 <!-- markdownlint-disable MD013 MD060 -->
 # ADR-0260: Compute the mc predictors on the GPU and hand motion to denoise
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-09
 - **Deciders**: Lusoris
 - **Tags**: vulkan, mc, zero-copy
-- **Implementation**: pending (#109)
+- **Implementation**: landed (#653, #671)
 
 ## Context
 
