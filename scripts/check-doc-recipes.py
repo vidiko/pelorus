@@ -179,8 +179,10 @@ def int_opt(opts, key, default):
 def required_frames(command, consts):
     """Frames the Pelorus filters in ``command`` keep, or 0 when none is used."""
     need = 0
-    if filter_options(command, "pelorus_mc_vulkan") is not None:
-        need += consts["mc"]
+    opts = filter_options(command, "pelorus_mc_vulkan")
+    if opts is not None:
+        # meta=1: depth - 1 held frames plus the reference frame of the oldest one.
+        need += int_opt(opts, "async_depth", consts["mc_default"]) if int_opt(opts, "meta", 1) else 1
     opts = filter_options(command, "pelorus_denoise_vulkan")
     if opts is not None:
         need += int_opt(opts, "prev", consts["denoise_prev_default"])
@@ -225,13 +227,14 @@ def check_recipes(path, text, consts, off):
 
 
 def check_table(path, text, consts, off):
+    """Compare the retention table with the AVOption defaults and maxima."""
     if "retained-table" in off or TABLE_MARK not in text:
         return []
     findings = []
     lines = text.splitlines()
     start = next(i for i, x in enumerate(lines) if TABLE_MARK in x)
     expect = {
-        "pelorus_mc_vulkan": (consts["mc"], consts["mc"]),
+        "pelorus_mc_vulkan": (consts["mc_default"], consts["mc_max"]),
         "pelorus_denoise_vulkan": (
             consts["denoise_prev_default"] + consts["denoise_lookahead_default"],
             consts["denoise_prev_max"] + consts["denoise_lookahead_max"]),
@@ -280,7 +283,7 @@ def option_row(src, name, rel):
 
 
 def load_constants(root):
-    """Return the denoise prev/lookahead defaults and maxima and the mc previous-frame count from the C sources."""
+    """Read the bounds on frame retention from the denoise and mc sources."""
     header = read(root, DENOISE_HEADER)
     denoise = read(root, DENOISE_SRC)
     mc = re.sub(r"/\*.*?\*/|//[^\n]*", "", read(root, MC_SRC), flags=re.S)
@@ -296,12 +299,18 @@ def load_constants(root):
         look_max = int(look_max)
     except ValueError as err:
         raise GateError("the lookahead option maximum %r is not a number" % look_max) from err
-    # mc keeps one cloned previous frame; any ring or second clone field changes it.
+    depth, limit = option_row(mc, "async_depth", MC_SRC)
+    maximum = re.search(r"^#define\s+" + re.escape(limit) + r"\s+(\d+)\s*$", mc, re.M)
+    if not maximum:
+        raise GateError("cannot resolve async_depth maximum %s in %s" % (limit, MC_SRC))
+    # Between submissions: depth - 1 held frames (the newest is the clone) plus the
+    # reference frame of the oldest one, so depth distinct frames.
     if len(re.findall(r"^\s*AVFrame \*prev;", mc, re.M)) != 1 or re.search(r"\bring\b", mc) \
             or len(re.findall(r"\bav_frame_clone\(", mc)) != 1:
         raise GateError("%s no longer keeps exactly one cloned previous frame; update this gate" % MC_SRC)
     return {
-        "mc": 1,
+        "mc_default": depth,
+        "mc_max": int(maximum.group(1)),
         "denoise_prev_default": prev_def,
         "denoise_prev_max": max_prev,
         "denoise_lookahead_default": look_def,
@@ -354,21 +363,25 @@ def report(findings):
 FAKE_HEADER = "#define PEL_DENOISE_MAX_PREV 4\n"
 FAKE_DENOISE = ('{"prev", "d", OFFSET(n_prev), AV_OPT_TYPE_INT, {.i64 = 3}, 0, PEL_DENOISE_MAX_PREV, FLAGS},\n'
                 '{"lookahead", "d", OFFSET(lookahead), AV_OPT_TYPE_INT, {.i64 = 0}, 0, 1, FLAGS},\n')
-FAKE_MC = "    AVFrame *prev;\n    /* a 1-deep ring */\n    clone = av_frame_clone(in);\n"
+FAKE_MC = ('#define PEL_MC_MAX_ASYNC_DEPTH 4\n'
+           '    AVFrame *prev;\n    /* a 1-deep ring */\n    clone = av_frame_clone(in);\n'
+           '{"async_depth", "d", OFFSET(async_depth), AV_OPT_TYPE_INT, {.i64 = 2}, 1, PEL_MC_MAX_ASYNC_DEPTH, FLAGS},\n')
 
 
 def fence(*body):
     return "```bash\n" + "\n".join(body) + "\n```\n"
 
 
-def case_table(mc, dn_def, dn_max):
+def case_table(mc, mc_max, dn_def, dn_max):
+    """Build a retained-frame table with independent default and maximum values."""
     return (TABLE_MARK + "\n\n| Filter | Default | Maximum |\n| --- | --- | --- |\n"
             "| `pelorus_mc_vulkan` | %d | %d |\n| `pelorus_denoise_vulkan` | %d | %d |\n"
-            % (mc, mc, dn_def, dn_max))
+            % (mc, mc_max, dn_def, dn_max))
 
 
 # (name, document text, expected (line, rule) or None for a clean document)
 def self_cases():
+    """Pair valid recipes with planted table and frame-budget errors."""
     nv = "ffmpeg -i in.mkv \\\n  -vf \"hwupload,pelorus_deband_vulkan,hwdownload,format=p010le\" \\\n  -c:v hevc_nvenc out.mkv"
     return [
         ("hardware encoder with hwdownload", "# t\n\n" + fence(nv), (5, "hw-hwdownload")),
@@ -387,10 +400,21 @@ def self_cases():
          fence('ffmpeg -vf "pelorus_deband_vulkan,hwmap=derive_device=vaapi" -c:v h264_vaapi o.mkv'), None),
         ("unclassified encoder with hwdownload",
          fence('ffmpeg -vf "hwdownload" -c:v mystery_enc o.mkv'), (2, "unknown-encoder")),
-        ("retained table disagrees with the source (mc)", case_table(2, 3, 5), (5, "retained-table")),
-        ("retained table disagrees with the source (denoise maximum)", case_table(1, 3, 4),
+        ("retained table disagrees with the source (mc)", case_table(1, 4, 3, 5), (5, "retained-table")),
+        ("retained table disagrees with the source (denoise maximum)", case_table(2, 4, 3, 4),
          (6, "retained-table")),
-        ("retained table matches the source", case_table(1, 3, 5), None),
+        ("retained table matches the source", case_table(2, 4, 3, 5), None),
+        ("stale mc maximum", case_table(2, 3, 3, 5), (5, "retained-table")),
+        ("mc default exceeds one frame",
+         fence('ffmpeg -extra_hw_frames 1 -i in.mkv -vf "pelorus_mc_vulkan" o.mkv'),
+         (2, "extra-hw-frames")),
+        ("mc explicit depth exceeds pool",
+         fence('ffmpeg -extra_hw_frames 3 -i in.mkv -vf "pelorus_mc_vulkan=async_depth=4" o.mkv'),
+         (2, "extra-hw-frames")),
+        ("mc without readback ignores depth",
+         fence('ffmpeg -extra_hw_frames 1 -i in.mkv -vf "pelorus_mc_vulkan=meta=0:async_depth=4" o.mkv'), None),
+        ("mc synchronous readback",
+         fence('ffmpeg -extra_hw_frames 1 -i in.mkv -vf "pelorus_mc_vulkan=async_depth=1" o.mkv'), None),
         ("hardware decode, mc, no -extra_hw_frames",
          fence('ffmpeg -hwaccel cuda -i in.mkv -vf "pelorus_mc_vulkan" -c:v hevc_nvenc o.mkv'),
          (2, "extra-hw-frames")),
@@ -405,9 +429,10 @@ def self_cases():
 
 
 def self_test():
+    """Exercise all recipe diagnostics with each matching rule enabled and disabled."""
     failures = 0
     consts = {
-        "mc": 1, "denoise_prev_default": 3, "denoise_prev_max": 4,
+        "mc_default": 2, "mc_max": 4, "denoise_prev_default": 3, "denoise_prev_max": 4,
         "denoise_lookahead_default": 0, "denoise_lookahead_max": 1,
     }
     for name, text, expect in self_cases():
@@ -457,6 +482,7 @@ def self_test_exceptions():
 
 
 def self_test_constants():
+    """Require each source of the documented retention bounds."""
     failures = 0
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -468,11 +494,13 @@ def self_test_constants():
         except GateError as exc:
             print("self-test FAIL: constants from a well-formed tree: %s" % exc)
             return 1
-        if got != {"mc": 1, "denoise_prev_default": 3, "denoise_prev_max": 4,
+        if got != {"mc_default": 2, "mc_max": 4, "denoise_prev_default": 3, "denoise_prev_max": 4,
                    "denoise_lookahead_default": 0, "denoise_lookahead_max": 1}:
             failures += 1
             print("self-test FAIL: constants parsed as %s" % got)
         for label, rel, body in (
+                ("a missing depth option", MC_SRC, FAKE_MC.replace('"async_depth"', '"other"')),
+                ("an undefined depth maximum", MC_SRC, FAKE_MC.split("\n", 1)[1]),
                 ("a ring added to mc", MC_SRC, FAKE_MC + "AVFrame *ring[2];\n"),
                 ("a missing lookahead option", DENOISE_SRC, FAKE_DENOISE.splitlines()[0] + "\n"),
                 ("a missing header constant", DENOISE_HEADER, "\n")):

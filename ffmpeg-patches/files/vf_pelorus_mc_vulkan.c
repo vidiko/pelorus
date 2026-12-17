@@ -127,12 +127,40 @@ typedef struct PelorusMcPush {
     float sample_scale; /* 28: storage UNORM -> logical sample domain              */
 } PelorusMcPush;
 
+/* Search writes mvx/mvy/sad. The optional pack pass reads all three and
+ * writes the two grids in entry. Only meta=1 reads the search results back. */
+typedef struct PelorusMcFrameBufs {
+    AVBufferRef *mvx;
+    AVBufferRef *mvy;
+    AVBufferRef *sad;
+    PelorusMcEntry entry;
+} PelorusMcFrameBufs;
+
+/* pel_vk_init_compute_exec creates four contexts per compute queue.
+ * ff_vk_exec_get rotates through them. At this depth we wait on the
+ * oldest fence before reusing its context even on a single queue. */
+#define PEL_MC_MAX_ASYNC_DEPTH 4
+
+typedef struct PelorusMcPending {
+    AVFrame *frame;
+    PelorusMcFrameBufs fb;
+    FFVkExecContext *exec;
+    int grid_cols;
+    int grid_rows;
+    int bsize;
+    int nblocks;
+} PelorusMcPending;
+
 typedef struct PelorusMcVulkanContext {
     FFVulkanContext vkctx; /* MUST be first — generic init casts priv to this */
 
     PelorusMcHandoff handoff;
     uint64_t frames;
     uint64_t host_waits;
+    PelorusMcPending pending[PEL_MC_MAX_ASYNC_DEPTH];
+    int head;
+    int count;
+    int max_pending;
     int initialized;
     FFVkExecPool e;
     AVVulkanDeviceQueueFamily *qf;
@@ -146,6 +174,7 @@ typedef struct PelorusMcVulkanContext {
     int bsize;  /* block edge in luma pixels (8..32) */
     int search; /* max search radius per axis, luma pixels                   */
     int meta;   /* attach the PEL_SEC_MOTION interop section                 */
+    int async_depth;
 
     /* Per-block MV field of one dispatch: the mv_x/mv_y pools hold its output
      * (Q2 quarter-pel luma), sad its winning SAD for confidence/scene-cut. They
@@ -403,8 +432,10 @@ static float mc_motion_entropy(const int32_t *mvx, const int32_t *mvy, int nbloc
 
 static void mc_fill_motion_section(PelorusMcVulkanContext *s, const int32_t *mvx,
                                    const int32_t *mvy, const uint32_t *sad,
-                                   int nblocks, PelorusMotionSection *mo)
+                                   const PelorusMcPending *pending, PelorusMotionSection *mo)
 {
+    const int nblocks = pending->nblocks;
+    const int bsize = pending->bsize;
     double sum_x = 0.0, sum_y = 0.0, sum_mag = 0.0;
     double mean_mag, mean_sad = 0.0;
     float *mags = s->mag_scratch; /* >= nblocks floats, sized by the caller */
@@ -431,7 +462,7 @@ static void mc_fill_motion_section(PelorusMcVulkanContext *s, const int32_t *mvx
 
     memset(mo, 0, sizeof(*mo));
 #if PELORUS_ABI_MINOR >= 4
-    mo->block_size_log2 = pel_mc_bsize_log2(s->bsize); /* 0 = not a power of two */
+    mo->block_size_log2 = pel_mc_bsize_log2(bsize); /* 0 = not a power of two */
 #endif
     mo->global_motion_x = (float)(nblocks ? sum_x / nblocks : 0.0);
     mo->global_motion_y = (float)(nblocks ? sum_y / nblocks : 0.0);
@@ -449,7 +480,7 @@ static void mc_fill_motion_section(PelorusMcVulkanContext *s, const int32_t *mvx
      * 0.08 threshold is on the per-pixel mean abs diff (mean_sad is summed over
      * a bsize^2 block, so normalize). Conservative; tune via bench. */
     {
-        double per_pixel = s->bsize > 0 ? mean_sad / ((double)s->bsize * s->bsize) : 0.0;
+        double per_pixel = bsize > 0 ? mean_sad / ((double)bsize * bsize) : 0.0;
         mo->has_scene_cut = (per_pixel > 0.08) ? 1 : 0;
     }
 }
@@ -562,9 +593,12 @@ static int mc_append_grids(uint8_t **blob_ptr, size_t *len_ptr, const int32_t *m
  * int16 (dx,dy) grid + PEL_SEC_MOTION summary, and attach to the frame. The grid
  * lives contiguously after the section struct (the analyze attach_stats map
  * pattern). Returns 0 or a negative AVERROR. */
-static int attach_motion(PelorusMcVulkanContext *s, AVFrame *frame, const int32_t *mvx,
-                         const int32_t *mvy, const uint32_t *sad, int nblocks)
+static int attach_motion(PelorusMcVulkanContext *s, const PelorusMcPending *pending)
 {
+    AVFrame *frame = pending->frame;
+    const int nblocks = pending->nblocks;
+    const int32_t *mvx = s->mv_host, *mvy = mvx + nblocks;
+    const uint32_t *sad = s->sad_host;
     PelorusSideData meta;
     PelorusMotionSection mo;
     PelorusMotionConfSection mo_conf;
@@ -574,13 +608,13 @@ static int attach_motion(PelorusMcVulkanContext *s, AVFrame *frame, const int32_
     size_t len = 0;
     int err;
 
-    mc_fill_motion_section(s, mvx, mvy, sad, nblocks, &mo);
+    mc_fill_motion_section(s, mvx, mvy, sad, pending, &mo);
 
     pel_sidedata_init_meta(&meta, frame, s->vkctx.output_format, PEL_FOURCC('P', 'L', 'M', 'C'));
-    meta.grid_cols = (uint16_t)s->grid_cols;
-    meta.grid_rows = (uint16_t)s->grid_rows;
+    meta.grid_cols = (uint16_t)pending->grid_cols;
+    meta.grid_rows = (uint16_t)pending->grid_rows;
 
-    conf_grid = mc_alloc_conf_grid(s->bsize, sad, nblocks);
+    conf_grid = mc_alloc_conf_grid(pending->bsize, sad, nblocks);
     if (!conf_grid)
         return AVERROR(ENOMEM);
 
@@ -672,15 +706,6 @@ static int mc_bind_images(FFVulkanContext *vkctx, FFVkExecContext *exec, FFVulka
                             VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED);
     return 0;
 }
-
-/* Search writes mvx/mvy/sad. The optional pack pass reads all three and
- * writes the two grids in entry. Only meta=1 reads the search results back. */
-typedef struct PelorusMcFrameBufs {
-    AVBufferRef *mvx;
-    AVBufferRef *mvy;
-    AVBufferRef *sad;
-    PelorusMcEntry entry;
-} PelorusMcFrameBufs;
 
 static void mc_prepare_entry(PelorusMcVulkanContext *s, const AVFrame *cur, int nblocks,
                              PelorusMcEntry *entry)
@@ -956,17 +981,25 @@ static int mc_record(PelorusMcVulkanContext *s, FFVkExecContext *exec, AVFrame *
     return 0;
 }
 
+static void mc_release_search(PelorusMcFrameBufs *fb)
+{
+    av_buffer_unref(&fb->mvx);
+    av_buffer_unref(&fb->mvy);
+    av_buffer_unref(&fb->sad);
+}
+
 /* Record and submit one frame's command buffer: the block search, then the
  * predictor pass that rolls this frame's field into next frame's prev_mv and
  * gpred on the GPU. Next frame's search is ordered after this pass by the
  * reference frame's timeline semaphore, so meta=0 adds no per-frame host wait
  * (ff_vk_exec_start() still waits when it reuses an unfinished exec context).
- * meta=1 waits here and the caller reads the three mapped spans handed back.
+ * With meta=1 the FIFO keeps the exec and mapped spans until readback.
  * The caller unrefs the search buffers and publishes or releases the
  * optional packed grids. The exec holds its own references. */
 static int mc_dispatch(PelorusMcVulkanContext *s, AVFrame *cur, AVFrame *ref, PelorusMcPush *pc,
-                       int nblocks, PelorusMcFrameBufs *out)
+                       PelorusMcPending *pending)
 {
+    const int nblocks = pending->nblocks;
     int err = 0;
     FFVulkanContext *vkctx = &s->vkctx;
     FFVkExecContext *exec = NULL;
@@ -984,20 +1017,14 @@ static int mc_dispatch(PelorusMcVulkanContext *s, AVFrame *cur, AVFrame *ref, Pe
     RET(ff_vk_exec_submit(vkctx, exec));
     s->prevmv_clear = 0;
     s->frames++;
-    if (s->meta) {
-        s->host_waits++;
-        ff_vk_exec_wait(vkctx, exec);
-    }
-
-    *out = fb;
+    pending->exec = exec;
+    pending->fb = fb;
     return 0;
 
 fail:
     if (exec)
         ff_vk_exec_discard_deps(vkctx, exec);
-    av_buffer_unref(&fb.mvx);
-    av_buffer_unref(&fb.mvy);
-    av_buffer_unref(&fb.sad);
+    mc_release_search(&fb);
     pel_mc_entry_release(&fb.entry);
     return err;
 }
@@ -1093,11 +1120,6 @@ static int mc_prepare_frame(AVFilterContext *ctx, AVFrame *in, int *nblocks_out,
     err = mc_ensure_predictor_state(s, nblocks);
     if (err < 0)
         return err;
-    if (s->meta) {
-        err = mc_reserve_scratch(s, nblocks);
-        if (err < 0)
-            return err;
-    }
 
     pc->width = in->width;
     pc->height = in->height;
@@ -1112,17 +1134,15 @@ static int mc_prepare_frame(AVFilterContext *ctx, AVFrame *in, int *nblocks_out,
     return 0;
 }
 
-
-static int mc_run(AVFilterContext *ctx, AVFrame *in)
+/* Take ownership of in only on successful submission. */
+static int mc_submit(AVFilterContext *ctx, AVFrame *in)
 {
     PelorusMcVulkanContext *s = ctx->priv;
-    PelorusMcFrameBufs fb;
+    PelorusMcPending *pending = &s->pending[(s->head + s->count) % PEL_MC_MAX_ASYNC_DEPTH];
     AVFrame *next_ref;
     PelorusMcPush pc;
-    int nblocks = 0;
-    int err;
+    int err = mc_prepare_frame(ctx, in, &pending->nblocks, &pc);
 
-    err = mc_prepare_frame(ctx, in, &nblocks, &pc);
     if (err < 0)
         return err;
 
@@ -1137,7 +1157,7 @@ static int mc_run(AVFilterContext *ctx, AVFrame *in)
     /* With no reference yet (first frame), the dispatch emits a zero field but
      * we still bind a valid ref image — reuse the current frame as a harmless
      * stand-in (the shader's has_prev==0 path never reads it). */
-    err = mc_dispatch(s, in, s->prev ? s->prev : in, &pc, nblocks, &fb);
+    err = mc_dispatch(s, in, s->prev ? s->prev : in, &pc, pending);
     if (err < 0) {
         av_frame_free(&next_ref);
         return err;
@@ -1145,44 +1165,104 @@ static int mc_run(AVFilterContext *ctx, AVFrame *in)
     av_frame_free(&s->prev);
     s->prev = next_ref;
 
-    /* With meta=0 nothing is read back and there is no per-frame wait: the
-     * predictors stay on the device, and the exec holds its own references to
-     * the buffers released below. */
-    if (s->meta) {
-        mc_snapshot(s, fb.mvx, fb.mvy, fb.sad, nblocks);
-        err = attach_motion(s, in, s->mv_host, s->mv_host + nblocks, s->sad_host, nblocks);
-    }
-    av_buffer_unref(&fb.mvx);
-    av_buffer_unref(&fb.mvy);
-    av_buffer_unref(&fb.sad);
-    /* A failed metadata attachment leaves out_seq for the next frame. */
-    if (err < 0)
-        pel_mc_entry_release(&fb.entry);
-    else if (fb.entry.mv)
-        pel_mc_push(&s->handoff, &fb.entry);
-    return err;
+    pending->frame = in;
+    pending->grid_cols = pc.grid_cols;
+    pending->grid_rows = pc.grid_rows;
+    pending->bsize = pc.bsize;
+    s->count++;
+    s->max_pending = FFMAX(s->max_pending, s->count);
+    return 0;
 }
 
-static int mc_vulkan_filter_frame(AVFilterLink *link, AVFrame *in)
+static int mc_readback(PelorusMcVulkanContext *s, const PelorusMcPending *pending)
 {
-    AVFilterContext *ctx = link->dst;
-    PelorusMcVulkanContext *s = ctx->priv;
-    AVFilterLink *outlink = ctx->outputs[0];
+    const PelorusMcFrameBufs *fb = &pending->fb;
     int err;
 
-    if ((err = pel_vk_refuse_interlaced(ctx, in)) < 0) {
-        av_frame_free(&in);
+    ff_vk_exec_wait(&s->vkctx, pending->exec);
+    s->host_waits++;
+    err = mc_reserve_scratch(s, pending->nblocks);
+    if (err < 0)
         return err;
-    }
+    mc_snapshot(s, fb->mvx, fb->mvy, fb->sad, pending->nblocks);
+    return attach_motion(s, pending);
+}
 
-    err = mc_run(ctx, in);
+static int mc_finish_oldest(AVFilterContext *ctx)
+{
+    PelorusMcVulkanContext *s = ctx->priv;
+    PelorusMcPending *pending = &s->pending[s->head];
+    AVFrame *frame = pending->frame;
+    int err = s->meta ? mc_readback(s, pending) : 0;
+
+    mc_release_search(&pending->fb);
+    pending->frame = NULL;
+    s->head = (s->head + 1) % PEL_MC_MAX_ASYNC_DEPTH;
+    s->count--;
     if (err < 0) {
-        av_frame_free(&in);
+        pel_mc_entry_release(&pending->fb.entry);
+        av_frame_free(&frame);
         return err;
     }
 
+    /* Only emitted frames consume a sequence number on the denoise link. */
+    if (pending->fb.entry.mv)
+        pel_mc_push(&s->handoff, &pending->fb.entry);
     s->handoff.out_seq++;
-    return ff_filter_frame(outlink, in);
+    return ff_filter_frame(ctx->outputs[0], frame);
+}
+
+static int mc_finish_ready(AVFilterContext *ctx, int depth)
+{
+    PelorusMcVulkanContext *s = ctx->priv;
+
+    for (int i = 0; i < PEL_MC_MAX_ASYNC_DEPTH && s->count >= depth; i++) {
+        int err = mc_finish_oldest(ctx);
+
+        if (err < 0)
+            return err;
+    }
+    return 0;
+}
+
+static int mc_vulkan_activate(AVFilterContext *ctx)
+{
+    PelorusMcVulkanContext *s = ctx->priv;
+    AVFilterLink *inlink = ctx->inputs[0];
+    AVFilterLink *outlink = ctx->outputs[0];
+    const int depth = s->meta ? s->async_depth : 1;
+    AVFrame *in = NULL;
+    int ret, status;
+    int64_t pts;
+
+    FF_FILTER_FORWARD_STATUS_BACK(outlink, inlink);
+
+    ret = ff_inlink_consume_frame(inlink, &in);
+    if (ret < 0)
+        return ret;
+    if (ret > 0) {
+        ret = pel_vk_refuse_interlaced(ctx, in);
+        if (ret >= 0)
+            ret = mc_submit(ctx, in);
+        if (ret < 0) {
+            av_frame_free(&in);
+            return ret;
+        }
+        if (s->count < depth)
+            ff_filter_set_ready(ctx, 100);
+        return mc_finish_ready(ctx, depth);
+    }
+
+    if (ff_inlink_acknowledge_status(inlink, &status, &pts)) {
+        ret = mc_finish_ready(ctx, 1); /* Flush even a clip shorter than the depth. */
+        if (ret < 0)
+            return ret;
+        ff_outlink_set_status(outlink, status, pts);
+        return 0;
+    }
+
+    FF_FILTER_FORWARD_WANTED(outlink, inlink);
+    return FFERROR_NOT_READY;
 }
 
 static void mc_vulkan_uninit(AVFilterContext *avctx)
@@ -1190,13 +1270,21 @@ static void mc_vulkan_uninit(AVFilterContext *avctx)
     PelorusMcVulkanContext *s = avctx->priv;
     FFVulkanContext *vkctx = &s->vkctx;
 
-    av_log(avctx, AV_LOG_VERBOSE, "pelorus_mc_vulkan: frames=%" PRIu64 " host_waits=%" PRIu64 "\n",
-           s->frames, s->host_waits);
+    av_log(avctx, AV_LOG_VERBOSE,
+           "pelorus_mc_vulkan: frames=%" PRIu64 " host_waits=%" PRIu64 " max_pending=%d\n",
+           s->frames, s->host_waits, s->max_pending);
 
     /* Free the exec pool first: it waits on every in-flight submission (a
      * meta=0 run leaves several in flight at EOF) and only then drops the
      * buffer and frame references those execs hold. */
     ff_vk_exec_pool_free(vkctx, &s->e);
+    for (int i = 0; i < PEL_MC_MAX_ASYNC_DEPTH; i++) {
+        PelorusMcPending *pending = &s->pending[i];
+
+        av_frame_free(&pending->frame);
+        mc_release_search(&pending->fb);
+        pel_mc_entry_release(&pending->fb.entry);
+    }
     av_frame_free(&s->prev);
     av_buffer_unref(&s->prevmv_buf);
     av_buffer_unref(&s->gpred_buf);
@@ -1245,6 +1333,14 @@ static const AVOption pelorus_mc_vulkan_options[] = {
      0,
      1,
      FLAGS},
+    {"async_depth",
+     "maximum submitted frames awaiting motion readback (meta=1 only)",
+     OFFSET(async_depth),
+     AV_OPT_TYPE_INT,
+     {.i64 = 2},
+     1,
+     PEL_MC_MAX_ASYNC_DEPTH,
+     FLAGS},
     {NULL}};
 
 AVFILTER_DEFINE_CLASS(pelorus_mc_vulkan);
@@ -1260,6 +1356,12 @@ static int mc_config_output(AVFilterLink *outlink)
     err = pel_vk_init_compute_exec(outlink->src, &s->vkctx, &s->qf, &s->e);
     if (err < 0)
         return err;
+    if (s->e.pool_size < PEL_MC_MAX_ASYNC_DEPTH) {
+        av_log(outlink->src, AV_LOG_ERROR,
+               "Motion readback requires at least %d exec contexts, got %d\n",
+               PEL_MC_MAX_ASYNC_DEPTH, s->e.pool_size);
+        return AVERROR_BUG;
+    }
     s->handoff.queue_family = s->qf->idx;
     return 0;
 }
@@ -1268,7 +1370,6 @@ static const AVFilterPad pelorus_mc_vulkan_inputs[] = {
     {
         .name = "default",
         .type = AVMEDIA_TYPE_VIDEO,
-        .filter_frame = &mc_vulkan_filter_frame,
         .config_props = &pel_vk_config_input_yuv,
     },
 };
@@ -1289,6 +1390,7 @@ const FFFilter ff_vf_pelorus_mc_vulkan = {
     .priv_size = sizeof(PelorusMcVulkanContext),
     .init = &ff_vk_filter_init,
     .uninit = &mc_vulkan_uninit,
+    .activate = &mc_vulkan_activate,
     FILTER_INPUTS(pelorus_mc_vulkan_inputs),
     FILTER_OUTPUTS(pelorus_mc_vulkan_outputs),
     FILTER_SINGLE_PIXFMT(AV_PIX_FMT_VULKAN),

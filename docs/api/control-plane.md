@@ -121,7 +121,7 @@ classification.
 | `pelorus_dehalo_vulkan` | [`pelorus_dehalo_vulkan.json`](knobs/pelorus_dehalo_vulkan.json) | `ffmpeg-patches/files/vf_pelorus_dehalo_vulkan.c` | `blur`, `darkstr`, `brightstr`, `lowsens`, `highsens`, `edge`, `ring` | — | `planes`, `tile`, `tiling`, `drm_modifiers` | — |
 | `pelorus_denoise_vulkan` | [`pelorus_denoise_vulkan.json`](knobs/pelorus_denoise_vulkan.json) | `ffmpeg-patches/files/vf_pelorus_denoise_vulkan.c` | `sigma`, `sigmac`, `sigmat`, `strength`, `strengthc`, `blend`, `tdecay`, `tcut`, `protect` | `patch`, `prev` | `planes`, `mc`, `tile`, `lookahead`, `tiling`, `drm_modifiers` | `meta` |
 | `pelorus_grain_estimate_vulkan` | [`pelorus_grain_estimate_vulkan.json`](knobs/pelorus_grain_estimate_vulkan.json) | `ffmpeg-patches/files/vf_pelorus_grain_estimate_vulkan.c` | `edge`, `strength` | `model` | — | `native` |
-| `pelorus_mc_vulkan` | [`pelorus_mc_vulkan.json`](knobs/pelorus_mc_vulkan.json) | `ffmpeg-patches/files/vf_pelorus_mc_vulkan.c` | — | `bsize`, `search` | — | `meta` |
+| `pelorus_mc_vulkan` | [`pelorus_mc_vulkan.json`](knobs/pelorus_mc_vulkan.json) | `ffmpeg-patches/files/vf_pelorus_mc_vulkan.c` | — | `bsize`, `search` | `async_depth` | `meta` |
 | `pelorus_scenecut` | [`pelorus_scenecut.json`](knobs/pelorus_scenecut.json) | `ffmpeg-patches/files/vf_pelorus_scenecut.c` | — | — | `force_idr` | — |
 | `pelorus_fgs` | [`pelorus_fgs.json`](knobs/pelorus_fgs.json) | `ffmpeg-patches/files/h265_pelorus_fgs_bsf.c` | `log2_scale`, `scale_y`, `scale_c`, `cutoff_h`, `cutoff_v` | `model_id`, `blending_mode`, `intensity_low`, `intensity_high`, `intensity_low_c`, `intensity_high_c` | `components`, `persistence`, `skip_existing` | — |
 

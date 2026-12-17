@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+# Copyright 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Compare deferred mc readback with depth one on a single FFmpeg build.
+
+Run with --ffmpeg PATH [--device N] or --self-test. Trim before upload so
+short inputs exercise the status drain. Keep showinfo after the direct
+denoise consumer so it cannot interrupt the GPU handoff.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import sys
+from pathlib import Path
+from typing import NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+predictor = importlib.import_module("mc-predictor-ab")
+handoff = importlib.import_module("mc-denoise-handoff-ab")
+Run = handoff.Run
+
+
+class Case(NamedTuple):
+    """One bounded source and optional direct denoise consumer."""
+
+    frames: int
+    bsize: int | None = None
+    lookahead: int | None = None
+
+
+CASES = [Case(n, b) for n in (1, 2, 3, 8, 24) for b in (8, 16)]
+CASES.extend(Case(24, lookahead=look) for look in (0, 1))
+
+
+def argv_for(device: int, case: Case, depth: int) -> list[str]:
+    """Collect motion blobs and framemd5 rows in the same process."""
+    filters = f"pelorus_mc_vulkan=meta=1:async_depth={depth}"
+    if case.bsize is not None:
+        filters += f":bsize={case.bsize}"
+    if case.lookahead is not None:
+        filters += f",pelorus_denoise_vulkan=mc=1:lookahead={case.lookahead}"
+    return handoff.framemd5_args(
+        device,
+        "1280x720",
+        case.frames,
+        f"format=yuv420p,hwupload,{filters},showinfo,hwdownload,format=yuv420p",
+    )
+
+
+def compare(base: Run, candidate: Run, case: Case, depth: int) -> None:
+    """Check both runs against the input and compare their outputs in order."""
+    for run, requested in ((base, 1), (candidate, depth)):
+        handoff.counters(
+            run.log, case.frames, depth=requested, chain=case.lookahead is not None
+        )
+    expected = handoff.frame_rows(base.output, case.frames)
+    actual = handoff.frame_rows(candidate.output, case.frames)
+    for index in range(case.frames):
+        before, after = expected[index][0], actual[index][0]
+        if before != after:
+            field = "pts" if before.split(",")[2] != after.split(",")[2] else "framemd5"
+            raise ValueError(f"frame {index} {field} differs: {before} vs {after}")
+    reason = predictor.compare(
+        predictor.blobs_from_log(base.log),
+        predictor.blobs_from_log(candidate.log),
+        case.frames,
+    )
+    if reason:
+        raise ValueError(reason)
+
+
+def run_case(binary: Path, device: int, case: Case) -> None:
+    """Reuse the depth-one reference for every candidate in this case."""
+    base = handoff.run_filter(predictor, binary, argv_for(device, case, 1))
+    for depth in ((2, 3, 4) if case.lookahead is None else (4,)):
+        candidate = handoff.run_filter(predictor, binary, argv_for(device, case, depth))
+        try:
+            compare(base, candidate, case, depth)
+        except ValueError as exc:
+            raise ValueError(f"depth {depth}: {exc}") from exc
+
+
+def self_test() -> None:
+    """Require each planted defect to trigger its own diagnostic."""
+    rows = [f"0, {i}, {i}, 1, 16, " + str(i) * 32 + "\n" for i in range(2)]
+    output = "".join(rows)
+    blobs = [b"first", b"second"]
+    mc = "pelorus_mc_vulkan: frames=2 host_waits=2 max_pending=2\n"
+    dn = "pelorus_denoise_vulkan: frames=2 host_waits=0 gpu_mv_handoffs=2 mv_fallbacks=0\n"
+    log = predictor.canned_log(blobs) + mc + dn
+    base = Run(output, log.replace("pending=2", "pending=1"))
+    good = Run(output, log)
+    case = Case(2, lookahead=1)
+    compare(base, good, case, 2)
+    compare(base, good, case, 4)
+    compare(base, good, Case(2, 8), 2)
+    plants = (
+        ("frame 0 differs", Run(output, predictor.canned_log(blobs[::-1]) + mc + dn)),
+        ("1 hashes", Run(rows[0], log)),
+        ("pts", Run(output.replace("0, 1, 1,", "0, 1, 7,"), log)),
+        ("framemd5", Run(output.replace("0000", "aaaa", 1), log)),
+        ("host_waits=1", Run(output, log.replace("waits=2", "waits=1"))),
+        ("max_pending=1", base),
+        ("missing or duplicate mc", Run(output, log.replace(mc, ""))),
+        ("mv_fallbacks=1", Run(output, log.replace("fallbacks=0", "fallbacks=1"))),
+        ("gpu_mv_handoffs=1", Run(output, log.replace("handoffs=2", "handoffs=1"))),
+        ("missing or duplicate denoise", Run(output, log.replace(dn, ""))),
+    )
+    missed = []
+    for reason, planted in plants:
+        try:
+            compare(base, planted, case, 2)
+        except ValueError as exc:
+            if reason in str(exc):
+                continue
+            raise
+        missed.append(reason)
+    if missed:
+        raise ValueError(f"accepted plants: {missed}")
+    print(f"self-test: canned comparisons passed, rejected {len(plants)} plants")
+
+
+def main() -> int:
+    """Select the offline self-test or the one-build Vulkan comparison."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--ffmpeg", help="path to the patched FFmpeg")
+    parser.add_argument("--device", type=int, default=0, help="Vulkan device index")
+    args = parser.parse_args()
+    if args.self_test:
+        self_test()
+        return 0
+    if not args.ffmpeg or args.device < 0:
+        parser.error("provide --ffmpeg PATH and a nonnegative device index")
+    binary = predictor.resolve_ffmpeg_bin(args.ffmpeg)
+    if binary is None:
+        parser.error("FFmpeg binary not found")
+    failed = False
+    for case in CASES:
+        try:
+            run_case(binary, args.device, case)
+            print(f"ok {case}")
+        except (ValueError, OSError) as exc:
+            print(f"FAIL {case} {exc}", file=sys.stderr)
+            failed = True
+    return int(failed)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

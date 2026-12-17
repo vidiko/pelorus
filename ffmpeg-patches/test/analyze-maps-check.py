@@ -74,18 +74,44 @@ def uncobs(enc):
     return bytes(out)
 
 
+def payload_hex(lines, index):
+    """Payload digits of the "User Data=" line at `index`, or None without one.
+    showinfo prints the payload one byte per log call, so a message of another
+    FFmpeg thread can land inside it. That message follows the digits on their
+    line, and the rest continues on later lines with the same context prefix,
+    until the line break that showinfo prints after the payload."""
+    match = re.match(r"(.*?)User Data=([0-9a-f]*)(.*)$", lines[index])
+    if not match:
+        return None
+    prefix, digits, foreign = match.groups()
+    if not foreign.strip():
+        return digits
+    if not prefix:
+        return None
+    digits = digits[:len(digits) // 2 * 2]
+    for line in lines[index + 1:]:
+        if not line.startswith(prefix):
+            continue
+        part, foreign = re.match(r"([0-9a-f]*)(.*)$", line[len(prefix):]).groups()
+        if not foreign.strip():
+            return digits + part
+        digits += part[:len(part) // 2 * 2]
+    return None
+
+
 def blobs_from_log(text, forms=None):
     """Pelorus blob images (header onward) in the order showinfo printed them.
     A carrier payload is decoded; `forms`, when a list, receives "blob" or
     "carrier" per image."""
     blobs, pending = [], None
-    for line in text.splitlines():
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
         if PELORUS_UUID in line or CARRIER_UUID in line:
             pending = "blob" if PELORUS_UUID in line else "carrier"
             continue
-        match = re.search(r"User Data=([0-9a-f]*)\s*$", line)
-        if match and pending:
-            data = bytes.fromhex(match.group(1))
+        digits = payload_hex(lines, index) if pending else None
+        if digits is not None:
+            data = bytes.fromhex(digits)
             blobs.append(uncobs(data) if pending == "carrier" else data)
             if forms is not None:
                 forms.append(pending)
@@ -354,11 +380,32 @@ def cli_self_test():
     return ["missing flag value accepted without error"]
 
 
+def self_test_split_payload(good):
+    """A payload split by other threads' messages is read whole; a lost byte is not hidden."""
+    ctx, digits = "[Parsed_showinfo_5 @ 0x1] ", good.hex()
+    head = "%sUUID=%s\n%sUser Data=" % (ctx, PELORUS_UUID, ctx)
+    tail = "\n%s\n%scolor_range:unknown\n" % (ctx, ctx)
+    cases = (
+        ("one message", digits[:40] + "EOF while reading input\n[in#0 @ 0x2] done\n" + ctx + digits[40:], True),
+        ("two messages", digits[:40] + "Output #0\n" + ctx + digits[40:60] + "[x @ 0x2] y\n" + ctx + digits[60:], True),
+        ("a message that starts with a hex digit", digits[:40] + "f: x\n" + ctx + digits[40:], True),
+        ("a message after the last byte", digits + "Output #0\n" + ctx, True),
+        ("a lost byte", digits[:40] + "EOF\n" + ctx + digits[42:], False),
+        ("a payload that never continues", digits[:40] + "EOF", False),
+    )
+    failures = []
+    for label, body, whole in cases:
+        if (blobs_from_log(head + body + tail) == [good]) != whole:
+            failures.append("split payload, %s: expected %s" % (label, "whole" if whole else "refused"))
+    return failures
+
+
 def self_test():
     band, var, edge = [200, 210, 220, 230, 240, 250], [1e-4] * 6, [10, 20, 30, 40, 50, 60]
     good = pack_blob(3, 2, band, var, edge)
     ok = decode(blobs_from_log(as_log(good))[0])
     failures = []
+    failures.extend(self_test_split_payload(good))
     if map_problems(ok, (3, 2)):
         failures.append("valid blob rejected: %s" % map_problems(ok, (3, 2)))
 

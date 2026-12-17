@@ -165,6 +165,7 @@ EFFECT_CLASS_MAP: dict[str, dict[str, str]] = {
         "bsize": "shape",
         "search": "shape",
         "meta": "reporting",
+        "async_depth": "topology",
     },
     "pelorus_scenecut": {
         "force_idr": "topology",

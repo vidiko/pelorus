@@ -234,6 +234,8 @@ ffmpeg-patches/
     Third shader `pelorus_mc_pack.comp.glsl` after predictors for registered denoise.
     `pelorus_mc_handoff.h` ships in 0003 (consumer precedes producer 0007).
     Keep `PelorusMcPrefix` handoff offset `static_assert` valid.
+    `meta=1`: FIFO depth <= exec pool size. Submit first, wait oldest fence, read saved grid.
+    Publish at emit only. Drain before status. Proof: `test/mc-readback-ab.py`.
 
 ## Required checks
 

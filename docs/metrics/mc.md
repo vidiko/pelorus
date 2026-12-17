@@ -88,12 +88,16 @@ predictors stay on the device, and the next frame is ordered after the
 predictor pass by its reference frame's timeline semaphore. The host can still
 block when it reuses a command buffer whose last submission has not finished
 (`ff_vk_exec_start` waits on that buffer's fence), and closing the filter
-drains the pending work. With `meta=1` the
-host waits once per frame for the side data, then copies the MV and SAD buffers
-out of device-local mapped memory with one sequential copy per buffer. The
-frame scalars and the confidence grid then read cached host memory. The copy
-targets and the p95 scratch are allocated, only with `meta=1`, when the block
-grid first appears or grows, never per frame in steady state. `motion_magnitude_p95` is an O(n) radix
+drains the pending work.
+
+With `meta=1`, mc queues submitted frames in order. At the default depth of 2,
+it submits the next search before waiting on the oldest search's fence.
+At end of input it finishes every remaining frame, even on a clip shorter
+than the queue depth. Each readback still calls `ff_vk_exec_wait` and copies
+the MV and SAD buffers out of device-local mapped memory with one sequential
+copy per buffer. Mc computes the frame scalars and confidence grid from
+cached host memory. It allocates the copy targets and p95 scratch only
+when the block grid first appears or grows. `motion_magnitude_p95` is an O(n) radix
 select over the non-negative magnitudes, bit-identical to the earlier O(n²)
 counting scan (BUG-014).
 
@@ -103,7 +107,17 @@ counting scan (BUG-014).
 | --- | --- | --- | --- |
 | `bsize` | 16 | 8–32 | motion-estimation block edge in luma pixels |
 | `search` | 24 | 1–256 | max search radius per axis in luma pixels |
-| `meta` | on | bool | read back and attach motion and confidence side data. Direct GPU handoff works with either setting |
+| `meta` | on | bool | Read back and attach motion and confidence side data. Direct GPU handoff works with either setting. |
+| `async_depth` | 2 | 1 to 4 | Limit the number of submitted frames awaiting emission with `meta=1`. |
+
+**Latency.** With `meta=1`, a depth of D adds D minus 1 frames of latency.
+Set `async_depth=1` to read each field back immediately. Between submissions
+the filter keeps `async_depth` distinct input frames: the `async_depth - 1`
+held frames, of which the newest is also the next reference, and the
+reference frame that the oldest held frame's command buffer still reads. At
+depth 1 it keeps only the previous frame. That is 2 frames by default and at
+most 4. With `meta=0`,
+mc ignores the depth and forwards each frame immediately after submission.
 
 With `meta=0` this instance attaches no new motion data; motion data an earlier
 `pelorus_mc_vulkan=meta=1` attached passes through on the frame and stays
@@ -187,10 +201,12 @@ Grid allocation failed (%s). Skipping GPU motion handoff for this frame.
 At verbose log level the filters print these counters at shutdown.
 
 ```text
-pelorus_mc_vulkan: frames=N host_waits=W
+pelorus_mc_vulkan: frames=N host_waits=W max_pending=P
 pelorus_denoise_vulkan: frames=N host_waits=W gpu_mv_handoffs=H mv_fallbacks=F
 ```
 
+`P` is the peak number of submitted frames awaiting emission. It is zero
+for an empty input and one for any nonempty `meta=0` run.
 `H` counts frames that used GPU buffers and `F` counts attempts to use side
 data. Each filter's `W` counts explicit readback waits (`ff_vk_exec_wait`).
 Exec reuse and teardown can still block with `W=0`.
@@ -292,9 +308,11 @@ coverage remains with #167.
 Subgroup reduction speed is guarded on recorded devices by
 `ffmpeg-patches/test/mc-gain-smoke.py`
 ([ADR-0256](../adr/0256-mc-sad-gain-wall-time-threshold.md)). On Arc A380
-(ANV), the subgroup reduction is slower than the tree (#602). The runner binds
-recorded ratios to the exact bsize=8/32 workload through `workload_sha256` and
-skips a known driver mismatch as inconclusive before timing. Its GPU-free
+(ANV), the subgroup reduction is slower than the tree (#602). The runner
+pins `async_depth=1` to match the synchronous readback used for the timing
+records. It binds recorded ratios to the exact bsize=8/32 workload through
+`workload_sha256` and skips a known driver mismatch as inconclusive before
+timing. Its GPU-free
 `--self-test` covers workload binding, driver checks, explicit enumeration end
 markers, cap errors and covariance-aware ratio uncertainty. `--make-record`
 validates rounded JSON lines before emission and fails if none survive; the
@@ -307,14 +325,14 @@ taken with the 4× predictor error and is superseded by the table above.
 
 ```bash
 ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk \
-  -hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan -extra_hw_frames 4 -i in.mkv \
+  -hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan -extra_hw_frames 5 -i in.mkv \
   -vf "pelorus_mc_vulkan=bsize=16:search=24:meta=1,pelorus_denoise_vulkan=mc=1" \
   -c:v hevc_vulkan -qp 28 out.mkv
 ```
 
 Verified on an RTX 4090 (exit code 0, 120 frames, no `hwdownload`, no CUDA hop).
-`mc` keeps 1 frame and `denoise` keeps `prev=3` (default), hence
-`-extra_hw_frames 4` ([frames the filters keep](../usage/ffmpeg.md#frames-the-filters-keep--extra_hw_frames)).
+`mc` keeps 2 frames at the default depth and `denoise` keeps `prev=3` (default),
+hence `-extra_hw_frames 5` ([frames the filters keep](../usage/ffmpeg.md#frames-the-filters-keep--extra_hw_frames)).
 
 NVENC zero-copy path (NVDEC → Vulkan → NVENC): with the derived Vulkan device
 (`vulkan=vk@cu`), `mc` with denoise passes all 120 frames without CUDA errors
@@ -323,7 +341,7 @@ NVENC zero-copy path (NVDEC → Vulkan → NVENC): with the derived Vulkan devic
 ```bash
 # Verified on an RTX 4090, exit code 0, NVDEC, 120 frames.
 ffmpeg -init_hw_device cuda=cu:0 -init_hw_device vulkan=vk@cu -filter_hw_device vk \
-       -hwaccel cuda -hwaccel_device cu -hwaccel_output_format cuda -extra_hw_frames 4 -i in.mkv \
+       -hwaccel cuda -hwaccel_device cu -hwaccel_output_format cuda -extra_hw_frames 5 -i in.mkv \
        -vf "hwupload,pelorus_mc_vulkan=meta=1,pelorus_denoise_vulkan=prev=3:mc=1,hwupload=derive_device=cuda" \
        -c:v hevc_nvenc -cq 28 out.mkv
 ```

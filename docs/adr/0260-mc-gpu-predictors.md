@@ -20,7 +20,7 @@ Every frame of `pelorus_mc_vulkan`, even with `meta=0`, submitted a compute comm
 5. The search reads `gpred` from binding 6 instead of push constants; the push block shrinks from 40 to 32 bytes.
 6. The reduction uses a fixed-order int32 quotient/remainder fold of 256 partials with no atomics, matching the host `lround` form; the arithmetic model is checked by `scripts/test-mc-pred-arith.py`.
 7. Grids above `PEL_MC_PRED_MAX_BLOCKS` (2^26; largest real grid 16384×16384 at bsize 8 = 2^22) are refused with `AVERROR(EINVAL)` and a log line.
-8. `meta=0` skips the host-read barrier, the explicit post-submit wait and the copy. `meta=1` still waits once per frame for the side data. With `meta=0` the host can still block in `ff_vk_exec_start` when it reuses an exec context whose last submission is unfinished, and uninit drains pending work.
+8. `meta=0` skips the host-read barrier, the explicit post-submit wait and the copy. With `meta=1`, mc defers the wait and readback until the oldest submitted frame is due for output (3B-3). With `meta=0` the host can still block in `ff_vk_exec_start` when it reuses an exec context whose last submission is unfinished, and uninit drains pending work.
 9. Frame ordering needs no per-frame host wait: frame N+1's exec waits on the timeline semaphore of its reference frame, frame N, which frame N's exec signals when it completes, after its predictor dispatch.
 10. Each mc exec holds its own references to the five search and predictor buffers and, when packing, both output grids (`ff_vk_exec_add_dep_buf`, ref 1). It releases them when the exec context is reused, waited, or freed.
 11. Hand motion and confidence to an adjacent `pelorus_denoise_vulkan=mc=1` on the same queue family in GPU buffers. Keep frame side data as the fallback described in [3B-2](#3b-2--hand-motion-and-confidence-to-denoise-on-the-gpu).
@@ -46,7 +46,7 @@ FFmpeg n9.0.2 has no internal or opaque frame side-data type. API users own `AVF
 
 **Registration.** Both filters initialize their compute exec pools during output configuration, before mc creates its shaders on frame one. `mc_config_output` records the queue family index. With `mc=1`, `pelorus_denoise_vulkan_config_output` checks the input filter name before accessing `PelorusMcPrefix` and registers only if the indices match. A `static_assert` pins the offset of `handoff` in `vf_pelorus_mc_vulkan.c`.
 
-**Packing.** Only a registered consumer adds `pelorus_mc_pack.comp.glsl` after the predictors. The host pushes three uint32 values in order (`grid_cols`, `grid_rows`, `bsize`). Each invocation checks both column and row bounds before indexing either grid. Mc publishes both `DEVICE_LOCAL` buffers after submission with either `meta` setting.
+**Packing.** Only a registered consumer adds `pelorus_mc_pack.comp.glsl` after the predictors. The host pushes three uint32 values in order (`grid_cols`, `grid_rows`, `bsize`). Each invocation checks both column and row bounds before indexing either grid. Mc publishes both `DEVICE_LOCAL` buffers when it emits the frame with either `meta` setting.
 
 Mc disables the handoff for the instance on setup failure and skips only the affected frame's pack pass on grid allocation failure. Both paths preserve frame delivery and `meta=1` side data, with one warning per mc instance (`%s` is the FFmpeg error).
 
@@ -63,11 +63,26 @@ Grid allocation failed (%s). Skipping GPU motion handoff for this frame.
 
 Revisit the ring if upstream FFmpeg adds an internal or opaque side-data type or a reviewer rejects access to another filter's private state.
 
+## 3B-3 — Deferred `meta=1` readback
+
+With `meta=1`, `mc_vulkan_activate` submits a search before finishing the oldest frame in a FIFO. The `async_depth` option counts submitted frames awaiting emission. It defaults to 2, so the next search can run while the host prepares side data for the previous frame. The reference advances at submission. Each entry owns its input, search buffers and optional handoff grids and records the exec context, grid dimensions, block size and block count for that submission.
+
+| Alternative | Decision |
+| --- | --- |
+| Wait immediately after each submission. | Keep this behaviour at `async_depth=1` for callers that need zero added latency. It prevents the host from submitting the next search before readback. |
+| Wait on the frame's timeline semaphore. | A later submission can advance the frame's semaphore value when it uses that frame as a reference. Waiting on the current value can therefore wait for work beyond the search. Saving the original signal values would duplicate tracking already provided by the exec fence. |
+| Wait on the held frame's exec fence. | Choose this fence because it identifies the submission that wrote the mapped buffers. `ff_vk_exec_wait` also releases the exec's dependencies while the FIFO retains the buffers needed for the copy. |
+| Emit early and attach side data later. | This is impossible because the frame must carry its side data before `ff_filter_frame` transfers ownership downstream. |
+
+`pel_vk_init_compute_exec` allocates 4 exec contexts per compute queue (`pelorus_vulkan_input.h`). FFmpeg n9.0.2 hands them out in round-robin order and resets a context's fence at the next start (`libavutil/vulkan.c:568-595`). Limiting the FIFO to 4 entries ensures that mc waits on the oldest fence before that slot can be reused, even with one queue. `mc_config_output` rejects a smaller pool with `AVERROR_BUG`.
+
+A depth of D adds D minus 1 frames of latency. Between submissions mc keeps D distinct input frames: the D minus 1 held frames, of which the newest is also the next reference, and the reference frame that the oldest held frame's command buffer still reads. At depth 1 that is only the previous frame. A held frame is also the reference of the next search, which advances its timeline semaphore, so a downstream filter that reads the frame waits for that search on the GPU as well. With `meta=0` it ignores the depth and emits immediately. In both modes `mc_finish_oldest` publishes handoff entries in output order with the current link sequence. On input status, mc drains the FIFO before forwarding the status and its timestamp. On teardown, it frees the exec pool before releasing any remaining FIFO entries.
+
 ## Consequences
 
 - **Positive**: `meta=0` eliminates the per-frame host wait, copy, and barrier (exec-context reuse can still block, decision 8). The host oracle `pel_mc_build_predictors` stays as the mc-stats fast test reference; `ffmpeg-patches/test/mc-predictor-ab.py` checks on a device that every frame's Pelorus blob is byte-identical to a build of master without the pass.
 - **Negative**: the predictor pass adds one dispatch and a compute barrier per frame. With `meta=0` this replaces the host-read barrier. A registered denoise consumer adds a pack dispatch and two output buffers per frame. In-flight execs pin frames up to the exec pool size, so fixed decoder pools may need `-extra_hw_frames` (zero-copy audit G8 in [research 0172](../research/0172-zero-copy-audit.md)).
-- **Neutral**: only 3B-3 (deferred `meta=1` readback) remains open in this sequence.
+- **Neutral**: deferred readback changes when the host waits. Each `meta=1` output still requires the same motion and confidence data. `ffmpeg-patches/test/mc-readback-ab.py` compares the output rows and blobs against depth 1.
 
 ## References
 
