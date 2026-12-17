@@ -10,6 +10,15 @@ describes the stack as it was when the entry was written: patch counts,
 first entry below (22 patches on the shared FFmpeg fix series, number 0021
 retired).
 
+## 2026-12-16 — mc to denoise GPU handoff (ADR-0260, 3B-2, regenerates 0003, 0007, 0014, 0015, 0017, 0018)
+
+- **Base**: unchanged (`n9.0.2`, shared series `v0.5.0`).
+- **Patches**: 0003 installs `libavfilter/pelorus_mc_handoff.h` with the consumer so denoise can build before mc. During output configuration, `mc_config_output` publishes the compute queue family and `pelorus_denoise_vulkan_config_output` registers a direct `mc=1` consumer only on that family. 0007 adds `libavfilter/vulkan/pelorus_mc_pack.comp.glsl` and the line `OBJS-$(CONFIG_PELORUS_MC_VULKAN_FILTER) += vulkan/pelorus_mc_pack.comp.spv.o` in `libavfilter/vulkan/Makefile`. Only Makefile index lines and hunk context change in 0014, 0015, 0017 and 0018.
+- **Behaviour**: mc packs both grids after the predictors only for a registered consumer. With mc `meta=0` the direct chain skips motion readback. Another input, a queue family mismatch or a ring miss selects the side-data path with one warning per denoise instance.
+- **Rebase-sensitive**: keep the input-name check before the private-context cast and the `PelorusMcPrefix` offset `static_assert` in 0007. Both execs must depend on the same frame for timeline ordering. The handoff pool must retain its own context and device reference until the last buffer is freed (`ffmpeg-patches/AGENTS.md` invariant 17).
+- **Interop**: unchanged (`PEL_SEC_MOTION` and `PEL_SEC_MOTION_CONF`, ABI 1.6).
+- **Checks**: run `mc-pack-arith` and `shader-pelorus_mc_pack-compile`, compare frames with `ffmpeg-patches/test/mc-denoise-handoff-ab.py` and soak `mc_handoff` and `mc_fallback` on lavapipe ([research 0109](research/0109-mc-gpu-predictors.md)).
+
 ## Unreleased — mc predictors on the GPU (ADR-0260; regenerates 0007, 0014, 0015, 0017, 0018)
 
 - **Base**: unchanged (`n9.0.2`, shared series `v0.5.0`).

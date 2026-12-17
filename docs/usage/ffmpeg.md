@@ -145,6 +145,13 @@ the derived device passes all 120 frames on all 9 measured chains:
 | `pelorus_deband_vulkan,pelorus_deband_vulkan` | fails at frame 32 (`CUDA_ERROR_INVALID_VALUE`, exit 187) | passes (120 frames) |
 | `pelorus_grain_estimate_vulkan=strength=2.0,pelorus_denoise_vulkan=strength=0.4` | fails at frame 33 (`CUDA_ERROR_INVALID_VALUE`, exit 187) | passes (120 frames) |
 
+The measured mc and denoise chain above keeps mc's `meta=1`. With
+`pelorus_denoise_vulkan=mc=1` directly after `pelorus_mc_vulkan`, the two
+filters now share motion and confidence buffers on the GPU. Use mc's `meta=0`
+to skip motion readback. Only side-data consumers need mc's `meta=1`, including
+NVENC ME hints, `pelorus_scenecut`, downstream `pelorus_analyze_vulkan` when
+using motion, vmafx and motion export through `-udu_sei 1`.
+
 Behind NVDEC on the separate device, a single Pelorus writing filter (deband,
 aa, `mc` + deband) passed 3000 frames, but a single stock `gblur_vulkan` fails at
 frame 33, so the old one-writing-filter rule is not a safe guide. The defect is in
@@ -271,6 +278,12 @@ ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk \
        -c:v hevc_vulkan -qp 28 out.mkv
 ```
 
+The two filters here are direct neighbours. Denoise takes the GPU buffers
+even with mc's `meta=1`. Set mc's `meta=0` if no other stage needs motion
+side data. Inserting any filter between them makes denoise a side-data
+consumer, so keep mc's `meta=1` in that case. A missing handoff entry also
+triggers the [side-data fallback and warning](../metrics/denoise.md#motion-input-with-mc1).
+
 Here `pelorus_denoise_vulkan` runs at its default `meta=0`. Each command buffer
 holds its input and output frames until reuse, with four command buffers per
 compute queue. At `prev=3`, each reads the current input and the three before
@@ -324,12 +337,11 @@ ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk -i input.mkv \
 denoise removes it. AV1 consumers can re-synthesize grain from the emitted native
 frame params; the HEVC `pelorus_fgs` BSF instead requires a static model supplied
 manually through its AVOptions and does not read those frame params inline.
-`pelorus_mc_vulkan` is a pass-through producer: with `meta=1` it emits per-block
-motion and confidence fields. `pelorus_denoise_vulkan=mc=1` consumes them for a
-confidence-gated temporal warp, while the optional NVENC
-`NV_ENC_EXTERNAL_ME_HINT` consumer uses the motion field as an encode-search
-hint. AVOptions: `bsize` (block edge, default 16), `search` (radius, default 24),
-`meta`.
+`pelorus_mc_vulkan` passes the frame through and hands per-block motion and
+confidence buffers directly to denoise for its temporal warp. This works
+with `meta=0`. The `meta=1` shown here also exports the motion field for
+side-data consumers such as NVENC's `NV_ENC_EXTERNAL_ME_HINT`. The search
+defaults are a block edge of 16 (`bsize`) and a radius of 24 (`search`).
 
 Each stage runs in VRAM; the Pelorus side-data blob accumulates sections and
 rides every frame to the encoder.

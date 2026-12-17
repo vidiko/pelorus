@@ -1,0 +1,1 @@
+- `pelorus_mc_vulkan` now passes motion and confidence grids directly to an adjacent `pelorus_denoise_vulkan=mc=1` on the GPU. Set mc's `meta=0` to skip motion readback. With an intervening filter, keep `meta=1` for side data. Denoise warns once per instance on fallback ([ADR-0260](docs/adr/0260-mc-gpu-predictors.md), [#109](https://github.com/VMAFx/pelorus/issues/109)).

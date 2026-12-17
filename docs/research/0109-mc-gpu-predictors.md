@@ -14,7 +14,7 @@ Can the next-frame search predictors be computed on the GPU so the host never re
 
 ## FFmpeg API facts
 
-- **Exec reference**: each exec holds its own reference to the five buffers via `ff_vk_exec_add_dep_buf` (ref 1); the reference is released when the exec context is reused, waited, or freed. This is how frame N's predictor dispatch coexists with frame N+1's search in the pool without a host-ordered release.
+- **Exec reference**: each mc exec retains the five search and predictor buffers via `ff_vk_exec_add_dep_buf` (ref 1) plus the two grids when packing for denoise. It releases them when the exec context is reused, waited, or freed. This is how frame N's predictor dispatch coexists with frame N+1's search in the pool without a host-ordered release.
 - **Semaphore ordering**: frame N+1 waits on the reference frame's timeline semaphore, which frame N's exec signals when it completes, after its predictor dispatch. No host wait is needed to establish this ordering.
 
 ## Bounds
@@ -46,3 +46,56 @@ Planted defect: `q2_to_pel()` truncating negative values instead of rounding the
 - Planted in the canonical shader, it fails `scripts/test-mc-pred-arith.py` ("shader q2_to_pel() changed").
 
 Validation on lavapipe (Khronos validation layer, `ffmpeg-patches/test/vulkan-lavapipe-filters.sh`): the default mode passes every filter at 320x180 and 1280x720 with no VUID, and `--soak` passes `mc`, `mc_meta0` and `mc_denoise` at 300 and 3000 frames with no VUID and at most 1984 KiB maxrss growth (bound 16 MiB). `mc_meta0` attaches no side data, as intended.
+
+## 3B-2 — GPU motion handoff to denoise
+
+### Choosing a carrier
+
+FFmpeg n9.0.2 defines no internal or opaque frame side-data type. `AVFrame.opaque_ref` belongs to API users and `private_ref` must be NULL on leaving the library (`libavutil/frame.h:779-804`). Adding a Pelorus `AV_FRAME_DATA` type would fork libavutil's public enum. Keeping only the side-data route would retain mc's per-frame readback wait and denoise's CPU repack.
+
+[ADR-0260](../adr/0260-mc-gpu-predictors.md) chooses a ring in mc's private context for direct neighbours (controller decision `pelorus-109-3b2-gpu-carrier`, paraphrased, 2026-12-16). Revisit if FFmpeg gains an internal or opaque side-data type or a reviewer rejects sharing private filter state.
+
+With `mc=1`, denoise registers through `PelorusMcPrefix` only for an immediate `pelorus_mc_vulkan` input on the same compute queue family. A different input, a queue family mismatch or a frame without a usable entry triggers a `PEL_SEC_MOTION` lookup. Denoise warns once per instance and uses same-coordinate taps if the side data lacks a usable motion and confidence pair (`vf_pelorus_denoise_vulkan.c`, `denoise_take_motion` and `denoise_setup_buffers`).
+
+With `lookahead=1`, mc can publish two pairs of `DEVICE_LOCAL` buffers before denoise processes the first frame. Duplicate references can share both the `AVVkFrame` pointer and PTS, including `AV_NOPTS_VALUE`. Mc numbers every frame it sends from zero. Denoise counts every frame it consumes on that same link and saves the sequence with the held frame through the EOF flush.
+
+The ring holds up to 16 entries. `pel_mc_take` releases both buffers of each older entry, including any stranded by an earlier error. At the requested sequence it transfers the buffers only if the frame pointer and PTS also match. Otherwise it releases them and reports a miss. The scan stops before any later sequence, preserving FIFO order (`ffmpeg-patches/files/pelorus_mc_handoff.h:147-183`).
+
+### Lifetime and ordering
+
+- `avfilter_graph_free` starts with `graph->filters[0]` (`libavfilter/avfiltergraph.c:119-138`). Denoise can still hold an exec reference after mc is gone. The pooled `FFVkBuffer` free callback dereferences the pool's opaque `FFVulkanContext` (`libavutil/vulkan.c:1264-1291`), so borrowing mc's context would leave a dangling pointer. The pool owns a heap context and a device reference until its free callback runs after the last buffer in either teardown order. If pack shader setup fails after allocation, `pel_mc_pool_init` returns early on retry to preserve the existing pool and allocator (`pelorus_mc_handoff.h:104-131`).
+- FFmpeg sets `hwctx` during output configuration (`libavfilter/vulkan_filter.c:163-168,209-225`). At that point both filters call `pel_vk_init_compute_exec`, which selects the compute family with `ff_vk_qf_find`. Mc publishes `s->qf->idx` in `mc_config_output`. Denoise compares it with its own index in `pelorus_denoise_vulkan_config_output` before registering. The buffers use `VK_SHARING_MODE_EXCLUSIVE` (`libavutil/vulkan.c:1063`), so limiting access to one family avoids a queue family ownership transfer.
+- Mc adds its input frame as a dependency and signals its timeline semaphore after the pack dispatch. Denoise adds that same frame as `cur` and waits on the GPU (`vf_pelorus_mc_vulkan.c:618-621`, `vf_pelorus_denoise_vulkan.c:649-652`). `ff_vk_exec_add_dep_frame` records the wait and signal values and `ff_vk_exec_submit` advances the timeline (`libavutil/vulkan.c:859-874,937-940,956-971`).
+- `host_waits` counts explicit `ff_vk_exec_wait` calls for readback. Reusing an unfinished slot in `ff_vk_exec_start` and draining at teardown can still block. Issue #666 remains open. An error after start and before submit can leave the slot's fence reset, so the next start on that slot waits forever.
+
+### Pack arithmetic
+
+Only a registered consumer adds `pelorus_mc_pack.comp.glsl` after the predictor pass. `mc_init_pack_shader` reserves 12 bytes and `mc_record_pack` pushes three uint32 values in order (`grid_cols`, `grid_rows`, `bsize`). The shader rejects columns and rows outside the grid before computing a linear index. It clamps each Q2 component to signed 16 bits and packs x low and y high, matching the host repack for binding 6. Binding 7 takes one confidence value per 32-bit word (`vulkan/pelorus_mc_pack.comp.glsl`, `vf_pelorus_denoise_vulkan.c:579-589`).
+
+For `scale = 256 × bsize²`, integer rounding of `255 × (scale − 10 × SAD) / scale` must reproduce the double operations in `mc_alloc_conf_grid` (`vf_pelorus_mc_vulkan.c:434-451`). At `SAD / scale` of 7/100 and 7/300 the double results fall just below the exact halves 76.5 and 195.5. Subtracting one from the rounding numerator only at those ties restores the host result.
+
+The fast test `mc-pack-arith` (`scripts/test-mc-pack-arith.py`) checks every `bsize` from 8 through 32 and every SAD through saturation. All larger SADs return zero before multiplication, including the two highest uint32 values checked explicitly. Its self-test rejects 11 planted defects, including a missing row guard and mismatched push constants. The fast test `shader-pelorus_mc_pack-compile` compiles the shipped shader.
+
+### Handoff A/B method
+
+The verbose shutdown lines distinguish a GPU handoff from a side-data lookup (`vf_pelorus_mc_vulkan.c:1160-1161`, `vf_pelorus_denoise_vulkan.c:1119-1122`).
+
+```text
+pelorus_mc_vulkan: frames=N host_waits=W
+pelorus_denoise_vulkan: frames=N host_waits=W gpu_mv_handoffs=H mv_fallbacks=F
+```
+
+`ffmpeg-patches/test/mc-denoise-handoff-ab.py` compares the direct `meta=0` chain with `meta=1` followed by `null` to force side data on the same build. It requires byte-identical frame pixels by `framemd5`, one warning on the reference path and mc `host_waits=0` on the direct path. Every frame must take the GPU handoff with no fallback, because mc fills the ring for every frame, the first included. The 16 cases cross 1080p and 2160p, block sizes 16 and 32, runs of 1 and 8 frames, and denoise `lookahead=0` and `lookahead=1` (`mc-denoise-handoff-ab.py:23-25`). With `lookahead=1` denoise holds each frame while mc publishes the next one, so those cases exercise the sequence lookup. The lavapipe soak rows are `mc_handoff` and `mc_fallback` (`ffmpeg-patches/test/vulkan-lavapipe-filters.sh:60-61`).
+
+### Results
+
+Measured 2026-12-17 after the switch to sequence-based lookup and the pack-failure fallback, with one build from the full series replay of this branch (`ffmpeg-patches/test/build-and-run.sh`, exit 0, MC_GAIN_SKIP naming the stale driver records of the mc gain smoke). The replay compiled against Vulkan-Headers 1.4.363: the host's 1.4.370 no longer defines `VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME`, which FFmpeg n9.0.2 `libavutil/hwcontext_vulkan.c` uses. Earlier rounds passed the eight `lookahead=0` cases on all four devices: before the review fixes on 2026-12-16 and after them on 2026-12-17. `mc-denoise-handoff-ab.py` passed all 16 cases on each device: byte-identical frames between the handoff and the side-data path, mc `host_waits=0`, a GPU handoff on every frame with no fallback, and one fallback warning on the `null` chain.
+
+| Device | Driver | Cases | Log sha256 |
+| --- | --- | --- | --- |
+| NVIDIA GeForce RTX 4090 | NVIDIA 620.85.02 | 16/16 | `72dbe3e4c0ae` |
+| Intel Arc A380 (DG2) | Mesa 26.3.2 ANV | 16/16 | `2366c29d61b4` |
+| AMD Raphael iGPU (RADV) | Mesa 26.3.2 RADV | 16/16 | `1e629dc8f90c` |
+| llvmpipe (lavapipe) | Mesa 26.2.5, LLVM 23.1.3 | 16/16 | `45096064cb17` |
+
+The logs are kept in the maintainer's local evidence store (`.workingdir/evidence/109-3b2/ab-*-r5.log`); rerun the tool with `--ffmpeg` on a replay build to reproduce them.

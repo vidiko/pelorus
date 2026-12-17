@@ -1157,6 +1157,16 @@ test('mc-predictor-ab-self-test',
      workdir: meson.project_source_root(),
      suite: 'fast')
 
+# GPU motion handoff vs side-data path A/B (ADR-0260 3B-2): the self-test
+# plants one defect per rule; the device A/B needs a replay build and runs
+# by hand.
+test('mc-denoise-handoff-ab-self-test',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'ffmpeg-patches' / 'test' / 'mc-denoise-handoff-ab.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     suite: 'fast')
+
 # The hardware rows of vulkan-format-matrix.sh decode the analyze maps with
 # analyze-maps-check.py; --self-test plants one defect per reader rule and
 # requires each to be rejected.
@@ -1183,6 +1193,13 @@ test('denoise-accumulator-bounds',
 test('mc-pred-arith',
      python_prog,
      args: ['-I', meson.project_source_root() / 'scripts' / 'test-mc-pred-arith.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     suite: 'fast')
+
+test('mc-pack-arith',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'test-mc-pack-arith.py',
             '--self-test'],
      workdir: meson.project_source_root(),
      suite: 'fast')
