@@ -84,4 +84,13 @@ pelorus_denoise_vulkan: frames=N host_waits=W gpu_mv_handoffs=H mv_fallbacks=F
 
 ### Results
 
-Results: pending judge measurement (A/B on lavapipe and RTX 4090).
+Measured 2026-12-16 with one build from the full series replay of this branch (`ffmpeg-patches/test/build-and-run.sh`, exit 0, MC_GAIN_SKIP naming the stale driver records of the mc gain smoke). `mc-denoise-handoff-ab.py` passed all eight cases on each device: byte-identical frames between the handoff and the side-data path, mc `host_waits=0`, a GPU handoff on every frame with no fallback, and one fallback warning on the `null` chain.
+
+| Device | Driver | Cases | Log sha256 |
+| --- | --- | --- | --- |
+| NVIDIA GeForce RTX 4090 | NVIDIA 620.85.02 | 8/8 | `736c21ef149f` |
+| Intel Arc A380 (DG2) | Mesa 26.3.2 ANV | 8/8 | `7429fc065753` |
+| AMD Raphael iGPU (RADV) | Mesa 26.3.2 RADV | 8/8 | `fafe9178d622` |
+| llvmpipe (lavapipe) | Mesa 26.2.5, LLVM 23.1.3 | 8/8 | `daae11587142` |
+
+The logs are kept in the maintainer's local evidence store (`.workingdir/evidence/109-3b2/ab-*-r1c.log`); rerun the tool with `--ffmpeg` on a replay build to reproduce them.
