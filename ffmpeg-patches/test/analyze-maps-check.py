@@ -77,45 +77,22 @@ def uncobs(enc):
 def payload_hex(lines, index, form):
     """Payload digits of the "User Data=" line at `index`, or None without one.
     showinfo prints the payload one byte per log call, so a message of another
-    FFmpeg thread can land inside it. That message follows the digits on their
-    line, and the rest continues on later lines with the same context prefix,
-    until the line break that showinfo prints after the payload. The image's
-    own total_size must confirm a joined payload; a carrier has none in clear."""
+    FFmpeg thread can land inside it. Nothing in the log frames such a message:
+    one that starts with hex characters can replace lost payload digits at the
+    same length, and the blob carries no checksum to tell. A payload split by
+    another message is therefore refused, and the comparison fails instead of
+    reading substituted bytes; only a message after the last byte is allowed,
+    when the digits before it already hold the image's whole total_size."""
     match = re.match(r"(.*?)User Data=([0-9a-f]*)(.*)$", lines[index])
     if not match:
         return None
-    prefix, digits, foreign = match.groups()
+    digits, foreign = match.group(2), match.group(3)
     if not foreign.strip():
         return digits
-    if not prefix or form != "blob":
+    if form != "blob" or len(digits) < 32:
         return None
-    parts = [digits]
-    for line in lines[index + 1 :]:
-        if PELORUS_UUID in line or CARRIER_UUID in line:
-            return None
-        if not line.startswith(prefix):
-            continue
-        part, foreign = re.match(r"([0-9a-f]*)(.*)$", line[len(prefix) :]).groups()
-        parts.append(part)
-        if not foreign.strip():
-            return join_payload(parts)
-    return None
-
-
-def join_payload(parts):
-    """The parts of a split payload joined to exactly total_size bytes, or None.
-    A message that starts with hex letters or digits adds them to the part
-    before it, and nothing but total_size can tell them from payload digits.
-    A reader that trims to total_size can hide a lost or an extra byte, so a
-    join of any other length is refused. Length is the only guard: when the
-    message's hex characters exactly replace lost digits, the join has the
-    right length and a wrong payload. That payload differs from the true one
-    unless the lost digits equal those characters, so the comparison fails."""
-    joined = "".join(parts)
-    if len(parts[0]) < 32:
-        return None
-    want = 2 * struct.unpack("<I", bytes.fromhex(joined[24:32]))[0]
-    return joined if len(joined) == want else None
+    want = 2 * struct.unpack("<I", bytes.fromhex(digits[24:32]))[0]
+    return digits if len(digits) == want else None
 
 
 def blobs_from_log(text, forms=None):
@@ -405,18 +382,24 @@ def split_payload_cases(ctx, digits):
 
 
 def split_payload_whole(ctx, digits):
-    """Split payloads that join back to total_size bytes."""
+    """A message after the last byte leaves the payload whole."""
+    return (("a message after the last byte", digits + "Output #0\n" + ctx, True),)
+
+
+def split_payload_damaged(ctx, digits):
+    """Split payloads that a reader must refuse: nothing frames the message."""
+    lost = "ab" if digits[40:42] != "ab" else "cd"
     return (
         (
-            "one message",
+            "one message in mid-payload",
             digits[:40]
             + "EOF while reading input\n[in#0 @ 0x2] done\n"
             + ctx
             + digits[40:],
-            True,
+            False,
         ),
         (
-            "two messages",
+            "two messages in mid-payload",
             digits[:40]
             + "Output #0\n"
             + ctx
@@ -424,14 +407,23 @@ def split_payload_whole(ctx, digits):
             + "[x @ 0x2] y\n"
             + ctx
             + digits[60:],
-            True,
+            False,
         ),
-        ("a message after the last byte", digits + "Output #0\n" + ctx, True),
-    )
+        (
+            "hex letters that replace a lost byte at equal length",
+            digits[:40] + lost + " x\n" + ctx + digits[42:],
+            False,
+        ),
+        (
+            "a hex-led message after the last byte",
+            digits + "de x\n" + ctx,
+            False,
+        ),
+    ) + split_payload_lost(ctx, digits)
 
 
-def split_payload_damaged(ctx, digits):
-    """Split payloads that a reader must refuse."""
+def split_payload_lost(ctx, digits):
+    """Split payloads with lost, extra or out-of-place digits, all refused."""
     return (
         ("a lost byte", digits[:40] + "EOF\n" + ctx + digits[42:], False),
         (
@@ -481,20 +473,12 @@ def split_payload_damaged(ctx, digits):
 
 
 def self_test_split_payload(good):
-    """A payload split by other threads' messages is read whole; a damaged one is
-    refused, or, at equal length, read as a payload that differs from the true one."""
+    """A payload split by another thread's message is refused; one followed by a
+    message after its last byte is read whole."""
     ctx, digits = "[Parsed_showinfo_5 @ 0x1] ", good.hex()
     head = "%sUUID=%s\n%sUser Data=" % (ctx, PELORUS_UUID, ctx)
     tail = "\n%s\n%scolor_range:unknown\n" % (ctx, ctx)
     failures = []
-    # Recorded limit: "ab" replaces a lost byte at equal length (the docstring).
-    lost = "ab" if digits[40:42] != "ab" else "cd"
-    body = digits[:40] + lost + " x\n" + ctx + digits[42:]
-    got = blobs_from_log(head + body + tail)
-    if len(got) != 1 or got[0] == good or len(got[0]) != len(good):
-        failures.append(
-            "split payload, equal-length hex join: expected a wrong payload"
-        )
     for label, body, whole in split_payload_cases(ctx, digits):
         if blobs_from_log(head + body + tail) != ([good] if whole else []):
             failures.append(
