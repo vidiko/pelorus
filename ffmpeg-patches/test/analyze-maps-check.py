@@ -90,12 +90,12 @@ def payload_hex(lines, index, form):
     if not prefix or form != "blob":
         return None
     parts = [digits]
-    for line in lines[index + 1:]:
+    for line in lines[index + 1 :]:
         if PELORUS_UUID in line or CARRIER_UUID in line:
             return None
         if not line.startswith(prefix):
             continue
-        part, foreign = re.match(r"([0-9a-f]*)(.*)$", line[len(prefix):]).groups()
+        part, foreign = re.match(r"([0-9a-f]*)(.*)$", line[len(prefix) :]).groups()
         parts.append(part)
         if not foreign.strip():
             return join_payload(parts)
@@ -405,21 +405,58 @@ def self_test_split_payload(good):
     head = "%sUUID=%s\n%sUser Data=" % (ctx, PELORUS_UUID, ctx)
     tail = "\n%s\n%scolor_range:unknown\n" % (ctx, ctx)
     cases = (
-        ("one message", digits[:40] + "EOF while reading input\n[in#0 @ 0x2] done\n" + ctx + digits[40:], True),
-        ("two messages", digits[:40] + "Output #0\n" + ctx + digits[40:60] + "[x @ 0x2] y\n" + ctx + digits[60:], True),
-        ("a message that starts with a hex digit", digits[:40] + "f: x\n" + ctx + digits[40:], True),
-        ("a message that starts with hex letters", digits[:40] + "decoder x\n" + ctx + digits[40:], True),
+        (
+            "one message",
+            digits[:40]
+            + "EOF while reading input\n[in#0 @ 0x2] done\n"
+            + ctx
+            + digits[40:],
+            True,
+        ),
+        (
+            "two messages",
+            digits[:40]
+            + "Output #0\n"
+            + ctx
+            + digits[40:60]
+            + "[x @ 0x2] y\n"
+            + ctx
+            + digits[60:],
+            True,
+        ),
+        (
+            "a message that starts with a hex digit",
+            digits[:40] + "f: x\n" + ctx + digits[40:],
+            True,
+        ),
+        (
+            "a message that starts with hex letters",
+            digits[:40] + "decoder x\n" + ctx + digits[40:],
+            True,
+        ),
         ("a message after the last byte", digits + "Output #0\n" + ctx, True),
         ("a lost byte", digits[:40] + "EOF\n" + ctx + digits[42:], False),
         ("a payload that never continues", digits[:40] + "EOF", False),
         ("a split inside the header", digits[:20] + "EOF\n" + ctx + digits[20:], False),
-        ("two messages, one with hex letters", digits[:40] + "decoder\n" + ctx + digits[40:60] + "EOF\n" + ctx
-         + digits[60:], False),
+        (
+            "two messages, one with hex letters",
+            digits[:40]
+            + "decoder\n"
+            + ctx
+            + digits[40:60]
+            + "EOF\n"
+            + ctx
+            + digits[60:],
+            False,
+        ),
     )
     failures = []
     for label, body, whole in cases:
         if blobs_from_log(head + body + tail) != ([good] if whole else []):
-            failures.append("split payload, %s: expected %s" % (label, "whole" if whole else "refused"))
+            failures.append(
+                "split payload, %s: expected %s"
+                % (label, "whole" if whole else "refused")
+            )
     return failures
 
 

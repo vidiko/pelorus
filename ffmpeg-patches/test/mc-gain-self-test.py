@@ -444,7 +444,9 @@ def regression_cases(runner: ModuleType, record: dict, folder: Path) -> list[tup
 def check_depth(runner: ModuleType) -> None:
     """Keep both measured arms synchronous and the passthrough arm free of mc."""
     for size in (8, 32):
-        if f"pelorus_mc_vulkan=bsize={size}:async_depth=1" not in runner.chain(size).split(","):
+        if f"pelorus_mc_vulkan=bsize={size}:async_depth=1" not in runner.chain(
+            size
+        ).split(","):
             raise AssertionError(f"bsize={size} must use async_depth=1")
     if "pelorus_mc_vulkan" in runner.chain(None):
         raise AssertionError("passthrough arm contains mc")

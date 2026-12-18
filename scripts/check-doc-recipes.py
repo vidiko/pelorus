@@ -183,7 +183,9 @@ def required_frames(command, consts):
     if opts is not None:
         # meta=1: depth - 1 held frames plus the reference frame of the oldest one.
         # FFmpeg refuses a depth outside 1..max, so a wrong value must not lower the need.
-        depth = min(max(int_opt(opts, "async_depth", consts["mc_default"]), 1), consts["mc_max"])
+        depth = min(
+            max(int_opt(opts, "async_depth", consts["mc_default"]), 1), consts["mc_max"]
+        )
         need += depth if int_opt(opts, "meta", 1) else 1
     opts = filter_options(command, "pelorus_denoise_vulkan")
     if opts is not None:
@@ -239,7 +241,8 @@ def check_table(path, text, consts, off):
         "pelorus_mc_vulkan": (consts["mc_default"], consts["mc_max"]),
         "pelorus_denoise_vulkan": (
             consts["denoise_prev_default"] + consts["denoise_lookahead_default"],
-            consts["denoise_prev_max"] + consts["denoise_lookahead_max"]),
+            consts["denoise_prev_max"] + consts["denoise_lookahead_max"],
+        ),
     }
     seen = set()
     for i in range(start + 1, len(lines)):
@@ -365,9 +368,11 @@ def report(findings):
 FAKE_HEADER = "#define PEL_DENOISE_MAX_PREV 4\n"
 FAKE_DENOISE = ('{"prev", "d", OFFSET(n_prev), AV_OPT_TYPE_INT, {.i64 = 3}, 0, PEL_DENOISE_MAX_PREV, FLAGS},\n'
                 '{"lookahead", "d", OFFSET(lookahead), AV_OPT_TYPE_INT, {.i64 = 0}, 0, 1, FLAGS},\n')
-FAKE_MC = ('#define PEL_MC_MAX_ASYNC_DEPTH 4\n'
-           '    AVFrame *prev;\n    /* a 1-deep ring */\n    clone = av_frame_clone(in);\n'
-           '{"async_depth", "d", OFFSET(async_depth), AV_OPT_TYPE_INT, {.i64 = 2}, 1, PEL_MC_MAX_ASYNC_DEPTH, FLAGS},\n')
+FAKE_MC = (
+    "#define PEL_MC_MAX_ASYNC_DEPTH 4\n"
+    "    AVFrame *prev;\n    /* a 1-deep ring */\n    clone = av_frame_clone(in);\n"
+    '{"async_depth", "d", OFFSET(async_depth), AV_OPT_TYPE_INT, {.i64 = 2}, 1, PEL_MC_MAX_ASYNC_DEPTH, FLAGS},\n'
+)
 
 
 def fence(*body):
@@ -376,60 +381,148 @@ def fence(*body):
 
 def case_table(mc, mc_max, dn_def, dn_max):
     """Build a retained-frame table with independent default and maximum values."""
-    return (TABLE_MARK + "\n\n| Filter | Default | Maximum |\n| --- | --- | --- |\n"
-            "| `pelorus_mc_vulkan` | %d | %d |\n| `pelorus_denoise_vulkan` | %d | %d |\n"
-            % (mc, mc_max, dn_def, dn_max))
+    return (
+        TABLE_MARK + "\n\n| Filter | Default | Maximum |\n| --- | --- | --- |\n"
+        "| `pelorus_mc_vulkan` | %d | %d |\n| `pelorus_denoise_vulkan` | %d | %d |\n"
+        % (mc, mc_max, dn_def, dn_max)
+    )
 
 
 # (name, document text, expected (line, rule) or None for a clean document)
 def self_cases():
     """Pair valid recipes with planted table and frame-budget errors."""
+    return self_cases_encoder() + self_cases_retention() + self_cases_frames()
+
+
+def self_cases_encoder():
+    """Recipes that place hwdownload before hardware, software and unknown encoders."""
     nv = "ffmpeg -i in.mkv \\\n  -vf \"hwupload,pelorus_deband_vulkan,hwdownload,format=p010le\" \\\n  -c:v hevc_nvenc out.mkv"
     return [
-        ("hardware encoder with hwdownload", "# t\n\n" + fence(nv), (5, "hw-hwdownload")),
-        ("hardware encoder, one-line quoted continuation",
-         fence('ffmpeg -vf "hwupload,', '  pelorus_deband_vulkan,hwdownload" -c:v h264_qsv o.mkv'),
-         (3, "hw-hwdownload")),
-        ("hardware encoder behind an env assignment",
-         fence('LIBVA_DRIVER_NAME=iHD ffmpeg -vf "hwdownload" -c:v hevc_vaapi o.mkv'),
-         (2, "hw-hwdownload")),
-        ("software encoder, hwdownload unlabelled",
-         fence('ffmpeg -vf "hwdownload,format=yuv420p" -c:v libsvtav1 o.mkv'), (2, "sw-label")),
-        ("software encoder, hwdownload labelled inherent",
-         fence("# hwdownload is inherent: libsvtav1 takes system-memory frames",
-               'ffmpeg -vf "hwdownload,format=yuv420p" -c:v libsvtav1 o.mkv'), None),
-        ("hardware encoder without hwdownload",
-         fence('ffmpeg -vf "pelorus_deband_vulkan,hwmap=derive_device=vaapi" -c:v h264_vaapi o.mkv'), None),
-        ("unclassified encoder with hwdownload",
-         fence('ffmpeg -vf "hwdownload" -c:v mystery_enc o.mkv'), (2, "unknown-encoder")),
-        ("retained table disagrees with the source (mc)", case_table(1, 4, 3, 5), (5, "retained-table")),
-        ("retained table disagrees with the source (denoise maximum)", case_table(2, 4, 3, 4),
-         (6, "retained-table")),
+        (
+            "hardware encoder with hwdownload",
+            "# t\n\n" + fence(nv),
+            (5, "hw-hwdownload"),
+        ),
+        (
+            "hardware encoder, one-line quoted continuation",
+            fence(
+                'ffmpeg -vf "hwupload,',
+                '  pelorus_deband_vulkan,hwdownload" -c:v h264_qsv o.mkv',
+            ),
+            (3, "hw-hwdownload"),
+        ),
+        (
+            "hardware encoder behind an env assignment",
+            fence(
+                'LIBVA_DRIVER_NAME=iHD ffmpeg -vf "hwdownload" -c:v hevc_vaapi o.mkv'
+            ),
+            (2, "hw-hwdownload"),
+        ),
+        (
+            "software encoder, hwdownload unlabelled",
+            fence('ffmpeg -vf "hwdownload,format=yuv420p" -c:v libsvtav1 o.mkv'),
+            (2, "sw-label"),
+        ),
+        (
+            "software encoder, hwdownload labelled inherent",
+            fence(
+                "# hwdownload is inherent: libsvtav1 takes system-memory frames",
+                'ffmpeg -vf "hwdownload,format=yuv420p" -c:v libsvtav1 o.mkv',
+            ),
+            None,
+        ),
+        (
+            "hardware encoder without hwdownload",
+            fence(
+                'ffmpeg -vf "pelorus_deband_vulkan,hwmap=derive_device=vaapi" -c:v h264_vaapi o.mkv'
+            ),
+            None,
+        ),
+        (
+            "unclassified encoder with hwdownload",
+            fence('ffmpeg -vf "hwdownload" -c:v mystery_enc o.mkv'),
+            (2, "unknown-encoder"),
+        ),
+    ]
+
+
+def self_cases_retention():
+    """Retained-frame tables and -extra_hw_frames budgets against the source bounds."""
+    return [
+        (
+            "retained table disagrees with the source (mc)",
+            case_table(1, 4, 3, 5),
+            (5, "retained-table"),
+        ),
+        (
+            "retained table disagrees with the source (denoise maximum)",
+            case_table(2, 4, 3, 4),
+            (6, "retained-table"),
+        ),
         ("retained table matches the source", case_table(2, 4, 3, 5), None),
         ("stale mc maximum", case_table(2, 3, 3, 5), (5, "retained-table")),
-        ("mc default exceeds one frame",
-         fence('ffmpeg -extra_hw_frames 1 -i in.mkv -vf "pelorus_mc_vulkan" o.mkv'),
-         (2, "extra-hw-frames")),
-        ("mc explicit depth exceeds pool",
-         fence('ffmpeg -extra_hw_frames 3 -i in.mkv -vf "pelorus_mc_vulkan=async_depth=4" o.mkv'),
-         (2, "extra-hw-frames")),
-        ("mc without readback ignores depth",
-         fence('ffmpeg -extra_hw_frames 1 -i in.mkv -vf "pelorus_mc_vulkan=meta=0:async_depth=4" o.mkv'), None),
-        ("mc synchronous readback",
-         fence('ffmpeg -extra_hw_frames 1 -i in.mkv -vf "pelorus_mc_vulkan=async_depth=1" o.mkv'), None),
-        ("mc depth below the option range still needs a frame",
-         fence('ffmpeg -hwaccel cuda -i in.mkv -vf "pelorus_mc_vulkan=async_depth=0" -c:v hevc_nvenc o.mkv'),
-         (2, "extra-hw-frames")),
-        ("hardware decode, mc, no -extra_hw_frames",
-         fence('ffmpeg -hwaccel cuda -i in.mkv -vf "pelorus_mc_vulkan" -c:v hevc_nvenc o.mkv'),
-         (2, "extra-hw-frames")),
-        ("-extra_hw_frames below denoise prev + lookahead",
-         fence('ffmpeg -hwaccel vaapi -extra_hw_frames 3 -i in.mkv '
-               '-vf "pelorus_denoise_vulkan=prev=4:lookahead=1" -c:v hevc_vaapi o.mkv'),
-         (2, "extra-hw-frames")),
-        ("-extra_hw_frames covers mc + denoise",
-         fence('ffmpeg -hwaccel vaapi -extra_hw_frames 5 -i in.mkv '
-               '-vf "pelorus_mc_vulkan,pelorus_denoise_vulkan=prev=3" -c:v hevc_vaapi o.mkv'), None),
+        (
+            "mc default exceeds one frame",
+            fence('ffmpeg -extra_hw_frames 1 -i in.mkv -vf "pelorus_mc_vulkan" o.mkv'),
+            (2, "extra-hw-frames"),
+        ),
+    ]
+
+
+def self_cases_frames():
+    """-extra_hw_frames budgets for mc and denoise recipes."""
+    return [
+        (
+            "mc explicit depth exceeds pool",
+            fence(
+                'ffmpeg -extra_hw_frames 3 -i in.mkv -vf "pelorus_mc_vulkan=async_depth=4" o.mkv'
+            ),
+            (2, "extra-hw-frames"),
+        ),
+        (
+            "mc without readback ignores depth",
+            fence(
+                'ffmpeg -extra_hw_frames 1 -i in.mkv -vf "pelorus_mc_vulkan=meta=0:async_depth=4" o.mkv'
+            ),
+            None,
+        ),
+        (
+            "mc synchronous readback",
+            fence(
+                'ffmpeg -extra_hw_frames 1 -i in.mkv -vf "pelorus_mc_vulkan=async_depth=1" o.mkv'
+            ),
+            None,
+        ),
+        (
+            "mc depth below the option range still needs a frame",
+            fence(
+                'ffmpeg -hwaccel cuda -i in.mkv -vf "pelorus_mc_vulkan=async_depth=0" -c:v hevc_nvenc o.mkv'
+            ),
+            (2, "extra-hw-frames"),
+        ),
+        (
+            "hardware decode, mc, no -extra_hw_frames",
+            fence(
+                'ffmpeg -hwaccel cuda -i in.mkv -vf "pelorus_mc_vulkan" -c:v hevc_nvenc o.mkv'
+            ),
+            (2, "extra-hw-frames"),
+        ),
+        (
+            "-extra_hw_frames below denoise prev + lookahead",
+            fence(
+                "ffmpeg -hwaccel vaapi -extra_hw_frames 3 -i in.mkv "
+                '-vf "pelorus_denoise_vulkan=prev=4:lookahead=1" -c:v hevc_vaapi o.mkv'
+            ),
+            (2, "extra-hw-frames"),
+        ),
+        (
+            "-extra_hw_frames covers mc + denoise",
+            fence(
+                "ffmpeg -hwaccel vaapi -extra_hw_frames 5 -i in.mkv "
+                '-vf "pelorus_mc_vulkan,pelorus_denoise_vulkan=prev=3" -c:v hevc_vaapi o.mkv'
+            ),
+            None,
+        ),
     ]
 
 
@@ -437,8 +530,12 @@ def self_test():
     """Exercise all recipe diagnostics with each matching rule enabled and disabled."""
     failures = 0
     consts = {
-        "mc_default": 2, "mc_max": 4, "denoise_prev_default": 3, "denoise_prev_max": 4,
-        "denoise_lookahead_default": 0, "denoise_lookahead_max": 1,
+        "mc_default": 2,
+        "mc_max": 4,
+        "denoise_prev_default": 3,
+        "denoise_prev_max": 4,
+        "denoise_lookahead_default": 0,
+        "denoise_lookahead_max": 1,
     }
     for name, text, expect in self_cases():
         got = check_recipes("t.md", text, consts, ()) + check_table("t.md", text, consts, ())
@@ -499,44 +596,73 @@ def self_test_constants():
         except GateError as exc:
             print("self-test FAIL: constants from a well-formed tree: %s" % exc)
             return 1
-        if got != {"mc_default": 2, "mc_max": 4, "denoise_prev_default": 3, "denoise_prev_max": 4,
-                   "denoise_lookahead_default": 0, "denoise_lookahead_max": 1}:
+        if got != {
+            "mc_default": 2,
+            "mc_max": 4,
+            "denoise_prev_default": 3,
+            "denoise_prev_max": 4,
+            "denoise_lookahead_default": 0,
+            "denoise_lookahead_max": 1,
+        }:
             failures += 1
             print("self-test FAIL: constants parsed as %s" % got)
-        for label, rel, body in (
-                ("a missing depth option", MC_SRC, FAKE_MC.replace('"async_depth"', '"other"')),
-                ("an undefined depth maximum", MC_SRC, FAKE_MC.split("\n", 1)[1]),
-                ("a ring added to mc", MC_SRC, FAKE_MC + "AVFrame *ring[2];\n"),
-                ("a missing lookahead option", DENOISE_SRC, FAKE_DENOISE.splitlines()[0] + "\n"),
-                ("a missing header constant", DENOISE_HEADER, "\n")):
-            saved = (root / rel).read_text(encoding="utf-8")
-            (root / rel).write_text(body, encoding="utf-8")
-            try:
-                load_constants(root)
-                failures += 1
-                print("self-test FAIL: %s was not refused" % label)
-            except GateError:
-                # Expected: invalid recipe constants must be refused.
-                pass
-            (root / rel).write_text(saved, encoding="utf-8")
-        (root / MC_SRC).unlink()
+        failures += self_test_broken_sources(root)
+    return failures + self_test_disable_arg()
+
+
+def self_test_broken_sources(root):
+    """Refuse each malformed or missing source of the retention bounds."""
+    failures = 0
+    for label, rel, body in (
+        (
+            "a missing depth option",
+            MC_SRC,
+            FAKE_MC.replace('"async_depth"', '"other"'),
+        ),
+        ("an undefined depth maximum", MC_SRC, FAKE_MC.split("\n", 1)[1]),
+        ("a ring added to mc", MC_SRC, FAKE_MC + "AVFrame *ring[2];\n"),
+        (
+            "a missing lookahead option",
+            DENOISE_SRC,
+            FAKE_DENOISE.splitlines()[0] + "\n",
+        ),
+        ("a missing header constant", DENOISE_HEADER, "\n"),
+    ):
+        saved = (root / rel).read_text(encoding="utf-8")
+        (root / rel).write_text(body, encoding="utf-8")
         try:
             load_constants(root)
             failures += 1
-            print("self-test FAIL: a missing source was not refused")
+            print("self-test FAIL: %s was not refused" % label)
         except GateError:
-            # Expected: missing source file must raise GateError.
+            # Expected: invalid recipe constants must be refused.
             pass
-        try:
-            parse_args(["--disable"])
-        except SystemExit as exc:
-            if exc.code != 2:
-                failures += 1
-                print("self-test FAIL: missing --disable value: want exit 2, got %d" % exc.code)
-        else:
-            failures += 1
-            print("self-test FAIL: missing --disable value: did not exit")
+        (root / rel).write_text(saved, encoding="utf-8")
+    (root / MC_SRC).unlink()
+    try:
+        load_constants(root)
+        failures += 1
+        print("self-test FAIL: a missing source was not refused")
+    except GateError:
+        # Expected: missing source file must raise GateError.
+        pass
     return failures
+
+
+def self_test_disable_arg():
+    """A --disable without its value must exit 2."""
+    try:
+        parse_args(["--disable"])
+    except SystemExit as exc:
+        if exc.code != 2:
+            print(
+                "self-test FAIL: missing --disable value: want exit 2, got %d"
+                % exc.code
+            )
+            return 1
+        return 0
+    print("self-test FAIL: missing --disable value: did not exit")
+    return 1
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

@@ -75,7 +75,7 @@ def compare(base: Run, candidate: Run, case: Case, depth: int) -> None:
 def run_case(binary: Path, device: int, case: Case) -> None:
     """Reuse the depth-one reference for every candidate in this case."""
     base = handoff.run_filter(predictor, binary, argv_for(device, case, 1))
-    for depth in ((2, 3, 4) if case.lookahead is None else (4,)):
+    for depth in (2, 3, 4) if case.lookahead is None else (4,):
         candidate = handoff.run_filter(predictor, binary, argv_for(device, case, depth))
         try:
             compare(base, candidate, case, depth)
