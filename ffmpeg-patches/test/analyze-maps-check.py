@@ -77,22 +77,27 @@ def uncobs(enc):
 def payload_hex(lines, index, form):
     """Payload digits of the "User Data=" line at `index`, or None without one.
     showinfo prints the payload one byte per log call, so a message of another
-    FFmpeg thread can land inside it. Nothing in the log frames such a message:
-    one that starts with hex characters can replace lost payload digits at the
-    same length, and the blob carries no checksum to tell. A payload split by
-    another message is therefore refused, and the comparison fails instead of
-    reading substituted bytes; only a message after the last byte is allowed,
-    when the digits before it already hold the image's whole total_size."""
+    FFmpeg thread can land inside it, and nothing in the log frames such a
+    message: hex characters it starts with read as payload digits, and the blob
+    carries no checksum. A payload is therefore read only when nothing else
+    shares its line, its digits are whole bytes (and, for a blob, exactly its
+    total_size), and the next line with its showinfo prefix is the empty line
+    showinfo prints after every side data, so no digits were continued there.
+    Anything else is refused, and the comparison fails instead of reading
+    substituted bytes."""
     match = re.match(r"(.*?)User Data=([0-9a-f]*)(.*)$", lines[index])
     if not match:
         return None
-    digits, foreign = match.group(2), match.group(3)
-    if not foreign.strip():
-        return digits
-    if form != "blob" or len(digits) < 32:
+    prefix, digits, foreign = match.groups()
+    if foreign.strip() or len(digits) % 2:
         return None
-    want = 2 * struct.unpack("<I", bytes.fromhex(digits[24:32]))[0]
-    return digits if len(digits) == want else None
+    if form == "blob" and (
+        len(digits) < 32
+        or len(digits) != 2 * struct.unpack("<I", bytes.fromhex(digits[24:32]))[0]
+    ):
+        return None
+    after = (line for line in lines[index + 1 :] if line.startswith(prefix))
+    return digits if next(after, "x")[len(prefix) :].strip() == "" else None
 
 
 def blobs_from_log(text, forms=None):
@@ -326,24 +331,46 @@ def cobs(data):
 
 def as_log(image, carrier=False):
     uuid, data = (CARRIER_UUID, cobs(image)) if carrier else (PELORUS_UUID, image)
-    return ("[Parsed_showinfo_5 @ 0x1] side data - User Data Unregistered SEI message: "
-            "UUID=%s\n[Parsed_showinfo_5 @ 0x1] User Data=%s\n" % (uuid, data.hex()))
+    return (
+        "[Parsed_showinfo_5 @ 0x1] side data - User Data Unregistered SEI message: "
+        "UUID=%s\n[Parsed_showinfo_5 @ 0x1] User Data=%s\n"
+        "[Parsed_showinfo_5 @ 0x1] \n" % (uuid, data.hex())
+    )
 
 
 def carrier_self_test(good):
     """The carrier form decodes to the same image; corrupt stuffing is refused."""
     failures, forms = [], []
-    if blobs_from_log(as_log(good, carrier=True), forms) != [good] or forms != ["carrier"]:
+    if blobs_from_log(as_log(good, carrier=True), forms) != [good] or forms != [
+        "carrier"
+    ]:
         failures.append("carrier form of a valid blob not decoded to the blob")
+    odd = as_log(good, carrier=True).replace(
+        cobs(good).hex() + "\n", cobs(good).hex() + "0\n"
+    )
+    try:
+        refused = blobs_from_log(odd) == []
+    except ValueError:
+        refused = False
+    if not refused:
+        failures.append("carrier with an odd hex digit not refused")
     if cobs(bytes(range(1, 255))) != b"\xff" + bytes(range(1, 255)):
         failures.append("cobs: a final full block got an empty block after it")
     enc = cobs(good)
-    for label, bad in (("zero byte in the carrier", enc[:5] + b"\x00" + enc[6:]),
-                       ("block past the end of the carrier", enc + b"\x09"),
-                       ("empty block after a final full block",
-                        b"\xff" + bytes(range(1, 255)) + b"\x01")):
+    for label, bad in (
+        ("zero byte in the carrier", enc[:5] + b"\x00" + enc[6:]),
+        ("block past the end of the carrier", enc + b"\x09"),
+        (
+            "empty block after a final full block",
+            b"\xff" + bytes(range(1, 255)) + b"\x01",
+        ),
+    ):
         try:
-            blobs_from_log("UUID=%s\nUser Data=%s\n" % (CARRIER_UUID, bad.hex()))
+            ctx = "[Parsed_showinfo_5 @ 0x1] "
+            blobs_from_log(
+                "%sUUID=%s\n%sUser Data=%s\n%s\n"
+                % (ctx, CARRIER_UUID, ctx, bad.hex(), ctx)
+            )
         except MapError:
             continue
         failures.append("planted defect accepted: " + label)
@@ -382,8 +409,8 @@ def split_payload_cases(ctx, digits):
 
 
 def split_payload_whole(ctx, digits):
-    """A message after the last byte leaves the payload whole."""
-    return (("a message after the last byte", digits + "Output #0\n" + ctx, True),)
+    """The payload alone on its line, followed by showinfo's empty line."""
+    return (("no message", digits, True),)
 
 
 def split_payload_damaged(ctx, digits):
@@ -417,6 +444,24 @@ def split_payload_damaged(ctx, digits):
         (
             "a hex-led message after the last byte",
             digits + "de x\n" + ctx,
+            False,
+        ),
+        ("a message after the last byte", digits + "Output #0\n" + ctx, False),
+        (
+            "hex letters that replace the last byte",
+            digits[:-2] + "de x\n" + ctx + digits[-2:],
+            False,
+        ),
+        (
+            "an all-hex message in mid-payload",
+            digits[:40] + "dead\n" + ctx + digits[40:],
+            False,
+        ),
+        ("an all-hex message after the last byte", digits + "dead", False),
+        ("an odd hex digit after the last byte", digits + "dea", False),
+        (
+            "an all-hex message replacing the last two bytes, tail continued",
+            digits[:-4] + "dead\n" + ctx + digits[-4:],
             False,
         ),
     ) + split_payload_lost(ctx, digits)

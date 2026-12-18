@@ -87,7 +87,7 @@ def self_test() -> None:
     """Require each planted defect to trigger its own diagnostic."""
     rows = [f"0, {i}, {i}, 1, 16, " + str(i) * 32 + "\n" for i in range(2)]
     output = "".join(rows)
-    blobs = [b"first", b"second"]
+    blobs = [predictor.toy_blob(b"first"), predictor.toy_blob(b"second")]
     mc = "pelorus_mc_vulkan: frames=2 host_waits=2 max_pending=2\n"
     dn = "pelorus_denoise_vulkan: frames=2 host_waits=0 gpu_mv_handoffs=2 mv_fallbacks=0\n"
     log = predictor.canned_log(blobs) + mc + dn

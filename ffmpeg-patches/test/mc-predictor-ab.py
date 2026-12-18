@@ -131,8 +131,15 @@ def run_case(
     return compare(blobs[0], blobs[1], frames)
 
 
+def toy_blob(head: bytes) -> bytes:
+    """`head` (at most 12 bytes) padded to a 16-byte image whose total_size
+    field (bytes 12-15) holds 16, so the log reader's length check accepts it."""
+    return head.ljust(12, b"\0") + (16).to_bytes(4, "little")
+
+
 def canned_log(blobs: list[bytes], foreign: bool = False, orphan: bool = False) -> str:
-    """A showinfo-shaped log holding `blobs`, optionally with noise lines."""
+    """A showinfo-shaped log holding `blobs`, optionally with noise lines;
+    each payload ends with the empty line showinfo prints after side data."""
     lines = []
     if orphan:
         lines.append("[Parsed_showinfo_3 @ 0x1] User Data=00ff")
@@ -142,16 +149,18 @@ def canned_log(blobs: list[bytes], foreign: bool = False, orphan: bool = False) 
                 "[Parsed_showinfo_3 @ 0x1] UUID=00000000-0000-0000-0000-000000000000"
             )
             lines.append("[Parsed_showinfo_3 @ 0x1] User Data=ffff")
+            lines.append("[Parsed_showinfo_3 @ 0x1] ")
         lines.append(f"[Parsed_showinfo_3 @ 0x1] UUID={PELORUS_UUID}")
         lines.append(f"[Parsed_showinfo_3 @ 0x1] User Data={blob.hex()}")
+        lines.append("[Parsed_showinfo_3 @ 0x1] ")
     return "\n".join(lines) + "\n"
 
 
 def self_test() -> int:
     """Canned logs only: no GPU, no FFmpeg."""
-    frames = [bytes([i, 1, 2, 3, 4, 5]) for i in range(3)]
+    frames = [toy_blob(bytes([i, 1, 2, 3, 4, 5])) for i in range(3)]
     changed = list(frames)
-    changed[1] = bytes([1, 1, 2, 3, 9, 5])
+    changed[1] = toy_blob(bytes([1, 1, 2, 3, 9, 5]))
     expect = [
         ("equal pair", compare(frames, list(frames), 3), None),
         (
