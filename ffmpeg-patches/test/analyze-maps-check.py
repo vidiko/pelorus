@@ -74,6 +74,10 @@ def uncobs(enc):
     return bytes(out)
 
 
+# av_log's context prefix: "[<filter> @ <address>] ", with an optional level tag.
+LOG_CONTEXT_RE = re.compile(r"\[[^\[\]]+ @ (?:0x)?[0-9a-fA-F]+\] (?:\[[a-z]+\] )?")
+
+
 def payload_hex(lines, index, form):
     """Payload digits of the "User Data=" line at `index`, or None without one.
     showinfo prints the payload one byte per log call, so a message of another
@@ -84,12 +88,15 @@ def payload_hex(lines, index, form):
     total_size), and the next line with its showinfo prefix is the empty line
     showinfo prints after every side data, so no digits were continued there.
     Anything else is refused, and the comparison fails instead of reading
-    substituted bytes."""
+    substituted bytes. The text before "User Data=" must be a log context, such
+    as "[Parsed_showinfo_5 @ 0x1] ", so a message without a newline in front
+    of it cannot hide the continuation, and a log that ends before showinfo's
+    empty line is refused too."""
     match = re.match(r"(.*?)User Data=([0-9a-f]*)(.*)$", lines[index])
     if not match:
         return None
     prefix, digits, foreign = match.groups()
-    if foreign.strip() or len(digits) % 2:
+    if foreign.strip() or len(digits) % 2 or not LOG_CONTEXT_RE.fullmatch(prefix):
         return None
     if form == "blob" and (
         len(digits) < 32
@@ -97,7 +104,8 @@ def payload_hex(lines, index, form):
     ):
         return None
     after = (line for line in lines[index + 1 :] if line.startswith(prefix))
-    return digits if next(after, "x")[len(prefix) :].strip() == "" else None
+    end = next(after, None)
+    return digits if end is not None and end[len(prefix) :].strip() == "" else None
 
 
 def blobs_from_log(text, forms=None):
@@ -107,16 +115,19 @@ def blobs_from_log(text, forms=None):
     blobs, pending = [], None
     lines = text.splitlines()
     for index, line in enumerate(lines):
-        if PELORUS_UUID in line or CARRIER_UUID in line:
-            pending = "blob" if PELORUS_UUID in line else "carrier"
+        if "UUID=" in line:
+            known = PELORUS_UUID in line or CARRIER_UUID in line
+            pending = ("blob" if PELORUS_UUID in line else "carrier") if known else None
             continue
-        digits = payload_hex(lines, index, pending) if pending else None
+        form = pending
+        digits = payload_hex(lines, index, form) if form else None
+        if "User Data=" in line:
+            pending = None
         if digits is not None:
             data = bytes.fromhex(digits)
-            blobs.append(uncobs(data) if pending == "carrier" else data)
+            blobs.append(uncobs(data) if form == "carrier" else data)
             if forms is not None:
-                forms.append(pending)
-            pending = None
+                forms.append(form)
             if len(blobs) >= MAX_BLOBS:
                 break
     return blobs
@@ -517,13 +528,74 @@ def split_payload_lost(ctx, digits):
     )
 
 
+def payload_framing_cases(ctx, digits, good):
+    """Framing cases as (label, log, blobs wanted); see payload_framing_failures."""
+    uuid = "%sUUID=%s\n" % (ctx, PELORUS_UUID)
+    end = ctx + "\n"
+    whole = ctx + "User Data=" + digits + "\n"
+    swapped = digits[:-8] + "deadbeef\n"
+    return (
+        ("log ends after the payload", uuid + whole, []),
+        (
+            "message without a newline before User Data=",
+            uuid + "[q] msgUser Data=" + swapped + "[q] " + digits[-8:] + "\n" + end,
+            [],
+        ),
+        ("User Data= with no log context", uuid + "User Data=" + swapped + "\n", []),
+        ("short blob payload", uuid + ctx + "User Data=abcd\n" + end, []),
+        (
+            "carrier payload continued on the next line",
+            "%sUUID=%s\n%sUser Data=%s\n%s%s\n%s"
+            % (ctx, CARRIER_UUID, ctx, digits[:40], ctx, digits[40:], end),
+            [],
+        ),
+        (
+            "payload after a foreign UUID",
+            uuid + ctx + "UUID=00000000-0000-0000-0000-000000000000\n" + whole + end,
+            [],
+        ),
+        (
+            "refused payload, then one with no UUID",
+            uuid + ctx + "User Data=" + digits + " x\n" + end + whole + end,
+            [],
+        ),
+        (
+            "progress line before the empty line",
+            uuid
+            + whole
+            + "frame=    1 fps=0.0 q=-0.0 size=N/A time=00:00:00.04\n"
+            + end,
+            [good],
+        ),
+    )
+
+
+def payload_framing_failures(good):
+    """Logs whose framing hides where the payload ends, or stale UUIDs: refused.
+    A line without the context between the payload and the empty line is not
+    the payload's and leaves it whole."""
+    cases = payload_framing_cases("[Parsed_showinfo_5 @ 0x1] ", good.hex(), good)
+    failures = []
+    for label, log, want in cases:
+        try:
+            got = blobs_from_log(log)
+        except (ValueError, struct.error, MapError) as exc:
+            got = "raised %s" % type(exc).__name__
+        if got != want:
+            failures.append(
+                "payload framing, %s: expected %s"
+                % (label, "whole" if want else "refused")
+            )
+    return failures
+
+
 def self_test_split_payload(good):
     """A payload split by another thread's message is refused; one followed by a
     message after its last byte is read whole."""
     ctx, digits = "[Parsed_showinfo_5 @ 0x1] ", good.hex()
     head = "%sUUID=%s\n%sUser Data=" % (ctx, PELORUS_UUID, ctx)
     tail = "\n%s\n%scolor_range:unknown\n" % (ctx, ctx)
-    failures = []
+    failures = payload_framing_failures(good)
     for label, body, whole in split_payload_cases(ctx, digits):
         if blobs_from_log(head + body + tail) != ([good] if whole else []):
             failures.append(
