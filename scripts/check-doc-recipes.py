@@ -85,13 +85,22 @@ def classify(encoder):
 
 
 def strip_comment(line):
-    """Drop a trailing shell comment that is outside double quotes."""
-    quoted = False
+    """Drop a trailing shell comment: a ``#`` that starts a word outside quotes.
+    A backslash outside single quotes escapes the next character, as in sh."""
+    quote, escaped, word_start = "", False, True
     for i, ch in enumerate(line):
-        if ch == '"':
-            quoted = not quoted
-        elif ch == "#" and not quoted and (i == 0 or line[i - 1].isspace()):
+        if escaped:
+            escaped, word_start = False, False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote, word_start = ch, False
+        elif ch == "#" and word_start:
             return line[:i]
+        else:
+            word_start = ch.isspace()
     return line
 
 
@@ -128,7 +137,7 @@ def parse_block(lines, start, end):
             k += 1
             continue
         if "#" in raw and not raw.lstrip().startswith("#"):
-            tail = raw[len(strip_comment(raw)):]
+            tail = raw[len(strip_comment(raw)) :]
             if tail.strip().startswith("#"):
                 comments.append(tail.strip()[1:])
         if not is_ffmpeg_start(raw):
@@ -194,6 +203,17 @@ def filter_instances(command, name):
                     % filt
                 )
             found.append(instance_options(name, value))
+    # Every place the name appears once quotes, escapes and whitespace are gone
+    # must be an instance read above; otherwise a form the reader does not know
+    # hides a filter, and the gate refuses rather than count it as absent. The
+    # count is of plain substrings: removing whitespace joins words, so a name
+    # also refuses a longer word that contains it, such as a file name.
+    seen = re.sub(r"[\s\\'\"]", "", command).count(name)
+    if seen != len(found):
+        raise GateError(
+            "%s appears %d time(s) but %d instance(s) were read; write each plainly"
+            % (name, seen, len(found))
+        )
     return found
 
 
@@ -660,13 +680,19 @@ def self_test():
         if expect is not None:
             # Proven check: with the rule switched off the same defect passes.
             off = (expect[1],)
-            quiet = check_recipes("t.md", text, consts, off) + check_table("t.md", text, consts, off)
+            quiet = check_recipes("t.md", text, consts, off) + check_table(
+                "t.md", text, consts, off
+            )
             if quiet:
                 failures += 1
-                print("self-test FAIL: %s: still reported with %s disabled" % (name, expect[1]))
+                print(
+                    "self-test FAIL: %s: still reported with %s disabled"
+                    % (name, expect[1])
+                )
     failures += self_test_exceptions()
     failures += self_test_constants()
     failures += self_test_unreadable_options()
+    failures += self_test_strip_comment()
     if failures:
         print("check-doc-recipes self-test: %d failure(s)" % failures)
         return 1
@@ -793,6 +819,11 @@ def self_test_unreadable_options():
         "pelorus_mc_\\\\vulkan=async_depth=4",
         "'pelorus_mc_vulkan'=async_depth=4",
         "null['a,b'];['a,b']pelorus_mc_vulkan=async_depth=4",
+        "null[a\\\\b];[a\\\\b]pelorus_mc_vulkan=async_depth=4",
+        # Only the hidden-name count refuses these two: a line continuation
+        # inside the name, and an escaped bracket that swallows the filter.
+        "pelorus_mc_vul kan=async_depth=4",
+        "metadata=key=a\\\\[b,pelorus_mc_vulkan=async_depth=4[out]",
         "pelorus_mc_vulkan=async_ depth=4",
         "pelorus_mc_vulkan=async_depth=4\" '",
     ):
@@ -804,6 +835,24 @@ def self_test_unreadable_options():
             # Expected: an unreadable option value must stop the gate.
             pass
     return failures + self_test_option_bounds()
+
+
+def self_test_strip_comment():
+    """A shell comment starts at an unquoted, unescaped # that begins a word."""
+    failures = 0
+    for line, want in (
+        ("ffmpeg -i a o.mkv # note", "ffmpeg -i a o.mkv "),
+        ("ffmpeg -vf metadata=key=a\\ #x,null o.mkv", None),
+        ("ffmpeg -vf 'drawtext=text=#1' o.mkv", None),
+        ("ffmpeg -vf 'drawtext=text= #1' o.mkv", None),
+        ('ffmpeg -vf "drawtext=text= #1" o.mkv', None),
+        ("ffmpeg -vf drawtext=text=a#1 o.mkv", None),
+    ):
+        got = strip_comment(line)
+        if got != (line if want is None else want):
+            failures += 1
+            print("self-test FAIL: strip_comment(%r) = %r" % (line, got))
+    return failures
 
 
 def self_test_option_bounds():
@@ -821,11 +870,11 @@ def self_test_option_bounds():
         ("pelorus_mc_vulkan='async_depth=4'", 4),
         ('"pelorus_mc_vulkan=meta=1: async_depth=4"', 4),
         ('"pelorus_denoise_vulkan = prev=4 : lookahead=1"', 5),
-        ('"xpelorus_mc_vulkan=async_depth=4"', 0),
+        ('"xpelorus_mc_vulkan=async_depth=4"', "refused"),
         ('"[a] pelorus_mc_vulkan@m=async_depth=3 [o];[o]null"', 3),
         ('"pelorus_mc_vulkan@a-b.c=async_depth=4"', 4),
         ('"pelorus_mc_vulkan@a=async_depth=1,pelorus_mc_vulkan@b=async_depth=4"', 5),
-        ('"pelorus_mc_vulkan_x=async_depth=4"', 0),
+        ('"pelorus_mc_vulkan_x=async_depth=4"', "refused"),
         ('"pelorus_denoise_vulkan=prev=1,pelorus_denoise_vulkan=prev=2"', 3),
         ('"null[a,b];[a,b]pelorus_mc_vulkan=async_depth=4[v]"', 4),
         ('"null[a;b];[a;b]pelorus_mc_vulkan=async_depth=4[v]"', 4),
