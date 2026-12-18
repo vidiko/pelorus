@@ -74,8 +74,9 @@ def uncobs(enc):
     return bytes(out)
 
 
-# av_log's context prefix: "[<filter> @ <address>] ", with an optional level tag.
-LOG_CONTEXT_RE = re.compile(r"\[[^\[\]]+ @ (?:0x)?[0-9a-fA-F]+\] (?:\[[a-z]+\] )?")
+# av_log's context prefix: "[<filter> @ <address>] " (group 1, the key of a
+# pending UUID), with an optional level tag.
+LOG_CONTEXT_RE = re.compile(r"(\[[^\[\]]+ @ (?:0x)?[0-9a-fA-F]+\] )(?:\[[a-z]+\] )?")
 
 
 def payload_hex(lines, index, form):
@@ -111,18 +112,24 @@ def payload_hex(lines, index, form):
 def blobs_from_log(text, forms=None):
     """Pelorus blob images (header onward) in the order showinfo printed them.
     A carrier payload is decoded; `forms`, when a list, receives "blob" or
-    "carrier" per image."""
-    blobs, pending = [], None
+    "carrier" per image. A payload belongs to the UUID line of its own log
+    context, so the line of another showinfo instance or thread is not read
+    for it; each "User Data=" line ends its context's pending UUID."""
+    blobs, pending = [], {}
     lines = text.splitlines()
     for index, line in enumerate(lines):
+        context = LOG_CONTEXT_RE.match(line)
+        if context is None:
+            continue
         if "UUID=" in line:
             known = PELORUS_UUID in line or CARRIER_UUID in line
-            pending = ("blob" if PELORUS_UUID in line else "carrier") if known else None
+            form = "blob" if PELORUS_UUID in line else "carrier"
+            pending[context.group(1)] = form if known else None
             continue
-        form = pending
+        if "User Data=" not in line:
+            continue
+        form = pending.pop(context.group(1), None)
         digits = payload_hex(lines, index, form) if form else None
-        if "User Data=" in line:
-            pending = None
         if digits is not None:
             data = bytes.fromhex(digits)
             blobs.append(uncobs(data) if form == "carrier" else data)
@@ -558,6 +565,42 @@ def payload_framing_cases(ctx, digits, good):
             "refused payload, then one with no UUID",
             uuid + ctx + "User Data=" + digits + " x\n" + end + whole + end,
             [],
+        ),
+    ) + payload_context_cases(ctx, digits, good)
+
+
+def payload_context_cases(ctx, digits, good):
+    """Framing cases of other log contexts, as payload_framing_cases."""
+    uuid = "%sUUID=%s\n" % (ctx, PELORUS_UUID)
+    end = ctx + "\n"
+    whole = ctx + "User Data=" + digits + "\n"
+    other = digits[:-2] + ("11" if digits[-2:] == "00" else "00")
+    return (
+        (
+            "message without a newline after the log context",
+            uuid
+            + ctx
+            + "[q] msgUser Data="
+            + other
+            + "\n"
+            + ctx
+            + "[q] msg\n"
+            + whole
+            + end,
+            [],
+        ),
+        (
+            "User Data= of another context",
+            uuid + "[zz @ 0x9] User Data=" + other + "\n[zz @ 0x9] \n" + whole + end,
+            [good],
+        ),
+        (
+            "level tag in the log context",
+            uuid.replace(ctx, ctx + "[info] ")
+            + whole.replace(ctx, ctx + "[info] ")
+            + ctx
+            + "[info] \n",
+            [good],
         ),
         (
             "progress line before the empty line",
