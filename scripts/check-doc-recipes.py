@@ -156,22 +156,51 @@ def find_line(nos, lines_text, needle):
     return nos[0]
 
 
-def filter_options(command, name):
-    """Option dict of the first ``name`` or ``name@id`` filter instance in
-    ``command``. A positional value is refused: the gate does not map it to an
-    option, and dropping it could hide the option that sets retention."""
-    m = re.search(re.escape(name) + r"(?:@\w+)?(?:=([^,\s\"'\[;]*))?", command)
-    if not m:
-        return None
+FILTER_STOP = ",;[]\\\"' \t\n"
+
+
+def filter_instances(command, name):
+    """Option dicts of every ``name`` or ``name@id`` instance in ``command``.
+    Refuse what the gate cannot read as FFmpeg would: a positional value (the
+    gate does not map positions to options), and a quote or backslash that
+    opens or escapes a value rather than closing the shell argument."""
+    found = []
+    pattern = (
+        r"(?<![\w@])"
+        + re.escape(name)
+        + r"(?!\w)(@[^="
+        + re.escape(FILTER_STOP)
+        + r"]*)?"
+    )
+    for m in re.finditer(pattern, command):
+        rest = command[m.end() :]
+        if not rest.startswith("="):
+            found.append({})
+            continue
+        end = next(
+            (i for i, c in enumerate(rest[1:]) if c in FILTER_STOP), len(rest) - 1
+        )
+        value, stop = rest[1 : end + 1], rest[end + 1 : end + 2]
+        if stop == "\\" or (stop in "'\"" and stop and value[-1:] in ("", "=", ":")):
+            raise GateError(
+                "%s: quoted or escaped options are not read; write them plainly"
+                % m.group(0)
+            )
+        found.append(instance_options(name, value))
+    return found
+
+
+def instance_options(name, value):
+    """Option dict of one filter instance's ``key=value:...`` string."""
     opts = {}
-    for item in (m.group(1) or "").split(":"):
+    for item in value.split(":"):
         if "=" in item:
             key, val = item.split("=", 1)
             opts[key] = val
         elif item:
             raise GateError(
                 "%s=%s: name each option; positional values are not read"
-                % (name, m.group(1))
+                % (name, value)
             )
     return opts
 
@@ -222,15 +251,14 @@ def int_opt(opts, key, default, limits=None):
 def required_frames(command, consts):
     """Frames the Pelorus filters in ``command`` keep, or 0 when none is used."""
     need = 0
-    opts = filter_options(command, "pelorus_mc_vulkan")
-    if opts is not None:
+    # Every instance holds its own frames; the sum bounds the pool from above.
+    for opts in filter_instances(command, "pelorus_mc_vulkan"):
         # meta=1: depth - 1 held frames plus the reference frame of the oldest one.
         # int_opt refuses a depth outside 1..max, as FFmpeg does.
         limits = (1, consts["mc_max"])
         depth = int_opt(opts, "async_depth", consts["mc_default"], limits)
         need += depth if bool_opt(opts, "meta", 1) else 1
-    opts = filter_options(command, "pelorus_denoise_vulkan")
-    if opts is not None:
+    for opts in filter_instances(command, "pelorus_denoise_vulkan"):
         limits = (0, consts["denoise_prev_max"])
         need += int_opt(opts, "prev", consts["denoise_prev_default"], limits)
         limits = (0, consts["denoise_lookahead_max"])
@@ -750,6 +778,8 @@ def self_test_unreadable_options():
         "pelorus_denoise_vulkan=prev=\u0663",
         "pelorus_mc_vulkan=16:24:1:4",
         "pelorus_denoise_vulkan@d=4:1",
+        "pelorus_mc_vulkan=meta='1'",
+        "pelorus_mc_vulkan=async_depth=4\\,",
     ):
         try:
             required_frames('-vf "%s"' % value, consts)
@@ -773,11 +803,15 @@ def self_test_option_bounds():
         ('"pelorus_denoise_vulkan@d=prev=4:lookahead=1"', 5),
         ("'pelorus_mc_vulkan=async_depth=4'", 4),
         ("'pelorus_mc_vulkan=meta=0:async_depth=4'", 1),
+        ("pelorus_mc_vulkan='async_depth=4'", "refused"),
+        ('"pelorus_mc_vulkan@a-b.c=async_depth=4"', 4),
+        ('"pelorus_mc_vulkan@a=async_depth=1,pelorus_mc_vulkan@b=async_depth=4"', 5),
+        ('"pelorus_mc_vulkan_x=async_depth=4"', 0),
     ):
         try:
             got = required_frames("-vf %s" % value, consts)
-        except GateError as exc:
-            got = "refused: %s" % exc
+        except GateError:
+            got = "refused"
         if got != want:
             failures += 1
             print("self-test FAIL: %s: want %s frame(s), got %s" % (value, want, got))
