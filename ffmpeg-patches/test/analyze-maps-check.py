@@ -107,8 +107,9 @@ def join_payload(parts):
     A message that starts with hex letters adds digits to the part before it;
     they can be told apart only when a single message split the payload. The
     payload breaks at a byte, so the part keeps an even digit count, and the
-    digits taken off must all be letters a-f, as a message word starts; a
-    payload longer than total_size can then not pass by losing digits."""
+    digits taken off must all be letters a-f, as a message word starts. Extra
+    payload bytes printed as letters a-f just before the split still look like
+    the start of the message and pass; any other extra byte is refused."""
     joined = "".join(parts)
     if len(parts[0]) < 32:
         return None
