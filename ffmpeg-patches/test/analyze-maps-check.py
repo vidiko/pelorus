@@ -105,9 +105,12 @@ def payload_hex(lines, index, form):
 def join_payload(parts):
     """The parts of a split payload joined to exactly total_size bytes, or None.
     A message that starts with hex letters or digits adds them to the part
-    before it. Nothing but total_size could tell them from payload digits, and
-    a reader that trims to total_size can hide a lost or an extra byte, so such
-    a join is refused: the comparison then fails instead of passing falsely."""
+    before it, and nothing but total_size can tell them from payload digits.
+    A reader that trims to total_size can hide a lost or an extra byte, so a
+    join of any other length is refused. Length is the only guard: when the
+    message's hex characters exactly replace lost digits, the join has the
+    right length and a wrong payload. That payload differs from the true one
+    unless the lost digits equal those characters, so the comparison fails."""
     joined = "".join(parts)
     if len(parts[0]) < 32:
         return None
@@ -478,11 +481,20 @@ def split_payload_damaged(ctx, digits):
 
 
 def self_test_split_payload(good):
-    """A payload split by other threads' messages is read whole; a damaged one is refused."""
+    """A payload split by other threads' messages is read whole; a damaged one is
+    refused, or, at equal length, read as a payload that differs from the true one."""
     ctx, digits = "[Parsed_showinfo_5 @ 0x1] ", good.hex()
     head = "%sUUID=%s\n%sUser Data=" % (ctx, PELORUS_UUID, ctx)
     tail = "\n%s\n%scolor_range:unknown\n" % (ctx, ctx)
     failures = []
+    # Recorded limit: "ab" replaces a lost byte at equal length (the docstring).
+    lost = "ab" if digits[40:42] != "ab" else "cd"
+    body = digits[:40] + lost + " x\n" + ctx + digits[42:]
+    got = blobs_from_log(head + body + tail)
+    if len(got) != 1 or got[0] == good or len(got[0]) != len(good):
+        failures.append(
+            "split payload, equal-length hex join: expected a wrong payload"
+        )
     for label, body, whole in split_payload_cases(ctx, digits):
         if blobs_from_log(head + body + tail) != ([good] if whole else []):
             failures.append(

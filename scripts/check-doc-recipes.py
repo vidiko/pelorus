@@ -157,8 +157,10 @@ def find_line(nos, lines_text, needle):
 
 
 def filter_options(command, name):
-    """Option dict of the first ``name=...`` filter instance in ``command``."""
-    m = re.search(re.escape(name) + r"(?:=([^,\s\"\[;]*))?", command)
+    """Option dict of the first ``name`` or ``name@id`` filter instance in
+    ``command``. A positional value is refused: the gate does not map it to an
+    option, and dropping it could hide the option that sets retention."""
+    m = re.search(re.escape(name) + r"(?:@\w+)?(?:=([^,\s\"'\[;]*))?", command)
     if not m:
         return None
     opts = {}
@@ -166,6 +168,11 @@ def filter_options(command, name):
         if "=" in item:
             key, val = item.split("=", 1)
             opts[key] = val
+        elif item:
+            raise GateError(
+                "%s=%s: name each option; positional values are not read"
+                % (name, m.group(1))
+            )
     return opts
 
 
@@ -741,6 +748,8 @@ def self_test_unreadable_options():
         "pelorus_denoise_vulkan=lookahead=2",
         "pelorus_denoise_vulkan=lookahead=-1",
         "pelorus_denoise_vulkan=prev=\u0663",
+        "pelorus_mc_vulkan=16:24:1:4",
+        "pelorus_denoise_vulkan@d=4:1",
     ):
         try:
             required_frames('-vf "%s"' % value, consts)
@@ -756,13 +765,17 @@ def self_test_option_bounds():
     """Each end of an option range is accepted and counted."""
     consts, failures = SELF_CONSTS, 0
     for value, want in (
-        ("pelorus_mc_vulkan=async_depth=1", 1),
-        ("pelorus_mc_vulkan=async_depth=4", 4),
-        ("pelorus_denoise_vulkan=prev=0:lookahead=0", 0),
-        ("pelorus_denoise_vulkan=prev=4:lookahead=1", 5),
+        ('"pelorus_mc_vulkan=async_depth=1"', 1),
+        ('"pelorus_mc_vulkan=async_depth=4"', 4),
+        ('"pelorus_denoise_vulkan=prev=0:lookahead=0"', 0),
+        ('"pelorus_denoise_vulkan=prev=4:lookahead=1"', 5),
+        ('"pelorus_mc_vulkan@a=async_depth=4"', 4),
+        ('"pelorus_denoise_vulkan@d=prev=4:lookahead=1"', 5),
+        ("'pelorus_mc_vulkan=async_depth=4'", 4),
+        ("'pelorus_mc_vulkan=meta=0:async_depth=4'", 1),
     ):
         try:
-            got = required_frames('-vf "%s"' % value, consts)
+            got = required_frames("-vf %s" % value, consts)
         except GateError as exc:
             got = "refused: %s" % exc
         if got != want:

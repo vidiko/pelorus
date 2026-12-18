@@ -96,8 +96,8 @@ it submits the next search before waiting on the oldest search's fence.
 At end of input it finishes every remaining frame, even on a clip shorter
 than the queue depth. Each readback still calls `ff_vk_exec_wait` and copies
 the MV and SAD buffers out of device-local mapped memory with one sequential
-copy per buffer. If a later frame fails, the filter returns that error at
-once, and the frames it still holds are not emitted. Mc computes the frame scalars and confidence grid from
+copy per buffer. If a frame fails, including the readback of the oldest held
+frame, the filter returns that error at once, and the frames it still holds are not emitted. Mc computes the frame scalars and confidence grid from
 cached host memory. It allocates the copy targets and p95 scratch only
 when the block grid first appears or grows. `motion_magnitude_p95` is an O(n) radix
 select over the non-negative magnitudes, bit-identical to the earlier O(n²)
