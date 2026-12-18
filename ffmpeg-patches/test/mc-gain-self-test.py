@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Test the mc gain runner with canned samples and a GPU-free FFmpeg stub.
 
-The runner passes itself to self_test() only when --self-test is selected.
+Run directly to check the timing chains, or via the runner for the full self-test.
 """
 
 from __future__ import annotations
@@ -441,8 +441,20 @@ def regression_cases(runner: ModuleType, record: dict, folder: Path) -> list[tup
     return cases
 
 
+def check_depth(runner: ModuleType) -> None:
+    """Keep both measured arms synchronous and the passthrough arm free of mc."""
+    for size in (8, 32):
+        if f"pelorus_mc_vulkan=bsize={size}:async_depth=1" not in runner.chain(
+            size
+        ).split(","):
+            raise AssertionError(f"bsize={size} must use async_depth=1")
+    if "pelorus_mc_vulkan" in runner.chain(None):
+        raise AssertionError("passthrough arm contains mc")
+
+
 def self_test(runner: ModuleType) -> int:
     """Run all canned and stub cases with a fixed asserted case count."""
+    check_depth(runner)
     record = runner.load_record(Path(__file__).with_name("mc-gain-record.json"))
     with tempfile.TemporaryDirectory(prefix="mc-gain-") as directory:
         folder = Path(directory)
@@ -482,3 +494,9 @@ def self_test(runner: ModuleType) -> int:
         assert len(passed) == 134, f"unexpected case count: {len(passed)}"
         print(f"{sum(passed)}/{len(passed)} cases passed")
         return 0 if all(passed) else 1
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    check_depth(importlib.import_module("mc-gain-smoke"))
+    print("mc gain timing chains: ok")

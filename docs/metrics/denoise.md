@@ -132,11 +132,12 @@ coordinates.
 At verbose log level, check the shutdown counters to see which path ran.
 
 ```text
-pelorus_mc_vulkan: frames=N host_waits=W
+pelorus_mc_vulkan: frames=N host_waits=W max_pending=P
 pelorus_denoise_vulkan: frames=N host_waits=W gpu_mv_handoffs=H mv_fallbacks=F
 ```
 
-For `mc=1`, `H` counts GPU handoffs and `F` counts side-data lookups, even
+`P` is the peak number of mc submissions awaiting emission
+([motion readback](mc.md#host-side-cost)). For `mc=1`, `H` counts GPU handoffs and `F` counts side-data lookups, even
 when no usable grids were found. `W` counts each filter's explicit
 `ff_vk_exec_wait` calls. Even at zero, `ff_vk_exec_start` can block on a
 previous submission and teardown drains pending work
@@ -175,13 +176,13 @@ current filter with both `mc=0` and `mc=1`.
 
 ```bash
 ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk \
-  -hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan -extra_hw_frames 4 -i in.mkv \
+  -hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan -extra_hw_frames 5 -i in.mkv \
   -vf "pelorus_mc_vulkan=meta=1,pelorus_denoise_vulkan=sigma=0.03:sigmat=0.05:strength=0.30:prev=3:tcut=0.10:blend=0.6:mc=1" \
   -c:v hevc_vulkan -qp 28 out.mkv
 ```
 
 Verified on an RTX 4090 (exit code 0, 120 frames, no `hwdownload`, no CUDA hop).
-`mc` keeps 1 frame and `prev=3` keeps 3, hence `-extra_hw_frames 4`
+`mc` keeps 2 frames at its default depth and `prev=3` keeps 3, hence `-extra_hw_frames 5`
 ([frames the filters keep](../usage/ffmpeg.md#frames-the-filters-keep--extra_hw_frames)).
 
 NVENC zero-copy path (NVDEC → Vulkan → NVENC): with the derived Vulkan device

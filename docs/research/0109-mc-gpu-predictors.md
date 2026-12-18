@@ -65,23 +65,23 @@ The ring holds up to 16 entries. `pel_mc_take` releases both buffers of each old
 
 - `avfilter_graph_free` starts with `graph->filters[0]` (`libavfilter/avfiltergraph.c:119-138`). Denoise can still hold an exec reference after mc is gone. The pooled `FFVkBuffer` free callback dereferences the pool's opaque `FFVulkanContext` (`libavutil/vulkan.c:1264-1291`), so borrowing mc's context would leave a dangling pointer. The pool owns a heap context and a device reference until its free callback runs after the last buffer in either teardown order. If pack shader setup fails after allocation, `pel_mc_pool_init` returns early on retry to preserve the existing pool and allocator (`pelorus_mc_handoff.h:104-131`).
 - FFmpeg sets `hwctx` during output configuration (`libavfilter/vulkan_filter.c:163-168,209-225`). At that point both filters call `pel_vk_init_compute_exec`, which selects the compute family with `ff_vk_qf_find`. Mc publishes `s->qf->idx` in `mc_config_output`. Denoise compares it with its own index in `pelorus_denoise_vulkan_config_output` before registering. The buffers use `VK_SHARING_MODE_EXCLUSIVE` (`libavutil/vulkan.c:1063`), so limiting access to one family avoids a queue family ownership transfer.
-- Mc adds its input frame as a dependency and signals its timeline semaphore after the pack dispatch. Denoise adds that same frame as `cur` and waits on the GPU (`vf_pelorus_mc_vulkan.c:618-621`, `vf_pelorus_denoise_vulkan.c:649-652`). `ff_vk_exec_add_dep_frame` records the wait and signal values and `ff_vk_exec_submit` advances the timeline (`libavutil/vulkan.c:859-874,937-940,956-971`).
+- Mc adds its input frame as a dependency and signals its timeline semaphore after the pack dispatch. Denoise adds that same frame as `cur` and waits on the GPU (`vf_pelorus_mc_vulkan.c`, `mc_bind_images`, `vf_pelorus_denoise_vulkan.c:649-652`). `ff_vk_exec_add_dep_frame` records the wait and signal values and `ff_vk_exec_submit` advances the timeline (`libavutil/vulkan.c:859-874,937-940,956-971`).
 - `host_waits` counts explicit `ff_vk_exec_wait` calls for readback. Reusing an unfinished slot in `ff_vk_exec_start` and draining at teardown can still block. Issue #666 remains open. An error after start and before submit can leave the slot's fence reset, so the next start on that slot waits forever.
 
 ### Pack arithmetic
 
 Only a registered consumer adds `pelorus_mc_pack.comp.glsl` after the predictor pass. `mc_init_pack_shader` reserves 12 bytes and `mc_record_pack` pushes three uint32 values in order (`grid_cols`, `grid_rows`, `bsize`). The shader rejects columns and rows outside the grid before computing a linear index. It clamps each Q2 component to signed 16 bits and packs x low and y high, matching the host repack for binding 6. Binding 7 takes one confidence value per 32-bit word (`vulkan/pelorus_mc_pack.comp.glsl`, `vf_pelorus_denoise_vulkan.c:579-589`).
 
-For `scale = 256 × bsize²`, integer rounding of `255 × (scale − 10 × SAD) / scale` must reproduce the double operations in `mc_alloc_conf_grid` (`vf_pelorus_mc_vulkan.c:434-451`). At `SAD / scale` of 7/100 and 7/300 the double results fall just below the exact halves 76.5 and 195.5. Subtracting one from the rounding numerator only at those ties restores the host result.
+For `scale = 256 × bsize²`, integer rounding of `255 × (scale − 10 × SAD) / scale` must reproduce the double operations in `mc_alloc_conf_grid` (`vf_pelorus_mc_vulkan.c`). At `SAD / scale` of 7/100 and 7/300 the double results fall just below the exact halves 76.5 and 195.5. Subtracting one from the rounding numerator only at those ties restores the host result.
 
 The fast test `mc-pack-arith` (`scripts/test-mc-pack-arith.py`) checks every `bsize` from 8 through 32 and every SAD through saturation. All larger SADs return zero before multiplication, including the two highest uint32 values checked explicitly. Its self-test rejects 11 planted defects, including a missing row guard and mismatched push constants. The fast test `shader-pelorus_mc_pack-compile` compiles the shipped shader.
 
 ### Handoff A/B method
 
-The verbose shutdown lines distinguish a GPU handoff from a side-data lookup (`vf_pelorus_mc_vulkan.c:1160-1161`, `vf_pelorus_denoise_vulkan.c:1119-1122`).
+The verbose shutdown lines distinguish a GPU handoff from a side-data lookup (`mc_vulkan_uninit` in `vf_pelorus_mc_vulkan.c`, `vf_pelorus_denoise_vulkan.c:1119-1122`).
 
 ```text
-pelorus_mc_vulkan: frames=N host_waits=W
+pelorus_mc_vulkan: frames=N host_waits=W max_pending=P
 pelorus_denoise_vulkan: frames=N host_waits=W gpu_mv_handoffs=H mv_fallbacks=F
 ```
 
@@ -99,3 +99,52 @@ Measured 2026-12-17 after the switch to sequence-based lookup and the pack-failu
 | llvmpipe (lavapipe) | Mesa 26.2.5, LLVM 23.1.3 | 16/16 | `45096064cb17` |
 
 The logs are kept in the maintainer's local evidence store (`.workingdir/evidence/109-3b2/ab-*-r5.log`); rerun the tool with `--ffmpeg` on a replay build to reproduce them.
+
+## 3B-3 Deferred `meta=1` readback
+
+[ADR-0262](../adr/0262-mc-deferred-readback.md) records the decision and its alternatives.
+
+Run `ffmpeg-patches/test/mc-readback-ab.py --ffmpeg PATH --device N` on one replay build. Use the same device for each depth. The runner trims a moving 1280×720 source before upload to 1, 2, 3, 8 or 24 frames and uses block sizes 8 and 16. The short clips exercise the input status drain. Longer clips reuse FIFO slots.
+
+For each clip, compare `async_depth=2`, `3` and `4` with `async_depth=1`. Require the requested number of complete `framemd5` rows in order, including PTS, and compare the Pelorus blobs from `showinfo` byte for byte. Check each run's verbose shutdown counters. `host_waits` must equal the frame count and `max_pending` must equal the smaller of the depth and the frame count. These counters measure calls and queue occupancy. They do not measure elapsed time.
+
+Repeat the depth 1 and 4 comparison on 24 frames at block size 16 with a directly connected `pelorus_denoise_vulkan=mc=1` at both `lookahead=0` and `lookahead=1`. Place `showinfo` after denoise to keep the filters adjacent. Require identical pixels, a GPU handoff for every frame and zero fallbacks. For validation and lifetime checks, use the `mc_depth1`, `mc` and `mc_depth4` rows of `ffmpeg-patches/test/vulkan-lavapipe-filters.sh`.
+
+`showinfo` prints a payload one byte per log call, so at `-v verbose` a message of another FFmpeg thread can land inside it. The blob reader in `ffmpeg-patches/test/analyze-maps-check.py` joins such a split payload; its self-test plants the split forms and a lost byte.
+
+### Results
+
+| Check | RTX 4090 | Arc A380 | Radeon iGPU (RADV) | lavapipe |
+| --- | --- | --- | --- | --- |
+| `mc-readback-ab.py`: depths 2, 3 and 4 against depth 1, frames and side data byte-identical | 12 of 12 | 12 of 12 | 12 of 12 | 12 of 12 |
+| `mc-denoise-handoff-ab.py`: GPU handoff against side data | 16 of 16 | 16 of 16 | 16 of 16 | 16 of 16 |
+
+The lavapipe soak (`vulkan-lavapipe-filters.sh --soak`, 3000 frames, validation layer on) passes for `mc`, `mc_depth1`, `mc_depth4`, `mc_denoise`, `mc_handoff` and `mc_fallback` with no validation message and no memory growth above its limit.
+
+### Cost of each depth
+
+Measured 2026-12-17 on one replay build (full series replay, exit 0, Vulkan-Headers 1.4.363 as in 3B-2, `MC_GAIN_SKIP` naming the stale driver records). Eight uploaded `testsrc2` frames loop through `pelorus_mc_vulkan` into a null output, so decode, upload per frame and download are not in the numbers. Wall time is the `rtime` of `-benchmark`, the median of three interleaved runs, on a host that other builds also loaded. One run, with `DEVICE`, `SIZE`, `FRAMES` and the mc options replaced per cell:
+
+```sh
+ffmpeg -hide_banner -nostdin -benchmark -init_hw_device vulkan=vk:DEVICE -filter_hw_device vk \
+  -f lavfi -i testsrc2=size=SIZE:rate=30,scroll=horizontal=0.004:vertical=0.002 \
+  -vf "trim=end_frame=8,format=nv12,hwupload,loop=loop=-1:size=8,setpts=N/30/TB,trim=end_frame=FRAMES,pelorus_mc_vulkan=meta=1:async_depth=2,null" \
+  -f null -
+```
+
+| Device | Size, frames | `async_depth=1` | `async_depth=2` | `async_depth=4` | `meta=0` |
+| --- | --- | --- | --- | --- | --- |
+| RTX 4090 | 1920x1080, 400 | 0.829 s | 0.461 s | 0.455 s | 0.375 s |
+| RTX 4090 | 3840x2160, 120 | 0.913 s | 0.562 s | 0.597 s | 0.430 s |
+| Arc A380 | 1920x1080, 200 | 14.020 s | 13.592 s | 13.585 s | 13.552 s |
+| Arc A380 | 3840x2160, 60 | 16.050 s | 15.540 s | 15.538 s | 15.554 s |
+| Radeon iGPU (RADV) | 1920x1080, 100 | 3.417 s | 3.375 s | 3.371 s | 3.365 s |
+| Radeon iGPU (RADV) | 3840x2160, 40 | 5.464 s | 5.329 s | 5.325 s | 5.314 s |
+
+- On the RTX 4090, depth 2 takes 44 % less time than depth 1 at 1080p and 38 % less at 2160p. What remains above `meta=0` is the copy and the host statistics.
+- On the two slower GPUs the search itself dominates, so the gain is about 3 % on the Arc A380 and 1 % to 2 % on the Radeon.
+- Depth 4 is not faster than depth 2 on any device beyond the spread of the runs, and it adds two more frames of latency. The default is therefore 2.
+
+The documented decode recipes were rerun at the default depth on the RTX 4090: Vulkan decode to `hevc_vulkan` with `mc` and denoise, NVDEC to `hevc_nvenc` with `mc` and denoise and with `-pelorus_me_hints 1`, software decode to `hevc_nvenc` (120 and 3000 frames), and the `pelorus_scenecut` recipe. Every output decodes to the full frame count. VAAPI decode on the Arc A380 with `async_depth=4` and denoise also passes all 120 frames.
+
+The logs are kept in the maintainer's local evidence store (`.workingdir/evidence/109-3b3/`).

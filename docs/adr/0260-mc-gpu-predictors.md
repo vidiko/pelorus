@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 MD060 -->
 # ADR-0260: Compute the mc predictors on the GPU and hand motion to denoise
 
-- **Status**: Accepted
+- **Status**: Accepted; `meta=1` part of decision 8 replaced by [0262](0262-mc-deferred-readback.md)
 - **Date**: 2026-12-09
 - **Deciders**: Lusoris
 - **Tags**: vulkan, mc, zero-copy

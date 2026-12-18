@@ -13,11 +13,11 @@
 # the device.
 #
 # --soak (issue #466): each config in SOAK_TABLE (the nine compute filters,
-# denoise without its ring, mc with meta=0, and direct and side-data paths
-# from mc to denoise) runs a short (SOAK_WARMUP) and a long (SOAK_FRAMES)
-# 320x180 sequence under validation. The denoise causal ring holds frame
-# refs across calls, so a missed unref only shows after many frames. A
-# config fails on:
+# denoise without its ring, mc at default and boundary depths, mc with
+# meta=0, and direct and side-data paths from mc to denoise) runs a short
+# (SOAK_WARMUP) and a long (SOAK_FRAMES) 320x180 sequence under validation.
+# The mc FIFO and denoise ring hold references across calls, so a missed
+# unref may show only after many frames. A config fails on:
 #   - maxrss growth long - short > SOAK_RSS_MIB (on lavapipe device memory is
 #     host memory, so a leaked frame grows RSS like a leaked host buffer);
 #   - a stall past SOAK_TIMEOUT (frame or pool leak that blocks the graph);
@@ -61,6 +61,8 @@ SOAK_TABLE=(
     "mc_fallback|pelorus_mc_vulkan=meta=1,null,pelorus_denoise_vulkan=mc=1|1|0"
     "denoise_prev0|pelorus_denoise_vulkan=prev=0:meta=1|1|0"
     "mc|pelorus_mc_vulkan=meta=1|1|0"
+    "mc_depth1|pelorus_mc_vulkan=meta=1:async_depth=1|1|0"
+    "mc_depth4|pelorus_mc_vulkan=meta=1:async_depth=4|1|0"
     # meta=0: the predictor pass runs with no per-frame host wait and attaches nothing.
     "mc_meta0|pelorus_mc_vulkan=meta=0|0|0"
     "deband|pelorus_deband_vulkan=meta=1|1|0"

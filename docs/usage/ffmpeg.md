@@ -238,15 +238,19 @@ The table counts only the frames each filter keeps in its own state.
 
 | Filter | Frames kept | Default | Maximum |
 | --- | --- | --- | --- |
-| `pelorus_mc_vulkan` | the previous input frame, always | 1 | 1 |
+| `pelorus_mc_vulkan` | with `meta=1`, `async_depth - 1` held frames plus the reference frame of the oldest one; with `meta=0` or `async_depth=1`, the previous input frame | 2 | 4 |
 | `pelorus_denoise_vulkan` | `prev` earlier frames plus the held frame when `lookahead=1` | 3 | 5 |
 
-The default is `prev=3`, `lookahead=0`. The maximum is `prev=4` and
-`lookahead=1`. `scripts/check-doc-recipes.py` reads the numbers from
-`PEL_DENOISE_MAX_PREV`, the option defaults in
-`vf_pelorus_denoise_vulkan.c` and the single `AVFrame *prev` of
-`vf_pelorus_mc_vulkan.c`. It checks the table and uses the sum for the filters
-in each hardware decode recipe as a lower bound for `-extra_hw_frames`.
+Mc defaults to `meta=1:async_depth=2`, which adds one frame of latency.
+At the maximum depth of 4 it holds three frames, and the command buffer of
+the oldest one still holds its reference frame. Set `async_depth=1` for synchronous readback. With `meta=0`,
+mc ignores the depth and keeps only the previous reference in its own state.
+
+Denoise defaults to `prev=3:lookahead=0` and reaches its maximum at
+`prev=4:lookahead=1`. `scripts/check-doc-recipes.py` reads the `async_depth`,
+`prev` and `lookahead` options from the filter sources and resolves their
+limits, including `PEL_DENOISE_MAX_PREV`. It checks the table and uses the
+sum for each hardware decode recipe as a lower bound for `-extra_hw_frames`.
 
 When a filter skips the per-frame wait, each command buffer also holds its
 input and output frames until reuse. FFmpeg uses four command buffers per
@@ -288,7 +292,8 @@ Here `pelorus_denoise_vulkan` runs at its default `meta=0`. Each command buffer
 holds its input and output frames until reuse, with four command buffers per
 compute queue. At `prev=3`, each reads the current input and the three before
 it. On one queue, those overlapping reads keep seven distinct inputs in GPU
-memory, including the frames in the filter state. With the default
+memory, including the frames in the filter state. Mc at its default
+`async_depth=2` holds one more input that denoise has not received yet. With the default
 `tiling=optimal`, the chain also holds four outputs in GPU memory. FFmpeg's
 `ff_vk_filter_config_output()` in `libavfilter/vulkan_filter.c` reuses the
 input frames context for these outputs only if the size and pixel format
@@ -703,7 +708,7 @@ NVENC's external-ME-hint input (`enableExternalMEHints` +
 # Verified on an RTX 4090, exit code 0, 120 frames. Behind NVDEC derive Vulkan
 # from CUDA (#296, ADR-0191).
 ffmpeg -init_hw_device cuda=cu:0 -init_hw_device vulkan=vk@cu -filter_hw_device vk \
-  -hwaccel cuda -hwaccel_device cu -hwaccel_output_format cuda -extra_hw_frames 1 -i in.mkv \
+  -hwaccel cuda -hwaccel_device cu -hwaccel_output_format cuda -extra_hw_frames 2 -i in.mkv \
   -vf "hwupload,pelorus_mc_vulkan=bsize=16:search=24,hwupload=derive_device=cuda" \
   -c:v hevc_nvenc -preset p5 -cq 28 -pelorus_me_hints 1 out.mkv
 ```

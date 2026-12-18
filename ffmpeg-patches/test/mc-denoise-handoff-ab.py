@@ -24,7 +24,10 @@ from typing import NamedTuple
 # next one, which exercises the per-link sequence lookup of the handoff ring.
 CASES = tuple(product(("1920x1080", "3840x2160"), (16, 32), (1, 8), (0, 1)))
 WARNING = "motion handoff unavailable (input filter is null); using the PEL_SEC_MOTION side-data path"
-MC = re.compile(r"pelorus_mc_vulkan: frames=([1-9]\d*) host_waits=(\d+)\s*$", re.M)
+MC = re.compile(
+    r"pelorus_mc_vulkan: frames=([1-9]\d*) host_waits=(\d+) max_pending=(\d+)\s*$",
+    re.M,
+)
 DENOISE = re.compile(
     r"pelorus_denoise_vulkan: frames=([1-9]\d*) host_waits=(\d+) "
     r"gpu_mv_handoffs=(\d+) mv_fallbacks=(\d+)\s*$",
@@ -49,11 +52,18 @@ def argv_for(
         f"format=yuv420p,hwupload,pelorus_mc_vulkan=bsize={bsize}:{route},"
         f"pelorus_denoise_vulkan=mc=1:lookahead={lookahead},hwdownload,format=yuv420p"
     )
+    return ["-nostats", *framemd5_args(device, size, frames, filters)]
+
+
+def framemd5_args(device: int, size: str, frames: int, filters: str) -> list[str]:
+    """Use a bounded moving source and preserve output timestamps.
+
+    Callers add -nostats, so check-showinfo-nostats.py sees it beside showinfo.
+    """
     source = f"testsrc2=size={size}:rate=30,scroll=horizontal=-0.003:vertical=0.002"
     return [
         "-hide_banner",
         "-nostdin",
-        "-nostats",
         "-v",
         "verbose",
         "-init_hw_device",
@@ -74,8 +84,8 @@ def argv_for(
     ]
 
 
-def hashes(output: str, frames: int) -> list[str]:
-    """Read the video packet MD5 column and reject malformed or missing rows."""
+def frame_rows(output: str, frames: int) -> list[re.Match[str]]:
+    """Validate every video row and retain both timestamps and packet hashes."""
     values = []
     for line in output.splitlines():
         if line.startswith("#") or not line.strip():
@@ -83,23 +93,32 @@ def hashes(output: str, frames: int) -> list[str]:
         match = FRAME.fullmatch(line)
         if not match:
             raise ValueError(f"invalid framemd5 row {line[:100]}")
-        values.append(match[1])
+        values.append(match)
     if len(values) != frames:
         raise ValueError(f"got {len(values)} hashes, expected {frames}")
     return values
 
 
-def counters(log: str, frames: int) -> None:
-    """Ignore empty graph instances but require one complete handoff run."""
-    mc, denoise = MC.findall(log), DENOISE.findall(log)
-    if len(mc) != 1 or len(denoise) != 1:
-        raise ValueError("missing or duplicate counters")
-    count, waits = map(int, mc[0])
-    processed, _, hits, misses = map(int, denoise[0])
-    if count != frames or processed != frames:
-        raise ValueError("counter frame count mismatch")
-    if waits:
+def counters(log: str, frames: int, *, depth: int = 0, chain: bool = True) -> None:
+    """Check one active instance. Depth zero denotes the meta=0 path."""
+    mc = MC.findall(log)
+    if len(mc) != 1:
+        raise ValueError("missing or duplicate mc counters")
+    count, waits, peak = map(int, mc[0])
+    if count != frames:
+        raise ValueError("mc counter frame count mismatch")
+    if waits != (frames if depth else 0):
         raise ValueError(f"mc host_waits={waits}")
+    if peak != min(depth or 1, frames):
+        raise ValueError(f"mc max_pending={peak} at depth {depth}")
+    if not chain:
+        return
+    denoise = DENOISE.findall(log)
+    if len(denoise) != 1:
+        raise ValueError("missing or duplicate denoise counters")
+    processed, _, hits, misses = map(int, denoise[0])
+    if processed != frames:
+        raise ValueError("denoise counter frame count mismatch")
     # mc pushes a ring entry for every frame, the first included (its zero
     # field), so a direct chain takes the GPU path for every frame.
     if hits != frames or misses:
@@ -111,29 +130,35 @@ def compare(reference: Run, direct: Run, frames: int) -> None:
     if reference.log.count(WARNING) != 1:
         raise ValueError("expected one fallback warning")
     counters(direct.log, frames)
-    expected = hashes(reference.output, frames)
-    actual = hashes(direct.output, frames)
+    expected = frame_rows(reference.output, frames)
+    actual = frame_rows(direct.output, frames)
     for index in range(frames):
-        if expected[index] != actual[index]:
+        if expected[index][1] != actual[index][1]:
             raise ValueError(f"frame {index} differs")
+
+
+def run_filter(runner: ModuleType, binary: Path, args: list[str]) -> Run:
+    """Reuse the predictor A/B runner's process deadline and kept-build setup."""
+    result = runner.run_ffmpeg(
+        runner.ffmpeg_argv(binary) + args,
+        runner.RUN_TIMEOUT_S,
+        env=runner.env_for(binary),
+        merge_stderr=False,
+    )
+    if result.returncode:
+        detail = result.stderr or result.stdout
+        raise ValueError(f"FFmpeg exit {result.returncode} {detail[-400:]}")
+    return Run(result.stdout, result.stderr)
 
 
 def run_case(
     runner: ModuleType, binary: Path, device: int, case: tuple[str, int, int, int]
 ) -> None:
-    """Reuse the predictor A/B runner's process deadline and kept-build setup."""
-    runs = []
-    for direct in (False, True):
-        result = runner.run_ffmpeg(
-            runner.ffmpeg_argv(binary) + argv_for(device, *case, direct),
-            runner.RUN_TIMEOUT_S,
-            env=runner.env_for(binary),
-            merge_stderr=False,
-        )
-        if result.returncode:
-            detail = result.stderr or result.stdout
-            raise ValueError(f"FFmpeg exit {result.returncode} {detail[-400:]}")
-        runs.append(Run(result.stdout, result.stderr))
+    """Compare the forced fallback and the direct chain on the same input."""
+    runs = [
+        run_filter(runner, binary, argv_for(device, *case, direct))
+        for direct in (False, True)
+    ]
     compare(runs[0], runs[1], case[2])
 
 
@@ -167,7 +192,7 @@ def self_test() -> None:
     row = "0, 0, 0, 1, 3110400, " + "a" * 32 + "\n"
     output = "#stream#, dts, pts, duration, size, hash\n" + row * 8
     log = (
-        "[mc] pelorus_mc_vulkan: frames=8 host_waits=0\n"
+        "[mc] pelorus_mc_vulkan: frames=8 host_waits=0 max_pending=1\n"
         "[dn] pelorus_denoise_vulkan: frames=8 host_waits=0 gpu_mv_handoffs=8 mv_fallbacks=0\n"
     )
     base, gpu = Run(output, WARNING), Run(output, log)
@@ -182,6 +207,8 @@ def self_test() -> None:
         ("gpu_mv_handoffs", base, Run(output, boundary)),
         ("gpu_mv_handoffs", base, Run(output, log.replace("handoffs=8", "handoffs=7"))),
         ("missing or duplicate", base, Run(output, "")),
+        ("missing or duplicate", base, Run(output, log.replace(" max_pending=1", ""))),
+        ("max_pending=2", base, Run(output, log.replace("pending=1", "pending=2"))),
         ("counter frame count", base, Run(output, log.replace("frames=8", "frames=7"))),
         ("7 hashes", base, Run(row * 7, log)),
         ("invalid framemd5", base, Run("bad\n" + output, log)),

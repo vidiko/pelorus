@@ -1167,6 +1167,14 @@ test('mc-denoise-handoff-ab-self-test',
      workdir: meson.project_source_root(),
      suite: 'fast')
 
+# Deferred motion readback (ADR-0262). Only the canned logs run here.
+test('mc-readback-ab-self-test',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'ffmpeg-patches' / 'test' / 'mc-readback-ab.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     suite: 'fast')
+
 # The hardware rows of vulkan-format-matrix.sh decode the analyze maps with
 # analyze-maps-check.py; --self-test plants one defect per reader rule and
 # requires each to be rejected.

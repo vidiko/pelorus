@@ -10,6 +10,14 @@ describes the stack as it was when the entry was written: patch counts,
 first entry below (22 patches on the shared FFmpeg fix series, number 0021
 retired).
 
+## 2026-12-17 Deferred mc readback (ADR-0262, regenerates 0007)
+
+Patch 0007 changes the mc host filter on `n9.0.2` with shared series `v0.5.0`. The shaders and interop ABI stay unchanged. With `meta=1`, `async_depth` defaults to 2 and ranges from 1 to 4. With `meta=0`, mc emits immediately after submission.
+
+On rebase, check that `ff_vk_exec_get` still rotates through at least `PEL_MC_MAX_ASYNC_DEPTH` contexts and `ff_vk_exec_wait` waits on the submitted fence before releasing dependencies. Keep the saved grid and search buffers alive through readback. Advance the previous reference at submission and publish handoff entries only at emission. Drain the FIFO before forwarding input status.
+
+Compare depths with `ffmpeg-patches/test/mc-readback-ab.py` and run the `mc_depth1`, `mc` and `mc_depth4` lavapipe soaks ([research 0109](research/0109-mc-gpu-predictors.md)).
+
 ## 2026-12-16 — mc to denoise GPU handoff (ADR-0260, 3B-2, regenerates 0003, 0007, 0014, 0015, 0017, 0018)
 
 - **Base**: unchanged (`n9.0.2`, shared series `v0.5.0`).

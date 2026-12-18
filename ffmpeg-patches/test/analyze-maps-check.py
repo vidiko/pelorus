@@ -74,22 +74,67 @@ def uncobs(enc):
     return bytes(out)
 
 
+# av_log's context prefix: "[<filter> @ <address>] " (group 1, the key of a
+# pending UUID), with an optional level tag.
+LOG_CONTEXT_RE = re.compile(r"(\[[^\[\]]+ @ (?:0x)?[0-9a-fA-F]+\] )(?:\[[a-z]+\] )?")
+
+
+def payload_hex(lines, index, form):
+    """Payload digits of the "User Data=" line at `index`, or None without one.
+    showinfo prints the payload one byte per log call, so a message of another
+    FFmpeg thread can land inside it, and nothing in the log frames such a
+    message: hex characters it starts with read as payload digits, and the blob
+    carries no checksum. A payload is therefore read only when nothing else
+    shares its line, its digits are whole bytes (and, for a blob, exactly its
+    total_size), and the next line with its showinfo prefix is the empty line
+    showinfo prints after every side data, so no digits were continued there.
+    Anything else is refused, and the comparison fails instead of reading
+    substituted bytes. The text before "User Data=" must be a log context, such
+    as "[Parsed_showinfo_5 @ 0x1] ", so a message without a newline in front
+    of it cannot hide the continuation, and a log that ends before showinfo's
+    empty line is refused too."""
+    match = re.match(r"(.*?)User Data=([0-9a-f]*)(.*)$", lines[index])
+    if not match:
+        return None
+    prefix, digits, foreign = match.groups()
+    if foreign.strip() or len(digits) % 2 or not LOG_CONTEXT_RE.fullmatch(prefix):
+        return None
+    if form == "blob" and (
+        len(digits) < 32
+        or len(digits) != 2 * struct.unpack("<I", bytes.fromhex(digits[24:32]))[0]
+    ):
+        return None
+    after = (line for line in lines[index + 1 :] if line.startswith(prefix))
+    end = next(after, None)
+    return digits if end is not None and end[len(prefix) :].strip() == "" else None
+
+
 def blobs_from_log(text, forms=None):
     """Pelorus blob images (header onward) in the order showinfo printed them.
     A carrier payload is decoded; `forms`, when a list, receives "blob" or
-    "carrier" per image."""
-    blobs, pending = [], None
-    for line in text.splitlines():
-        if PELORUS_UUID in line or CARRIER_UUID in line:
-            pending = "blob" if PELORUS_UUID in line else "carrier"
+    "carrier" per image. A payload belongs to the UUID line of its own log
+    context, so the line of another showinfo instance or thread is not read
+    for it; each "User Data=" line ends its context's pending UUID."""
+    blobs, pending = [], {}
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        context = LOG_CONTEXT_RE.match(line)
+        if context is None:
             continue
-        match = re.search(r"User Data=([0-9a-f]*)\s*$", line)
-        if match and pending:
-            data = bytes.fromhex(match.group(1))
-            blobs.append(uncobs(data) if pending == "carrier" else data)
+        if "UUID=" in line:
+            known = PELORUS_UUID in line or CARRIER_UUID in line
+            form = "blob" if PELORUS_UUID in line else "carrier"
+            pending[context.group(1)] = form if known else None
+            continue
+        if "User Data=" not in line:
+            continue
+        form = pending.pop(context.group(1), None)
+        digits = payload_hex(lines, index, form) if form else None
+        if digits is not None:
+            data = bytes.fromhex(digits)
+            blobs.append(uncobs(data) if form == "carrier" else data)
             if forms is not None:
-                forms.append(pending)
-            pending = None
+                forms.append(form)
             if len(blobs) >= MAX_BLOBS:
                 break
     return blobs
@@ -304,24 +349,46 @@ def cobs(data):
 
 def as_log(image, carrier=False):
     uuid, data = (CARRIER_UUID, cobs(image)) if carrier else (PELORUS_UUID, image)
-    return ("[Parsed_showinfo_5 @ 0x1] side data - User Data Unregistered SEI message: "
-            "UUID=%s\n[Parsed_showinfo_5 @ 0x1] User Data=%s\n" % (uuid, data.hex()))
+    return (
+        "[Parsed_showinfo_5 @ 0x1] side data - User Data Unregistered SEI message: "
+        "UUID=%s\n[Parsed_showinfo_5 @ 0x1] User Data=%s\n"
+        "[Parsed_showinfo_5 @ 0x1] \n" % (uuid, data.hex())
+    )
 
 
 def carrier_self_test(good):
     """The carrier form decodes to the same image; corrupt stuffing is refused."""
     failures, forms = [], []
-    if blobs_from_log(as_log(good, carrier=True), forms) != [good] or forms != ["carrier"]:
+    if blobs_from_log(as_log(good, carrier=True), forms) != [good] or forms != [
+        "carrier"
+    ]:
         failures.append("carrier form of a valid blob not decoded to the blob")
+    odd = as_log(good, carrier=True).replace(
+        cobs(good).hex() + "\n", cobs(good).hex() + "0\n"
+    )
+    try:
+        refused = blobs_from_log(odd) == []
+    except ValueError:
+        refused = False
+    if not refused:
+        failures.append("carrier with an odd hex digit not refused")
     if cobs(bytes(range(1, 255))) != b"\xff" + bytes(range(1, 255)):
         failures.append("cobs: a final full block got an empty block after it")
     enc = cobs(good)
-    for label, bad in (("zero byte in the carrier", enc[:5] + b"\x00" + enc[6:]),
-                       ("block past the end of the carrier", enc + b"\x09"),
-                       ("empty block after a final full block",
-                        b"\xff" + bytes(range(1, 255)) + b"\x01")):
+    for label, bad in (
+        ("zero byte in the carrier", enc[:5] + b"\x00" + enc[6:]),
+        ("block past the end of the carrier", enc + b"\x09"),
+        (
+            "empty block after a final full block",
+            b"\xff" + bytes(range(1, 255)) + b"\x01",
+        ),
+    ):
         try:
-            blobs_from_log("UUID=%s\nUser Data=%s\n" % (CARRIER_UUID, bad.hex()))
+            ctx = "[Parsed_showinfo_5 @ 0x1] "
+            blobs_from_log(
+                "%sUUID=%s\n%sUser Data=%s\n%s\n"
+                % (ctx, CARRIER_UUID, ctx, bad.hex(), ctx)
+            )
         except MapError:
             continue
         failures.append("planted defect accepted: " + label)
@@ -354,11 +421,239 @@ def cli_self_test():
     return ["missing flag value accepted without error"]
 
 
+def split_payload_cases(ctx, digits):
+    """(label, log body, read whole?) for payloads split by other threads' messages."""
+    return split_payload_whole(ctx, digits) + split_payload_damaged(ctx, digits)
+
+
+def split_payload_whole(ctx, digits):
+    """The payload alone on its line, followed by showinfo's empty line."""
+    return (("no message", digits, True),)
+
+
+def split_payload_damaged(ctx, digits):
+    """Split payloads that a reader must refuse: nothing frames the message."""
+    lost = "ab" if digits[40:42] != "ab" else "cd"
+    return (
+        (
+            "one message in mid-payload",
+            digits[:40]
+            + "EOF while reading input\n[in#0 @ 0x2] done\n"
+            + ctx
+            + digits[40:],
+            False,
+        ),
+        (
+            "two messages in mid-payload",
+            digits[:40]
+            + "Output #0\n"
+            + ctx
+            + digits[40:60]
+            + "[x @ 0x2] y\n"
+            + ctx
+            + digits[60:],
+            False,
+        ),
+        (
+            "hex letters that replace a lost byte at equal length",
+            digits[:40] + lost + " x\n" + ctx + digits[42:],
+            False,
+        ),
+        (
+            "a hex-led message after the last byte",
+            digits + "de x\n" + ctx,
+            False,
+        ),
+        ("a message after the last byte", digits + "Output #0\n" + ctx, False),
+        (
+            "hex letters that replace the last byte",
+            digits[:-2] + "de x\n" + ctx + digits[-2:],
+            False,
+        ),
+        (
+            "an all-hex message in mid-payload",
+            digits[:40] + "dead\n" + ctx + digits[40:],
+            False,
+        ),
+        ("an all-hex message after the last byte", digits + "dead", False),
+        ("an odd hex digit after the last byte", digits + "dea", False),
+        (
+            "an all-hex message replacing the last two bytes, tail continued",
+            digits[:-4] + "dead\n" + ctx + digits[-4:],
+            False,
+        ),
+    ) + split_payload_lost(ctx, digits)
+
+
+def split_payload_lost(ctx, digits):
+    """Split payloads with lost, extra or out-of-place digits, all refused."""
+    return (
+        ("a lost byte", digits[:40] + "EOF\n" + ctx + digits[42:], False),
+        (
+            "a message that starts with a hex digit",
+            digits[:40] + "f: x\n" + ctx + digits[40:],
+            False,
+        ),
+        (
+            "a message that starts with hex letters",
+            digits[:40] + "decoder x\n" + ctx + digits[40:],
+            False,
+        ),
+        (
+            "a lost byte under a message that starts with hex letters",
+            digits[:40] + "decoder x\n" + ctx + digits[42:],
+            False,
+        ),
+        ("a payload that never continues", digits[:40] + "EOF", False),
+        ("a split inside the header", digits[:20] + "EOF\n" + ctx + digits[20:], False),
+        (
+            "two messages, one with hex letters",
+            digits[:40]
+            + "decoder\n"
+            + ctx
+            + digits[40:60]
+            + "EOF\n"
+            + ctx
+            + digits[60:],
+            False,
+        ),
+        (
+            "four bytes past total_size, split by a hex-letter message",
+            digits[:40] + "decoder x\n" + ctx + digits[40:] + "00000000",
+            False,
+        ),
+        (
+            "a split inside a byte, the log carries whole bytes",
+            digits[:41] + "ab x\n" + ctx + digits[41:],
+            False,
+        ),
+        (
+            "four bytes past total_size, split by a two-letter message",
+            digits[:40] + "de x\n" + ctx + digits[40:] + "00000000",
+            False,
+        ),
+    )
+
+
+def payload_framing_cases(ctx, digits, good):
+    """Framing cases as (label, log, blobs wanted); see payload_framing_failures."""
+    uuid = "%sUUID=%s\n" % (ctx, PELORUS_UUID)
+    end = ctx + "\n"
+    whole = ctx + "User Data=" + digits + "\n"
+    swapped = digits[:-8] + "deadbeef\n"
+    return (
+        ("log ends after the payload", uuid + whole, []),
+        (
+            "message without a newline before User Data=",
+            uuid + "[q] msgUser Data=" + swapped + "[q] " + digits[-8:] + "\n" + end,
+            [],
+        ),
+        ("User Data= with no log context", uuid + "User Data=" + swapped + "\n", []),
+        ("short blob payload", uuid + ctx + "User Data=abcd\n" + end, []),
+        (
+            "carrier payload continued on the next line",
+            "%sUUID=%s\n%sUser Data=%s\n%s%s\n%s"
+            % (ctx, CARRIER_UUID, ctx, digits[:40], ctx, digits[40:], end),
+            [],
+        ),
+        (
+            "payload after a foreign UUID",
+            uuid + ctx + "UUID=00000000-0000-0000-0000-000000000000\n" + whole + end,
+            [],
+        ),
+        (
+            "refused payload, then one with no UUID",
+            uuid + ctx + "User Data=" + digits + " x\n" + end + whole + end,
+            [],
+        ),
+    ) + payload_context_cases(ctx, digits, good)
+
+
+def payload_context_cases(ctx, digits, good):
+    """Framing cases of other log contexts, as payload_framing_cases."""
+    uuid = "%sUUID=%s\n" % (ctx, PELORUS_UUID)
+    end = ctx + "\n"
+    whole = ctx + "User Data=" + digits + "\n"
+    other = digits[:-2] + ("11" if digits[-2:] == "00" else "00")
+    return (
+        (
+            "message without a newline after the log context",
+            uuid
+            + ctx
+            + "[q] msgUser Data="
+            + other
+            + "\n"
+            + ctx
+            + "[q] msg\n"
+            + whole
+            + end,
+            [],
+        ),
+        (
+            "User Data= of another context",
+            uuid + "[zz @ 0x9] User Data=" + other + "\n[zz @ 0x9] \n" + whole + end,
+            [good],
+        ),
+        (
+            "level tag in the log context",
+            uuid.replace(ctx, ctx + "[info] ")
+            + whole.replace(ctx, ctx + "[info] ")
+            + ctx
+            + "[info] \n",
+            [good],
+        ),
+        (
+            "progress line before the empty line",
+            uuid
+            + whole
+            + "frame=    1 fps=0.0 q=-0.0 size=N/A time=00:00:00.04\n"
+            + end,
+            [good],
+        ),
+    )
+
+
+def payload_framing_failures(good):
+    """Logs whose framing hides where the payload ends, or stale UUIDs: refused.
+    A line without the context between the payload and the empty line is not
+    the payload's and leaves it whole."""
+    cases = payload_framing_cases("[Parsed_showinfo_5 @ 0x1] ", good.hex(), good)
+    failures = []
+    for label, log, want in cases:
+        try:
+            got = blobs_from_log(log)
+        except (ValueError, struct.error, MapError) as exc:
+            got = "raised %s" % type(exc).__name__
+        if got != want:
+            failures.append(
+                "payload framing, %s: expected %s"
+                % (label, "whole" if want else "refused")
+            )
+    return failures
+
+
+def self_test_split_payload(good):
+    """A payload split by another thread's message is refused; one followed by a
+    message after its last byte is read whole."""
+    ctx, digits = "[Parsed_showinfo_5 @ 0x1] ", good.hex()
+    head = "%sUUID=%s\n%sUser Data=" % (ctx, PELORUS_UUID, ctx)
+    tail = "\n%s\n%scolor_range:unknown\n" % (ctx, ctx)
+    failures = payload_framing_failures(good)
+    for label, body, whole in split_payload_cases(ctx, digits):
+        if blobs_from_log(head + body + tail) != ([good] if whole else []):
+            failures.append(
+                "split payload, %s: expected %s"
+                % (label, "whole" if whole else "refused")
+            )
+    return failures
+
+
 def self_test():
     band, var, edge = [200, 210, 220, 230, 240, 250], [1e-4] * 6, [10, 20, 30, 40, 50, 60]
     good = pack_blob(3, 2, band, var, edge)
     ok = decode(blobs_from_log(as_log(good))[0])
     failures = []
+    failures.extend(self_test_split_payload(good))
     if map_problems(ok, (3, 2)):
         failures.append("valid blob rejected: %s" % map_problems(ok, (3, 2)))
 
