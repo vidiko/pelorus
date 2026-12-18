@@ -177,13 +177,16 @@ BOOL_WORDS = {
 
 
 def bool_opt(opts, key, default):
-    """A boolean option as FFmpeg reads it; refuse a value the gate cannot read."""
+    """A boolean option as FFmpeg reads it: a word, an empty value (0) or 0 or 1.
+    Refuse what FFmpeg refuses or the gate cannot read."""
     if key not in opts:
         return default
     val = opts[key].strip().lower()
     if val in BOOL_WORDS:
         return BOOL_WORDS[val]
-    if re.fullmatch(r"[+-]?\d+", val):
+    if val == "":
+        return 0
+    if re.fullmatch(r"[+-]?\d+", val) and int(val) in (0, 1):
         return int(val)
     raise GateError("cannot read %s=%r as a boolean" % (key, opts[key]))
 
@@ -217,8 +220,10 @@ def required_frames(command, consts):
         need += depth if bool_opt(opts, "meta", 1) else 1
     opts = filter_options(command, "pelorus_denoise_vulkan")
     if opts is not None:
-        need += int_opt(opts, "prev", consts["denoise_prev_default"])
-        need += int_opt(opts, "lookahead", consts["denoise_lookahead_default"])
+        limits = (0, consts["denoise_prev_max"])
+        need += int_opt(opts, "prev", consts["denoise_prev_default"], limits)
+        limits = (0, consts["denoise_lookahead_max"])
+        need += int_opt(opts, "lookahead", consts["denoise_lookahead_default"], limits)
     return need
 
 
@@ -497,6 +502,20 @@ def self_cases_retention():
             (2, "extra-hw-frames"),
         ),
         (
+            "denoise prev and lookahead named max exceed pool",
+            fence(
+                'ffmpeg -extra_hw_frames 4 -i in.mkv -vf "pelorus_denoise_vulkan=prev=max:lookahead=max" o.mkv'
+            ),
+            (2, "extra-hw-frames"),
+        ),
+        (
+            "mc empty meta reads as off",
+            fence(
+                'ffmpeg -extra_hw_frames 1 -i in.mkv -vf "pelorus_mc_vulkan=meta=:async_depth=4" o.mkv'
+            ),
+            None,
+        ),
+        (
             "mc meta=false ignores depth",
             fence(
                 'ffmpeg -extra_hw_frames 1 -i in.mkv -vf "pelorus_mc_vulkan=meta=false:async_depth=4" o.mkv'
@@ -708,7 +727,12 @@ def self_test_unreadable_options():
         "denoise_lookahead_default": 0,
     }
     failures = 0
-    for value in ("async_depth=2*2", "meta=maybe", "async_depth=1:meta=auto2"):
+    for value in (
+        "async_depth=2*2",
+        "meta=maybe",
+        "async_depth=1:meta=auto2",
+        "meta=2",
+    ):
         try:
             required_frames('-vf "pelorus_mc_vulkan=%s"' % value, consts)
             failures += 1
