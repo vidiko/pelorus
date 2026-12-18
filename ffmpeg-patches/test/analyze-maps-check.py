@@ -105,7 +105,10 @@ def payload_hex(lines, index, form):
 def join_payload(parts):
     """The parts of a split payload joined to exactly total_size bytes, or None.
     A message that starts with hex letters adds digits to the part before it;
-    they can be told apart only when a single message split the payload."""
+    they can be told apart only when a single message split the payload. The
+    payload breaks at a byte, so the part keeps an even digit count, and the
+    digits taken off must all be letters a-f, as a message word starts; a
+    payload longer than total_size can then not pass by losing digits."""
     joined = "".join(parts)
     if len(parts[0]) < 32:
         return None
@@ -113,9 +116,12 @@ def join_payload(parts):
     extra = len(joined) - want
     if extra == 0:
         return joined
-    if extra < 0 or len(parts) != 2 or len(parts[0]) - extra < 32:
+    keep = len(parts[0]) - extra
+    if extra < 0 or len(parts) != 2 or keep < 32 or keep % 2:
         return None
-    return parts[0][:-extra] + parts[1]
+    if not re.fullmatch(r"[a-f]+", parts[0][keep:]):
+        return None
+    return parts[0][:keep] + parts[1]
 
 
 def blobs_from_log(text, forms=None):
@@ -399,12 +405,14 @@ def cli_self_test():
     return ["missing flag value accepted without error"]
 
 
-def self_test_split_payload(good):
-    """A payload split by other threads' messages is read whole; a damaged one is refused."""
-    ctx, digits = "[Parsed_showinfo_5 @ 0x1] ", good.hex()
-    head = "%sUUID=%s\n%sUser Data=" % (ctx, PELORUS_UUID, ctx)
-    tail = "\n%s\n%scolor_range:unknown\n" % (ctx, ctx)
-    cases = (
+def split_payload_cases(ctx, digits):
+    """(label, log body, read whole?) for payloads split by other threads' messages."""
+    return split_payload_whole(ctx, digits) + split_payload_damaged(ctx, digits)
+
+
+def split_payload_whole(ctx, digits):
+    """Split payloads that join back to total_size bytes."""
+    return (
         (
             "one message",
             digits[:40]
@@ -435,6 +443,12 @@ def self_test_split_payload(good):
             True,
         ),
         ("a message after the last byte", digits + "Output #0\n" + ctx, True),
+    )
+
+
+def split_payload_damaged(ctx, digits):
+    """Split payloads that a reader must refuse."""
+    return (
         ("a lost byte", digits[:40] + "EOF\n" + ctx + digits[42:], False),
         ("a payload that never continues", digits[:40] + "EOF", False),
         ("a split inside the header", digits[:20] + "EOF\n" + ctx + digits[20:], False),
@@ -449,9 +463,31 @@ def self_test_split_payload(good):
             + digits[60:],
             False,
         ),
+        (
+            "four bytes past total_size, split by a hex-letter message",
+            digits[:40] + "decoder x\n" + ctx + digits[40:] + "00000000",
+            False,
+        ),
+        (
+            "a split inside a byte, the log carries whole bytes",
+            digits[:41] + "ab x\n" + ctx + digits[41:],
+            False,
+        ),
+        (
+            "four bytes past total_size, split by a two-letter message",
+            digits[:40] + "de x\n" + ctx + digits[40:] + "00000000",
+            False,
+        ),
     )
+
+
+def self_test_split_payload(good):
+    """A payload split by other threads' messages is read whole; a damaged one is refused."""
+    ctx, digits = "[Parsed_showinfo_5 @ 0x1] ", good.hex()
+    head = "%sUUID=%s\n%sUser Data=" % (ctx, PELORUS_UUID, ctx)
+    tail = "\n%s\n%scolor_range:unknown\n" % (ctx, ctx)
     failures = []
-    for label, body, whole in cases:
+    for label, body, whole in split_payload_cases(ctx, digits):
         if blobs_from_log(head + body + tail) != ([good] if whole else []):
             failures.append(
                 "split payload, %s: expected %s"
