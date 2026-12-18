@@ -102,6 +102,8 @@ The logs are kept in the maintainer's local evidence store (`.workingdir/evidenc
 
 ## 3B-3 Deferred `meta=1` readback
 
+[ADR-0262](../adr/0262-mc-deferred-readback.md) records the decision and its alternatives.
+
 Run `ffmpeg-patches/test/mc-readback-ab.py --ffmpeg PATH --device N` on one replay build. Use the same device for each depth. The runner trims a moving 1280×720 source before upload to 1, 2, 3, 8 or 24 frames and uses block sizes 8 and 16. The short clips exercise the input status drain. Longer clips reuse FIFO slots.
 
 For each clip, compare `async_depth=2`, `3` and `4` with `async_depth=1`. Require the requested number of complete `framemd5` rows in order, including PTS, and compare the Pelorus blobs from `showinfo` byte for byte. Check each run's verbose shutdown counters. `host_waits` must equal the frame count and `max_pending` must equal the smaller of the depth and the frame count. These counters measure calls and queue occupancy. They do not measure elapsed time.

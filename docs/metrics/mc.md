@@ -90,12 +90,14 @@ block when it reuses a command buffer whose last submission has not finished
 (`ff_vk_exec_start` waits on that buffer's fence), and closing the filter
 drains the pending work.
 
-With `meta=1`, mc queues submitted frames in order. At the default depth of 2,
+With `meta=1`, mc queues submitted frames in order
+([ADR-0262](../adr/0262-mc-deferred-readback.md)). At the default depth of 2,
 it submits the next search before waiting on the oldest search's fence.
 At end of input it finishes every remaining frame, even on a clip shorter
 than the queue depth. Each readback still calls `ff_vk_exec_wait` and copies
 the MV and SAD buffers out of device-local mapped memory with one sequential
-copy per buffer. Mc computes the frame scalars and confidence grid from
+copy per buffer. If a later frame fails, the filter returns that error at
+once, and the frames it still holds are not emitted. Mc computes the frame scalars and confidence grid from
 cached host memory. It allocates the copy targets and p95 scratch only
 when the block grid first appears or grows. `motion_magnitude_p95` is an O(n) radix
 select over the non-negative magnitudes, bit-identical to the earlier O(n²)

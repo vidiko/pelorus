@@ -1167,7 +1167,7 @@ test('mc-denoise-handoff-ab-self-test',
      workdir: meson.project_source_root(),
      suite: 'fast')
 
-# Deferred motion readback (ADR-0260 3B-3). Only the canned logs run here.
+# Deferred motion readback (ADR-0262). Only the canned logs run here.
 test('mc-readback-ab-self-test',
      python_prog,
      args: ['-I', meson.project_source_root() / 'ffmpeg-patches' / 'test' / 'mc-readback-ab.py',

@@ -169,11 +169,39 @@ def filter_options(command, name):
     return opts
 
 
-def int_opt(opts, key, default):
-    try:
-        return int(opts.get(key, default))
-    except ValueError:
+# FFmpeg's boolean option words (libavutil/opt.c set_string_bool), any case.
+BOOL_WORDS = {
+    **dict.fromkeys(("true", "y", "yes", "enable", "enabled", "on"), 1),
+    **dict.fromkeys(("false", "n", "no", "disable", "disabled", "off"), 0),
+}
+
+
+def bool_opt(opts, key, default):
+    """A boolean option as FFmpeg reads it; refuse a value the gate cannot read."""
+    if key not in opts:
         return default
+    val = opts[key].strip().lower()
+    if val in BOOL_WORDS:
+        return BOOL_WORDS[val]
+    if re.fullmatch(r"[+-]?\d+", val):
+        return int(val)
+    raise GateError("cannot read %s=%r as a boolean" % (key, opts[key]))
+
+
+def int_opt(opts, key, default, limits=None):
+    """An integer option; ``limits`` (min, max) resolves FFmpeg's names min and max.
+    Refuse an expression the gate cannot evaluate rather than assume the default."""
+    if key not in opts:
+        return default
+    val = opts[key].strip()
+    names = {"default": default}
+    if limits is not None:
+        names.update(min=limits[0], max=limits[1])
+    if val in names:
+        return names[val]
+    if re.fullmatch(r"[+-]?\d+", val):
+        return int(val)
+    raise GateError("cannot evaluate %s=%r; write a plain integer" % (key, opts[key]))
 
 
 def required_frames(command, consts):
@@ -183,10 +211,10 @@ def required_frames(command, consts):
     if opts is not None:
         # meta=1: depth - 1 held frames plus the reference frame of the oldest one.
         # FFmpeg refuses a depth outside 1..max, so a wrong value must not lower the need.
-        depth = min(
-            max(int_opt(opts, "async_depth", consts["mc_default"]), 1), consts["mc_max"]
-        )
-        need += depth if int_opt(opts, "meta", 1) else 1
+        limits = (1, consts["mc_max"])
+        depth = int_opt(opts, "async_depth", consts["mc_default"], limits)
+        depth = min(max(depth, 1), consts["mc_max"])
+        need += depth if bool_opt(opts, "meta", 1) else 1
     opts = filter_options(command, "pelorus_denoise_vulkan")
     if opts is not None:
         need += int_opt(opts, "prev", consts["denoise_prev_default"])
@@ -462,6 +490,20 @@ def self_cases_retention():
         ("retained table matches the source", case_table(2, 4, 3, 5), None),
         ("stale mc maximum", case_table(2, 3, 3, 5), (5, "retained-table")),
         (
+            "mc depth named max exceeds pool",
+            fence(
+                'ffmpeg -extra_hw_frames 2 -i in.mkv -vf "pelorus_mc_vulkan=async_depth=max" o.mkv'
+            ),
+            (2, "extra-hw-frames"),
+        ),
+        (
+            "mc meta=false ignores depth",
+            fence(
+                'ffmpeg -extra_hw_frames 1 -i in.mkv -vf "pelorus_mc_vulkan=meta=false:async_depth=4" o.mkv'
+            ),
+            None,
+        ),
+        (
             "mc default exceeds one frame",
             fence('ffmpeg -extra_hw_frames 1 -i in.mkv -vf "pelorus_mc_vulkan" o.mkv'),
             (2, "extra-hw-frames"),
@@ -538,7 +580,14 @@ def self_test():
         "denoise_lookahead_max": 1,
     }
     for name, text, expect in self_cases():
-        got = check_recipes("t.md", text, consts, ()) + check_table("t.md", text, consts, ())
+        try:
+            got = check_recipes("t.md", text, consts, ()) + check_table(
+                "t.md", text, consts, ()
+            )
+        except GateError as exc:
+            failures += 1
+            print("self-test FAIL: %s: refused: %s" % (name, exc))
+            continue
         pairs = [(line, rule) for _, line, rule, _ in got]
         if expect is None:
             ok = not got
@@ -557,6 +606,7 @@ def self_test():
                 print("self-test FAIL: %s: still reported with %s disabled" % (name, expect[1]))
     failures += self_test_exceptions()
     failures += self_test_constants()
+    failures += self_test_unreadable_options()
     if failures:
         print("check-doc-recipes self-test: %d failure(s)" % failures)
         return 1
@@ -646,6 +696,26 @@ def self_test_broken_sources(root):
     except GateError:
         # Expected: missing source file must raise GateError.
         pass
+    return failures
+
+
+def self_test_unreadable_options():
+    """An option value the gate cannot evaluate is refused, never read as the default."""
+    consts = {
+        "mc_default": 2,
+        "mc_max": 4,
+        "denoise_prev_default": 3,
+        "denoise_lookahead_default": 0,
+    }
+    failures = 0
+    for value in ("async_depth=2*2", "meta=maybe", "async_depth=1:meta=auto2"):
+        try:
+            required_frames('-vf "pelorus_mc_vulkan=%s"' % value, consts)
+            failures += 1
+            print("self-test FAIL: %s was not refused" % value)
+        except GateError:
+            # Expected: an unreadable option value must stop the gate.
+            pass
     return failures
 
 

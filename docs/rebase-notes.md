@@ -10,7 +10,7 @@ describes the stack as it was when the entry was written: patch counts,
 first entry below (22 patches on the shared FFmpeg fix series, number 0021
 retired).
 
-## 2026-12-17 Deferred mc readback (ADR-0260, 3B-3, regenerates 0007)
+## 2026-12-17 Deferred mc readback (ADR-0262, regenerates 0007)
 
 Patch 0007 changes the mc host filter on `n9.0.2` with shared series `v0.5.0`. The shaders and interop ABI stay unchanged. With `meta=1`, `async_depth` defaults to 2 and ranges from 1 to 4. With `meta=0`, mc emits immediately after submission.
 

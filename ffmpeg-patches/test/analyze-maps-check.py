@@ -104,25 +104,15 @@ def payload_hex(lines, index, form):
 
 def join_payload(parts):
     """The parts of a split payload joined to exactly total_size bytes, or None.
-    A message that starts with hex letters adds digits to the part before it;
-    they can be told apart only when a single message split the payload. The
-    payload breaks at a byte, so the part keeps an even digit count, and the
-    digits taken off must all be letters a-f, as a message word starts. Extra
-    payload bytes printed as letters a-f just before the split still look like
-    the start of the message and pass; any other extra byte is refused."""
+    A message that starts with hex letters or digits adds them to the part
+    before it. Nothing but total_size could tell them from payload digits, and
+    a reader that trims to total_size can hide a lost or an extra byte, so such
+    a join is refused: the comparison then fails instead of passing falsely."""
     joined = "".join(parts)
     if len(parts[0]) < 32:
         return None
     want = 2 * struct.unpack("<I", bytes.fromhex(joined[24:32]))[0]
-    extra = len(joined) - want
-    if extra == 0:
-        return joined
-    keep = len(parts[0]) - extra
-    if extra < 0 or len(parts) != 2 or keep < 32 or keep % 2:
-        return None
-    if not re.fullmatch(r"[a-f]+", parts[0][keep:]):
-        return None
-    return parts[0][:keep] + parts[1]
+    return joined if len(joined) == want else None
 
 
 def blobs_from_log(text, forms=None):
@@ -433,16 +423,6 @@ def split_payload_whole(ctx, digits):
             + digits[60:],
             True,
         ),
-        (
-            "a message that starts with a hex digit",
-            digits[:40] + "f: x\n" + ctx + digits[40:],
-            True,
-        ),
-        (
-            "a message that starts with hex letters",
-            digits[:40] + "decoder x\n" + ctx + digits[40:],
-            True,
-        ),
         ("a message after the last byte", digits + "Output #0\n" + ctx, True),
     )
 
@@ -451,6 +431,21 @@ def split_payload_damaged(ctx, digits):
     """Split payloads that a reader must refuse."""
     return (
         ("a lost byte", digits[:40] + "EOF\n" + ctx + digits[42:], False),
+        (
+            "a message that starts with a hex digit",
+            digits[:40] + "f: x\n" + ctx + digits[40:],
+            False,
+        ),
+        (
+            "a message that starts with hex letters",
+            digits[:40] + "decoder x\n" + ctx + digits[40:],
+            False,
+        ),
+        (
+            "a lost byte under a message that starts with hex letters",
+            digits[:40] + "decoder x\n" + ctx + digits[42:],
+            False,
+        ),
         ("a payload that never continues", digits[:40] + "EOF", False),
         ("a split inside the header", digits[:20] + "EOF\n" + ctx + digits[20:], False),
         (
