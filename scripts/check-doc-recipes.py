@@ -169,21 +169,23 @@ def filter_instances(command, name):
     labels are dropped and whitespace around names, keys and values is trimmed
     (libavfilter/graphparser.c and av_get_token). FFmpeg-level quotes and
     backslash escapes inside a Pelorus filter are refused, as are positional
-    values: the gate does not map positions to options."""
-    if name not in command:
-        return []
+    values: the gate does not map positions to options. The name is compared
+    after removing quotes and escapes, as FFmpeg reads it, so an escaped name
+    is refused rather than skipped."""
     try:
         words = shlex.split(command)
     except ValueError as exc:
         raise GateError("cannot split the command into shell words: %s" % exc) from exc
     found = []
     for word in words:
-        for part in re.split(r"[,;]", word) if name in word else ():
-            filt = LABELS_RE.sub("", part)
-            head, _, value = filt.partition("=")
+        for part in re.split(r"[,;]", word):
+            plain = re.sub(r"\\(.)", r"\1", part).replace("'", "")
+            head = LABELS_RE.sub("", plain).partition("=")[0]
             if head.strip().split("@", 1)[0] != name:
                 continue
-            if "'" in filt or "\\" in filt:
+            filt = LABELS_RE.sub("", part)
+            value = filt.partition("=")[2]
+            if plain != part:
                 raise GateError(
                     "%s: quoted or escaped options are not read; write them plainly"
                     % filt
@@ -198,7 +200,7 @@ def instance_options(name, value):
     for item in value.split(":"):
         if "=" in item:
             key, val = item.split("=", 1)
-            opts[key.strip()] = val.strip()
+            opts[key.strip()] = val
         elif item.strip():
             raise GateError(
                 "%s=%s: name each option; positional values are not read"
@@ -783,6 +785,8 @@ def self_test_unreadable_options():
         "pelorus_mc_vulkan='async_depth=4'",
         "pelorus_mc_vulkan=async_depth=4\\,",
         "pelorus_mc_vulkan=async\\_depth=4",
+        "pelorus_mc_\\\\vulkan=async_depth=4",
+        "'pelorus_mc_vulkan'=async_depth=4",
     ):
         try:
             required_frames('-vf "%s"' % value, consts)
@@ -814,6 +818,8 @@ def self_test_option_bounds():
         ('"pelorus_mc_vulkan@a-b.c=async_depth=4"', 4),
         ('"pelorus_mc_vulkan@a=async_depth=1,pelorus_mc_vulkan@b=async_depth=4"', 5),
         ('"pelorus_mc_vulkan_x=async_depth=4"', 0),
+        ('"pelorus_denoise_vulkan=prev=1,pelorus_denoise_vulkan=prev=2"', 3),
+        ('"pelorus_mc_vulkan=async_depth=3,pelorus_denoise_vulkan=prev=1"', 4),
     ):
         try:
             got = required_frames("-vf %s" % value, consts)
