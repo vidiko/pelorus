@@ -181,79 +181,78 @@ def find_line(nos, lines_text, needle):
 # may hold a comma or semicolon.
 LABEL_RE = re.compile(r"\[[^\]]*\]")
 
-# Shell forms that bash reads and shlex does not (or reads otherwise). A form
-# is tested at a character position with the quote state there: None outside
-# quotes, or the open quote character.
-SHELL_FORMS = (
-    ("ANSI-C quoting $'...'", lambda c, q, i: q is None and c[i : i + 2] == "$'"),
-    ('locale quoting $"..."', lambda c, q, i: q is None and c[i : i + 2] == '$"'),
-    (
-        "parameter or command expansion",
-        lambda c, q, i: (
-            q != "'"
-            and (
-                c[i] == "`"
-                or (
-                    c[i] == "$" and re.match(r"[A-Za-z_{(0-9@*#?!$-]", c[i + 1 : i + 2])
-                )
-            )
-        ),
-    ),
-    ("brace expansion", lambda c, q, i: q is None and c[i] == "{"),
-    ("a glob pattern", lambda c, q, i: q is None and c[i] in "*?["),
-    (
-        "history expansion",
-        lambda c, q, i: (
-            q != "'" and c[i] == "!" and c[i + 1 : i + 2] not in ("", " ", "=", "(")
-        ),
-    ),
-    (
-        "process substitution",
-        lambda c, q, i: q is None and c[i : i + 2] in ("<(", ">("),
-    ),
+# The gate reads a command only when bash would read it as the plain words
+# shlex.split returns. Outside quotes a character must be in this allow-list
+# (operators and redirections are handled separately); inside double quotes
+# $, ` and ! stay refused, since bash expands them there. Everything else,
+# such as expansions, globs, braces, history and process substitution, is a
+# form the gate cannot read, and the command is refused.
+PLAIN_UNQUOTED = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 \t\n_-.,:/=+@%^#<>"
 )
-BUDGET_RE = re.compile(r"-hwaccel\b|-extra_hw_frames\b")
+EXPANDED_IN_DOUBLE_QUOTES = frozenset("$`!")
+BUDGET_FLAGS = ("-hwaccel", "-extra_hw_frames")
 
 
 def shell_forms(command):
-    """(forms, operator): the SHELL_FORMS names found in `command`, and the
-    index of its first unquoted command operator (; | &, but not the & of a
-    redirection such as 2>&1), or None."""
-    found, operator, quote, i = [], None, None, 0
+    """(refused, operator): characters of `command` that make it more than
+    plain shell words, and the index of its first unquoted command operator
+    (; | &, but not the & of a redirection such as 2>&1), or None."""
+    refused, operator, quote, i = [], None, None, 0
     while i < len(command):
         ch = command[i]
-        found += [name for name, test in SHELL_FORMS if test(command, quote, i)]
-        if quote is None and operator is None and ch in ";|&":
-            operator = None if command[i - 1 : i] in ("<", ">") else i
         if quote == "'":
             quote = None if ch == "'" else quote
         elif ch == "\\":
             i += 1
         elif quote == '"':
+            if ch in EXPANDED_IN_DOUBLE_QUOTES:
+                refused.append(ch)
             quote = None if ch == '"' else quote
         elif ch in "'\"":
             quote = ch
+        elif ch in ";|&":
+            redirect = ch == "&" and command[i - 1 : i] in ("<", ">")
+            if operator is None and not redirect:
+                operator = i
+        elif ch not in PLAIN_UNQUOTED:
+            refused.append(ch)
         i += 1
-    return found, operator
+    return refused, operator
 
 
 def refuse_shell_forms(command, name):
-    """Refuse a command whose reading by shlex could differ from bash's where it
-    matters: ANSI-C and locale quoting anywhere; expansions where a frame budget
-    is checked; other forms where `name` appears; and a command operator with
-    the name or a budget flag after it, since bash runs that part separately."""
-    forms, operator = shell_forms(command)
-    plain = re.sub(r"[\s\\'\"]", "", command)
-    for form in forms:
-        quoting = form.endswith('..."') or form.endswith("...'")
-        budget = form.startswith("parameter") and BUDGET_RE.search(command)
-        if quoting or budget or (name in plain and not form.startswith("parameter")):
-            raise GateError("%s is not read; write the command plainly" % form)
+    """Refuse a command that is not plain shell words, and one whose command
+    operator has the filter or a budget flag after it, since bash runs that
+    part as a separate command."""
+    refused, operator = shell_forms(command)
+    if refused:
+        raise GateError(
+            "%r is not part of a plain shell word; write the command plainly"
+            % "".join(sorted(set(refused)))
+        )
     tail = command[operator:] if operator is not None else ""
-    if name in re.sub(r"[\s\\'\"]", "", tail) or BUDGET_RE.search(tail):
+    plain_tail = re.sub(r"[\s\\'\"]", "", tail)
+    if name in plain_tail or any(flag in plain_tail for flag in BUDGET_FLAGS):
         raise GateError(
             "a command operator splits a %s command; give one command" % name
         )
+
+
+def budget_flags(command):
+    """(extra_hw_frames or None, hardware decode), read from the shell words of
+    `command` up to its first operator, as ffmpeg receives them."""
+    operator = shell_forms(command)[1]
+    try:
+        words = shlex.split(command[:operator])
+    except ValueError as exc:
+        raise GateError("cannot split the command into shell words: %s" % exc) from exc
+    extra, hw_dec = None, False
+    for flag, value in zip(words, words[1:] + [""]):
+        if flag == "-extra_hw_frames" and extra is None:
+            extra = int(value) if re.fullmatch(r"[0-9]+", value) else None
+        hw_dec = hw_dec or (flag == "-hwaccel" and value not in ("", "none"))
+    return extra, hw_dec
 
 
 def filter_instances(command, name):
@@ -406,16 +405,21 @@ def check_recipes(path, text, consts, off):
                                  "encoder %s is neither hardware nor software in the gate's lists"
                                  % ", ".join(e for e in encoders if classify(e) == "unknown")))
             need = required_frames(command, consts)
-            m = re.search(r"-extra_hw_frames\s+(\d+)", command)
-            hw_dec = re.search(r"-hwaccel\s+(?!none\b)\S+", command) is not None
-            if need and (hw_dec or m) and "extra-hw-frames" not in off:
-                if not m:
+            extra, hw_dec = budget_flags(command)
+            if need and (hw_dec or extra is not None) and "extra-hw-frames" not in off:
+                if extra is None:
                     findings.append((path, first, "extra-hw-frames",
                                      "hardware decode with filters that keep %d frame(s) and no -extra_hw_frames" % need))
-                elif int(m.group(1)) < need:
-                    findings.append((path, find_line(nos, lines, "-extra_hw_frames"), "extra-hw-frames",
-                                     "-extra_hw_frames %s is below the %d frame(s) the filters keep"
-                                     % (m.group(1), need)))
+                elif extra < need:
+                    findings.append(
+                        (
+                            path,
+                            find_line(nos, lines, "-extra_hw_frames"),
+                            "extra-hw-frames",
+                            "-extra_hw_frames %s is below the %d frame(s) the filters keep"
+                            % (extra, need),
+                        )
+                    )
     return findings
 
 
@@ -591,12 +595,29 @@ def self_cases():
 
 def self_cases_labels():
     """Brackets in words without a Pelorus filter, such as file names, are not
-    link labels and are not checked."""
+    link labels and are not checked; budget flags are read from shell words."""
     return [
         (
             "a quote in brackets of a file name, no Pelorus filter",
             fence('ffmpeg -i "movie [Director\'s Cut].mkv" -c:v libx264 out.mkv'),
             None,
+        ),
+        (
+            "-hwaccel none is software decode",
+            fence("ffmpeg -hwaccel none -vf pelorus_mc_vulkan=async_depth=4 o.mkv"),
+            None,
+        ),
+        (
+            "a quoted -hwaccel is read as ffmpeg receives it",
+            fence('ffmpeg "-hwaccel" vulkan -vf pelorus_mc_vulkan=async_depth=4 o.mkv'),
+            (2, "extra-hw-frames"),
+        ),
+        (
+            "a quoted -extra_hw_frames value is read as ffmpeg receives it",
+            fence(
+                "ffmpeg -hwaccel vulkan -extra_hw_frames '2' -vf pelorus_mc_vulkan=async_depth=4 o.mkv"
+            ),
+            (2, "extra-hw-frames"),
         ),
         (
             "a quote in brackets of a file name beside a Pelorus filter",
@@ -1034,28 +1055,32 @@ def self_test_option_bounds():
 
 
 def shell_form_cases():
-    """(command, frames wanted or "refused") for shell forms bash reads otherwise."""
+    """(command, frames wanted or "refused"): every form other than plain shell
+    words is refused, one case per refused character; operators and
+    redirections are read as bash reads them."""
     mc = "pelorus_mc_vulkan=async_depth=4"
     return (
         ("ffmpeg -vf $'pelorus_mc_vul\\x6ban=async_depth=4' o.mkv", "refused"),
-        ("ffmpeg -vf $'%s' o.mkv" % mc, "refused"),
-        ('ffmpeg -vf $"%s" o.mkv' % mc, "refused"),
-        ('ffmpeg -extra_hw_frames 2 -vf "$F" o.mkv', "refused"),
-        ("ffmpeg -hwaccel vulkan -vf `cat graph.txt` o.mkv", "refused"),
-        ('ffmpeg -vf "hwupload,$f,hwdownload" -f null -', 0),
-        ("ffmpeg -vf %s,null o.mkv '$HOME'" % mc, 4),
-        ("ffmpeg -vf pelorus_mc_vulkan=async_depth={1,4} o.mkv", "refused"),
+        ('ffmpeg -vf $"null" -vf "%s" o.mkv' % mc, "refused"),
+        ("ffmpeg $HW -vf %s o.mkv" % mc, "refused"),
+        ('ffmpeg -vf "hwupload,$f,hwdownload" -f null -', "refused"),
+        ("ffmpeg -vf `cat graph.txt` o.mkv", "refused"),
+        ('ffmpeg -vf "`cat graph.txt`" o.mkv', "refused"),
+        ("ffmpeg -vf pelorus_mc_vul{kan=async_depth=4,x} o.mkv", "refused"),
         ("ffmpeg -vf [in]%s o.mkv" % mc, "refused"),
         ('ffmpeg -vf "%s" o*.mkv' % mc, "refused"),
+        ('ffmpeg -vf "%s" o?.mkv' % mc, "refused"),
+        ('ffmpeg -vf "%s" ~/o.mkv' % mc, "refused"),
+        ('ffmpeg -vf "%s" o.mkv > >(cat)' % mc, "refused"),
+        ('ffmpeg -vf "%s" o.mkv !x' % mc, "refused"),
         ('ffmpeg -vf "%s,!x" o.mkv' % mc, "refused"),
+        ("ffmpeg -vf '%s' o.mkv '$HOME' '!x' '{a,b}'" % mc, 4),
         ('ffmpeg -vf "%s" -f null - 2>&1 | grep frame' % mc, 4),
+        ('ffmpeg -i a.mkv 2>&1 -vf "%s" o.mkv' % mc, 4),
+        ('ffmpeg -vf "%s;x" o.mkv' % mc, 4),
         ('ffmpeg -vf "%s" a.mkv; ffmpeg -extra_hw_frames 9 b.mkv' % mc, "refused"),
         ('ffmpeg -i a.mkv o.mkv && ffmpeg -vf "%s" o.mkv' % mc, "refused"),
-        ('ffmpeg -vf "%s" o.mkv > <(cat)' % mc, "refused"),
-        ('ffmpeg -vf "%s;x" o.mkv' % mc, 4),
-        ('ffmpeg -i a.mkv 2>&1 -vf "%s" o.mkv' % mc, 4),
-        ('ffmpeg -vf $"null" -vf "%s" o.mkv' % mc, "refused"),
-        ('ffmpeg -vf "%s" o{1,2}.mkv' % mc, "refused"),
+        ("ffmpeg -i a.mkv o.mkv | ffmpeg -hwaccel vulkan -i - o.mkv", "refused"),
     )
 
 
