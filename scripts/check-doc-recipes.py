@@ -157,8 +157,9 @@ def find_line(nos, lines_text, needle):
     return nos[0]
 
 
-# A filter's leading and trailing link labels, such as [in] and [out].
-LABELS_RE = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*|(?:\s*\[[^\]]*\])*\s*$")
+# A link label such as [in]; FFmpeg reads it up to the closing bracket, so it
+# may hold a comma or semicolon.
+LABEL_RE = re.compile(r"\[[^\]]*\]")
 
 
 def filter_instances(command, name):
@@ -178,13 +179,15 @@ def filter_instances(command, name):
         raise GateError("cannot split the command into shell words: %s" % exc) from exc
     found = []
     for word in words:
-        for part in re.split(r"[,;]", word):
+        labels = LABEL_RE.findall(word)
+        if any("'" in label or "\\" in label for label in labels):
+            raise GateError("%s: quoted or escaped link labels are not read" % word)
+        for part in re.split(r"[,;]", LABEL_RE.sub(" ", word)):
             plain = re.sub(r"\\(.)", r"\1", part).replace("'", "")
-            head = LABELS_RE.sub("", plain).partition("=")[0]
-            if head.strip().split("@", 1)[0] != name:
+            head, _, value = part.partition("=")
+            if plain.partition("=")[0].strip().split("@", 1)[0] != name:
                 continue
-            filt = LABELS_RE.sub("", part)
-            value = filt.partition("=")[2]
+            filt = part.strip()
             if plain != part:
                 raise GateError(
                     "%s: quoted or escaped options are not read; write them plainly"
@@ -200,6 +203,8 @@ def instance_options(name, value):
     for item in value.split(":"):
         if "=" in item:
             key, val = item.split("=", 1)
+            if len(key.split()) != 1:
+                raise GateError("%s: cannot read the option name %r" % (name, key))
             opts[key.strip()] = val
         elif item.strip():
             raise GateError(
@@ -787,6 +792,9 @@ def self_test_unreadable_options():
         "pelorus_mc_vulkan=async\\_depth=4",
         "pelorus_mc_\\\\vulkan=async_depth=4",
         "'pelorus_mc_vulkan'=async_depth=4",
+        "null['a,b'];['a,b']pelorus_mc_vulkan=async_depth=4",
+        "pelorus_mc_vulkan=async_ depth=4",
+        "pelorus_mc_vulkan=async_depth=4\" '",
     ):
         try:
             required_frames('-vf "%s"' % value, consts)
@@ -819,6 +827,8 @@ def self_test_option_bounds():
         ('"pelorus_mc_vulkan@a=async_depth=1,pelorus_mc_vulkan@b=async_depth=4"', 5),
         ('"pelorus_mc_vulkan_x=async_depth=4"', 0),
         ('"pelorus_denoise_vulkan=prev=1,pelorus_denoise_vulkan=prev=2"', 3),
+        ('"null[a,b];[a,b]pelorus_mc_vulkan=async_depth=4[v]"', 4),
+        ('"null[a;b];[a;b]pelorus_mc_vulkan=async_depth=4[v]"', 4),
         ('"pelorus_mc_vulkan=async_depth=3,pelorus_denoise_vulkan=prev=1"', 4),
     ):
         try:
