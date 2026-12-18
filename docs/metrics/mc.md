@@ -119,6 +119,14 @@ depth 1 it keeps only the previous frame. That is 2 frames by default and at
 most 4. With `meta=0`,
 mc ignores the depth and forwards each frame immediately after submission.
 
+This command turns the added frame of latency off:
+
+```bash
+ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk -i input.mkv \
+       -vf "format=nv12,hwupload,pelorus_mc_vulkan=async_depth=1" \
+       -c:v hevc_vulkan -qp 28 low-latency.mkv
+```
+
 With `meta=0` this instance attaches no new motion data; motion data an earlier
 `pelorus_mc_vulkan=meta=1` attached passes through on the frame and stays
 available to the denoise fallback, `pelorus_scenecut` and
@@ -148,8 +156,10 @@ pixel-modifying stage so its MVs describe the frames the encoder will see:
 hwupload → pelorus_analyze → pelorus_mc → pelorus_denoise → pelorus_deband → (hwdownload) → encoder
 ```
 
-It keeps a 1-frame causal history (a clone — a refcount bump on the hwframe, no
-pixel copy) as the reference. Frame 0 has no reference and emits a zero field.
+It keeps the previous frame (a clone — a refcount bump on the hwframe, no pixel
+copy) as the reference. With `meta=1` it also holds submitted frames until their
+readback (see Latency under [Options](#options)). Frame 0 has no reference and
+emits a zero field.
 
 ### Motion handoff to denoise
 

@@ -5,7 +5,9 @@
 
 Run with --ffmpeg PATH [--device N] or --self-test. Trim before upload so
 short inputs exercise the status drain. Keep showinfo after the direct
-denoise consumer so it cannot interrupt the GPU handoff.
+denoise consumer so it cannot interrupt the GPU handoff. Both runs use the
+same search, so this proves only that the depth changes nothing;
+mc-predictor-ab.py compares the field itself with another build.
 """
 
 from __future__ import annotations
@@ -41,12 +43,11 @@ def argv_for(device: int, case: Case, depth: int) -> list[str]:
         filters += f":bsize={case.bsize}"
     if case.lookahead is not None:
         filters += f",pelorus_denoise_vulkan=mc=1:lookahead={case.lookahead}"
-    return handoff.framemd5_args(
-        device,
-        "1280x720",
-        case.frames,
-        f"format=yuv420p,hwupload,{filters},showinfo,hwdownload,format=yuv420p",
-    )
+    chain = f"format=yuv420p,hwupload,{filters},showinfo,hwdownload,format=yuv420p"
+    return [
+        "-nostats",
+        *handoff.framemd5_args(device, "1280x720", case.frames, chain),
+    ]
 
 
 def compare(base: Run, candidate: Run, case: Case, depth: int) -> None:

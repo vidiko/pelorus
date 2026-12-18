@@ -182,7 +182,9 @@ def required_frames(command, consts):
     opts = filter_options(command, "pelorus_mc_vulkan")
     if opts is not None:
         # meta=1: depth - 1 held frames plus the reference frame of the oldest one.
-        need += int_opt(opts, "async_depth", consts["mc_default"]) if int_opt(opts, "meta", 1) else 1
+        # FFmpeg refuses a depth outside 1..max, so a wrong value must not lower the need.
+        depth = min(max(int_opt(opts, "async_depth", consts["mc_default"]), 1), consts["mc_max"])
+        need += depth if int_opt(opts, "meta", 1) else 1
     opts = filter_options(command, "pelorus_denoise_vulkan")
     if opts is not None:
         need += int_opt(opts, "prev", consts["denoise_prev_default"])
@@ -415,6 +417,9 @@ def self_cases():
          fence('ffmpeg -extra_hw_frames 1 -i in.mkv -vf "pelorus_mc_vulkan=meta=0:async_depth=4" o.mkv'), None),
         ("mc synchronous readback",
          fence('ffmpeg -extra_hw_frames 1 -i in.mkv -vf "pelorus_mc_vulkan=async_depth=1" o.mkv'), None),
+        ("mc depth below the option range still needs a frame",
+         fence('ffmpeg -hwaccel cuda -i in.mkv -vf "pelorus_mc_vulkan=async_depth=0" -c:v hevc_nvenc o.mkv'),
+         (2, "extra-hw-frames")),
         ("hardware decode, mc, no -extra_hw_frames",
          fence('ffmpeg -hwaccel cuda -i in.mkv -vf "pelorus_mc_vulkan" -c:v hevc_nvenc o.mkv'),
          (2, "extra-hw-frames")),

@@ -74,29 +74,48 @@ def uncobs(enc):
     return bytes(out)
 
 
-def payload_hex(lines, index):
+def payload_hex(lines, index, form):
     """Payload digits of the "User Data=" line at `index`, or None without one.
     showinfo prints the payload one byte per log call, so a message of another
     FFmpeg thread can land inside it. That message follows the digits on their
     line, and the rest continues on later lines with the same context prefix,
-    until the line break that showinfo prints after the payload."""
+    until the line break that showinfo prints after the payload. The image's
+    own total_size must confirm a joined payload; a carrier has none in clear."""
     match = re.match(r"(.*?)User Data=([0-9a-f]*)(.*)$", lines[index])
     if not match:
         return None
     prefix, digits, foreign = match.groups()
     if not foreign.strip():
         return digits
-    if not prefix:
+    if not prefix or form != "blob":
         return None
-    digits = digits[:len(digits) // 2 * 2]
+    parts = [digits]
     for line in lines[index + 1:]:
+        if PELORUS_UUID in line or CARRIER_UUID in line:
+            return None
         if not line.startswith(prefix):
             continue
         part, foreign = re.match(r"([0-9a-f]*)(.*)$", line[len(prefix):]).groups()
+        parts.append(part)
         if not foreign.strip():
-            return digits + part
-        digits += part[:len(part) // 2 * 2]
+            return join_payload(parts)
     return None
+
+
+def join_payload(parts):
+    """The parts of a split payload joined to exactly total_size bytes, or None.
+    A message that starts with hex letters adds digits to the part before it;
+    they can be told apart only when a single message split the payload."""
+    joined = "".join(parts)
+    if len(parts[0]) < 32:
+        return None
+    want = 2 * struct.unpack("<I", bytes.fromhex(joined[24:32]))[0]
+    extra = len(joined) - want
+    if extra == 0:
+        return joined
+    if extra < 0 or len(parts) != 2 or len(parts[0]) - extra < 32:
+        return None
+    return parts[0][:-extra] + parts[1]
 
 
 def blobs_from_log(text, forms=None):
@@ -109,7 +128,7 @@ def blobs_from_log(text, forms=None):
         if PELORUS_UUID in line or CARRIER_UUID in line:
             pending = "blob" if PELORUS_UUID in line else "carrier"
             continue
-        digits = payload_hex(lines, index) if pending else None
+        digits = payload_hex(lines, index, pending) if pending else None
         if digits is not None:
             data = bytes.fromhex(digits)
             blobs.append(uncobs(data) if pending == "carrier" else data)
@@ -381,7 +400,7 @@ def cli_self_test():
 
 
 def self_test_split_payload(good):
-    """A payload split by other threads' messages is read whole; a lost byte is not hidden."""
+    """A payload split by other threads' messages is read whole; a damaged one is refused."""
     ctx, digits = "[Parsed_showinfo_5 @ 0x1] ", good.hex()
     head = "%sUUID=%s\n%sUser Data=" % (ctx, PELORUS_UUID, ctx)
     tail = "\n%s\n%scolor_range:unknown\n" % (ctx, ctx)
@@ -389,13 +408,17 @@ def self_test_split_payload(good):
         ("one message", digits[:40] + "EOF while reading input\n[in#0 @ 0x2] done\n" + ctx + digits[40:], True),
         ("two messages", digits[:40] + "Output #0\n" + ctx + digits[40:60] + "[x @ 0x2] y\n" + ctx + digits[60:], True),
         ("a message that starts with a hex digit", digits[:40] + "f: x\n" + ctx + digits[40:], True),
+        ("a message that starts with hex letters", digits[:40] + "decoder x\n" + ctx + digits[40:], True),
         ("a message after the last byte", digits + "Output #0\n" + ctx, True),
         ("a lost byte", digits[:40] + "EOF\n" + ctx + digits[42:], False),
         ("a payload that never continues", digits[:40] + "EOF", False),
+        ("a split inside the header", digits[:20] + "EOF\n" + ctx + digits[20:], False),
+        ("two messages, one with hex letters", digits[:40] + "decoder\n" + ctx + digits[40:60] + "EOF\n" + ctx
+         + digits[60:], False),
     )
     failures = []
     for label, body, whole in cases:
-        if (blobs_from_log(head + body + tail) == [good]) != whole:
+        if blobs_from_log(head + body + tail) != ([good] if whole else []):
             failures.append("split payload, %s: expected %s" % (label, "whole" if whole else "refused"))
     return failures
 

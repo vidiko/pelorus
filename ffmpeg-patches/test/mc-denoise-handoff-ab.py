@@ -52,16 +52,18 @@ def argv_for(
         f"format=yuv420p,hwupload,pelorus_mc_vulkan=bsize={bsize}:{route},"
         f"pelorus_denoise_vulkan=mc=1:lookahead={lookahead},hwdownload,format=yuv420p"
     )
-    return framemd5_args(device, size, frames, filters)
+    return ["-nostats", *framemd5_args(device, size, frames, filters)]
 
 
 def framemd5_args(device: int, size: str, frames: int, filters: str) -> list[str]:
-    """Use a bounded moving source and preserve output timestamps."""
+    """Use a bounded moving source and preserve output timestamps.
+
+    Callers add -nostats, so check-showinfo-nostats.py sees it beside showinfo.
+    """
     source = f"testsrc2=size={size}:rate=30,scroll=horizontal=-0.003:vertical=0.002"
     return [
         "-hide_banner",
         "-nostdin",
-        "-nostats",
         "-v",
         "verbose",
         "-init_hw_device",

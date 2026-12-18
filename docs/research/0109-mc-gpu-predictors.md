@@ -110,9 +110,25 @@ Repeat the depth 1 and 4 comparison on 24 frames at block size 16 with a directl
 
 `showinfo` prints a payload one byte per log call, so at `-v verbose` a message of another FFmpeg thread can land inside it. The blob reader in `ffmpeg-patches/test/analyze-maps-check.py` joins such a split payload; its self-test plants the split forms and a lost byte.
 
+### Results
+
+| Check | RTX 4090 | Arc A380 | Radeon iGPU (RADV) | lavapipe |
+| --- | --- | --- | --- | --- |
+| `mc-readback-ab.py`: depths 2, 3 and 4 against depth 1, frames and side data byte-identical | 12 of 12 | 12 of 12 | 12 of 12 | 12 of 12 |
+| `mc-denoise-handoff-ab.py`: GPU handoff against side data | 16 of 16 | 16 of 16 | 16 of 16 | 16 of 16 |
+
+The lavapipe soak (`vulkan-lavapipe-filters.sh --soak`, 3000 frames, validation layer on) passes for `mc`, `mc_depth1`, `mc_depth4`, `mc_denoise`, `mc_handoff` and `mc_fallback` with no validation message and no memory growth above its limit.
+
 ### Cost of each depth
 
-Measured 2026-12-17 on one replay build (full series replay, exit 0, Vulkan-Headers 1.4.363 as in 3B-2, `MC_GAIN_SKIP` naming the stale driver records). Eight uploaded `testsrc2` frames loop through `pelorus_mc_vulkan` into a null output, so decode, upload per frame and download are not in the numbers. Wall time is the `rtime` of `-benchmark`, the median of three interleaved runs, on a host that other builds also loaded.
+Measured 2026-12-17 on one replay build (full series replay, exit 0, Vulkan-Headers 1.4.363 as in 3B-2, `MC_GAIN_SKIP` naming the stale driver records). Eight uploaded `testsrc2` frames loop through `pelorus_mc_vulkan` into a null output, so decode, upload per frame and download are not in the numbers. Wall time is the `rtime` of `-benchmark`, the median of three interleaved runs, on a host that other builds also loaded. One run, with `DEVICE`, `SIZE`, `FRAMES` and the mc options replaced per cell:
+
+```sh
+ffmpeg -hide_banner -nostdin -benchmark -init_hw_device vulkan=vk:DEVICE -filter_hw_device vk \
+  -f lavfi -i testsrc2=size=SIZE:rate=30,scroll=horizontal=0.004:vertical=0.002 \
+  -vf "trim=end_frame=8,format=nv12,hwupload,loop=loop=-1:size=8,setpts=N/30/TB,trim=end_frame=FRAMES,pelorus_mc_vulkan=meta=1:async_depth=2,null" \
+  -f null -
+```
 
 | Device | Size, frames | `async_depth=1` | `async_depth=2` | `async_depth=4` | `meta=0` |
 | --- | --- | --- | --- | --- | --- |
@@ -124,9 +140,9 @@ Measured 2026-12-17 on one replay build (full series replay, exit 0, Vulkan-Head
 | Radeon iGPU (RADV) | 3840x2160, 40 | 5.464 s | 5.329 s | 5.325 s | 5.314 s |
 
 - On the RTX 4090, depth 2 takes 44 % less time than depth 1 at 1080p and 38 % less at 2160p. What remains above `meta=0` is the copy and the host statistics.
-- On the two slower GPUs the search itself dominates, so the gain is 1 % to 3 %.
+- On the two slower GPUs the search itself dominates, so the gain is about 3 % on the Arc A380 and 1 % to 2 % on the Radeon.
 - Depth 4 is not faster than depth 2 on any device beyond the spread of the runs, and it adds two more frames of latency. The default is therefore 2.
 
-The documented decode recipes were rerun at the default depth on the RTX 4090: Vulkan decode to `hevc_vulkan` with `mc` and denoise, NVDEC to `hevc_nvenc` with `mc` and denoise and with `-pelorus_me_hints 1`, and software decode to `hevc_nvenc` (120 and 3000 frames). Every output decodes to the full frame count. VAAPI decode on the Arc A380 with `async_depth=4` and denoise also passes all 120 frames.
+The documented decode recipes were rerun at the default depth on the RTX 4090: Vulkan decode to `hevc_vulkan` with `mc` and denoise, NVDEC to `hevc_nvenc` with `mc` and denoise and with `-pelorus_me_hints 1`, software decode to `hevc_nvenc` (120 and 3000 frames), and the `pelorus_scenecut` recipe. Every output decodes to the full frame count. VAAPI decode on the Arc A380 with `async_depth=4` and denoise also passes all 120 frames.
 
 The logs are kept in the maintainer's local evidence store (`.workingdir/evidence/109-3b3/`).
