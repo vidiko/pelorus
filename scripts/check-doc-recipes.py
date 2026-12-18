@@ -84,11 +84,13 @@ def classify(encoder):
     return "unknown"
 
 
-def strip_comment(line):
-    """Drop a trailing shell comment: a ``#`` that starts a word outside quotes.
-    A backslash outside single quotes escapes the next character, as in sh."""
+def shell_scan(text):
+    """Read ``text`` as sh does: (where a comment starts or len(text), the quote
+    still open at the end or "", whether the last character is escaped). A
+    comment starts at a # that begins a word outside quotes and is not escaped;
+    a backslash outside single quotes escapes the next character."""
     quote, escaped, word_start = "", False, True
-    for i, ch in enumerate(line):
+    for i, ch in enumerate(text):
         if escaped:
             escaped, word_start = False, False
         elif ch == "\\" and quote != "'":
@@ -98,10 +100,15 @@ def strip_comment(line):
         elif ch in "'\"":
             quote, word_start = ch, False
         elif ch == "#" and word_start:
-            return line[:i]
+            return i, "", False
         else:
             word_start = ch.isspace()
-    return line
+    return len(text), quote, escaped
+
+
+def strip_comment(line):
+    """Drop a trailing shell comment (see shell_scan)."""
+    return line[: shell_scan(line)[0]]
 
 
 def is_ffmpeg_start(line):
@@ -143,18 +150,22 @@ def parse_block(lines, start, end):
         if not is_ffmpeg_start(raw):
             k += 1
             continue
-        parts = []
-        nos = []
+        text, nos = "", []
         while k < end:
-            cur = strip_comment(lines[k])
+            text += lines[k].rstrip()
             nos.append(k + 1)
-            joined = " ".join(parts + [cur])
-            cont = cur.rstrip().endswith("\\")
-            parts.append(cur.rstrip().rstrip("\\"))
             k += 1
-            if not cont and joined.count('"') % 2 == 0:
+            # As sh does: a backslash-newline joins with nothing, a newline
+            # inside quotes stays, and a comment ends the command.
+            cut, quote, escaped = shell_scan(text)
+            if escaped:
+                text = text[:-1]
+            elif quote:
+                text += "\n"
+            else:
+                text = text[:cut]
                 break
-        commands.append((nos[0], " ".join(parts), nos))
+        commands.append((nos[0], text, nos))
     return " ".join(comments), commands
 
 
@@ -492,12 +503,47 @@ def case_table(mc, mc_max, dn_def, dn_max):
 # (name, document text, expected (line, rule) or None for a clean document)
 def self_cases():
     """Pair valid recipes with planted table and frame-budget errors."""
-    return self_cases_encoder() + self_cases_retention() + self_cases_frames()
+    return (
+        self_cases_encoder()
+        + self_cases_retention()
+        + self_cases_frames()
+        + self_cases_joins()
+    )
+
+
+def self_cases_joins():
+    """Commands over several lines, joined and stripped of comments as sh does."""
+    return [
+        (
+            "a backslash-newline joins an unquoted option string with nothing",
+            fence(
+                "ffmpeg -extra_hw_frames 2 -i in.mkv -vf pelorus_mc_vulkan=meta=1:\\",
+                "async_depth=4 o.mkv",
+            ),
+            (2, "extra-hw-frames"),
+        ),
+        (
+            "a hash inside a quoted argument over two lines is not a comment",
+            fence(
+                'ffmpeg -extra_hw_frames 2 -i in.mkv -filter_complex "[0:v]null[l \\',
+                '#c];[l #c]pelorus_mc_vulkan=async_depth=4[o]" -map "[o\\',
+                ']" o.mkv',
+            ),
+            (2, "extra-hw-frames"),
+        ),
+        (
+            "a comment after a finished command is dropped",
+            fence(
+                "ffmpeg -extra_hw_frames 4 -i in.mkv -vf pelorus_mc_vulkan=async_depth=4 o.mkv # was pelorus_mc_vulkan=async_depth=1",
+            ),
+            None,
+        ),
+    ]
 
 
 def self_cases_encoder():
     """Recipes that place hwdownload before hardware, software and unknown encoders."""
-    nv = "ffmpeg -i in.mkv \\\n  -vf \"hwupload,pelorus_deband_vulkan,hwdownload,format=p010le\" \\\n  -c:v hevc_nvenc out.mkv"
+    nv = 'ffmpeg -i in.mkv \\\n  -vf "hwupload,pelorus_deband_vulkan,hwdownload,format=p010le" \\\n  -c:v hevc_nvenc out.mkv'
     return [
         (
             "hardware encoder with hwdownload",
