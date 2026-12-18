@@ -192,8 +192,9 @@ def bool_opt(opts, key, default):
 
 
 def int_opt(opts, key, default, limits=None):
-    """An integer option; ``limits`` (min, max) resolves FFmpeg's names min and max.
-    Refuse an expression the gate cannot evaluate rather than assume the default."""
+    """An integer option; ``limits`` (min, max) resolves FFmpeg's names min and max
+    and, like FFmpeg, refuses a number outside them. Refuse an expression the gate
+    cannot evaluate rather than assume the default."""
     if key not in opts:
         return default
     val = opts[key].strip()
@@ -202,9 +203,13 @@ def int_opt(opts, key, default, limits=None):
         names.update(min=limits[0], max=limits[1])
     if val in names:
         return names[val]
-    if re.fullmatch(r"[+-]?\d+", val):
-        return int(val)
-    raise GateError("cannot evaluate %s=%r; write a plain integer" % (key, opts[key]))
+    if not re.fullmatch(r"[+-]?\d+", val):
+        raise GateError(
+            "cannot evaluate %s=%r; write a plain integer" % (key, opts[key])
+        )
+    if limits is not None and not limits[0] <= int(val) <= limits[1]:
+        raise GateError("%s=%s is outside %d..%d" % (key, val, limits[0], limits[1]))
+    return int(val)
 
 
 def required_frames(command, consts):
@@ -213,10 +218,9 @@ def required_frames(command, consts):
     opts = filter_options(command, "pelorus_mc_vulkan")
     if opts is not None:
         # meta=1: depth - 1 held frames plus the reference frame of the oldest one.
-        # FFmpeg refuses a depth outside 1..max, so a wrong value must not lower the need.
+        # int_opt refuses a depth outside 1..max, as FFmpeg does.
         limits = (1, consts["mc_max"])
         depth = int_opt(opts, "async_depth", consts["mc_default"], limits)
-        depth = min(max(depth, 1), consts["mc_max"])
         need += depth if bool_opt(opts, "meta", 1) else 1
     opts = filter_options(command, "pelorus_denoise_vulkan")
     if opts is not None:
@@ -555,13 +559,6 @@ def self_cases_frames():
             None,
         ),
         (
-            "mc depth below the option range still needs a frame",
-            fence(
-                'ffmpeg -hwaccel cuda -i in.mkv -vf "pelorus_mc_vulkan=async_depth=0" -c:v hevc_nvenc o.mkv'
-            ),
-            (2, "extra-hw-frames"),
-        ),
-        (
             "hardware decode, mc, no -extra_hw_frames",
             fence(
                 'ffmpeg -hwaccel cuda -i in.mkv -vf "pelorus_mc_vulkan" -c:v hevc_nvenc o.mkv'
@@ -724,17 +721,24 @@ def self_test_unreadable_options():
         "mc_default": 2,
         "mc_max": 4,
         "denoise_prev_default": 3,
+        "denoise_prev_max": 4,
         "denoise_lookahead_default": 0,
+        "denoise_lookahead_max": 1,
     }
     failures = 0
     for value in (
-        "async_depth=2*2",
-        "meta=maybe",
-        "async_depth=1:meta=auto2",
-        "meta=2",
+        "pelorus_mc_vulkan=async_depth=2*2",
+        "pelorus_mc_vulkan=meta=maybe",
+        "pelorus_mc_vulkan=async_depth=1:meta=auto2",
+        "pelorus_mc_vulkan=meta=2",
+        "pelorus_mc_vulkan=async_depth=0",
+        "pelorus_mc_vulkan=async_depth=5",
+        "pelorus_denoise_vulkan=prev=-1",
+        "pelorus_denoise_vulkan=prev=5",
+        "pelorus_denoise_vulkan=lookahead=2",
     ):
         try:
-            required_frames('-vf "pelorus_mc_vulkan=%s"' % value, consts)
+            required_frames('-vf "%s"' % value, consts)
             failures += 1
             print("self-test FAIL: %s was not refused" % value)
         except GateError:
