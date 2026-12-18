@@ -181,6 +181,80 @@ def find_line(nos, lines_text, needle):
 # may hold a comma or semicolon.
 LABEL_RE = re.compile(r"\[[^\]]*\]")
 
+# Shell forms that bash reads and shlex does not (or reads otherwise). A form
+# is tested at a character position with the quote state there: None outside
+# quotes, or the open quote character.
+SHELL_FORMS = (
+    ("ANSI-C quoting $'...'", lambda c, q, i: q is None and c[i : i + 2] == "$'"),
+    ('locale quoting $"..."', lambda c, q, i: q is None and c[i : i + 2] == '$"'),
+    (
+        "parameter or command expansion",
+        lambda c, q, i: (
+            q != "'"
+            and (
+                c[i] == "`"
+                or (
+                    c[i] == "$" and re.match(r"[A-Za-z_{(0-9@*#?!$-]", c[i + 1 : i + 2])
+                )
+            )
+        ),
+    ),
+    ("brace expansion", lambda c, q, i: q is None and c[i] == "{"),
+    ("a glob pattern", lambda c, q, i: q is None and c[i] in "*?["),
+    (
+        "history expansion",
+        lambda c, q, i: (
+            q != "'" and c[i] == "!" and c[i + 1 : i + 2] not in ("", " ", "=", "(")
+        ),
+    ),
+    (
+        "process substitution",
+        lambda c, q, i: q is None and c[i : i + 2] in ("<(", ">("),
+    ),
+)
+BUDGET_RE = re.compile(r"-hwaccel\b|-extra_hw_frames\b")
+
+
+def shell_forms(command):
+    """(forms, operator): the SHELL_FORMS names found in `command`, and the
+    index of its first unquoted command operator (; | &, but not the & of a
+    redirection such as 2>&1), or None."""
+    found, operator, quote, i = [], None, None, 0
+    while i < len(command):
+        ch = command[i]
+        found += [name for name, test in SHELL_FORMS if test(command, quote, i)]
+        if quote is None and operator is None and ch in ";|&":
+            operator = None if command[i - 1 : i] in ("<", ">") else i
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == "\\":
+            i += 1
+        elif quote == '"':
+            quote = None if ch == '"' else quote
+        elif ch in "'\"":
+            quote = ch
+        i += 1
+    return found, operator
+
+
+def refuse_shell_forms(command, name):
+    """Refuse a command whose reading by shlex could differ from bash's where it
+    matters: ANSI-C and locale quoting anywhere; expansions where a frame budget
+    is checked; other forms where `name` appears; and a command operator with
+    the name or a budget flag after it, since bash runs that part separately."""
+    forms, operator = shell_forms(command)
+    plain = re.sub(r"[\s\\'\"]", "", command)
+    for form in forms:
+        quoting = form.endswith('..."') or form.endswith("...'")
+        budget = form.startswith("parameter") and BUDGET_RE.search(command)
+        if quoting or budget or (name in plain and not form.startswith("parameter")):
+            raise GateError("%s is not read; write the command plainly" % form)
+    tail = command[operator:] if operator is not None else ""
+    if name in re.sub(r"[\s\\'\"]", "", tail) or BUDGET_RE.search(tail):
+        raise GateError(
+            "a command operator splits a %s command; give one command" % name
+        )
+
 
 def filter_instances(command, name):
     """Option dicts of every ``name`` or ``name@id`` instance in ``command``.
@@ -193,12 +267,15 @@ def filter_instances(command, name):
     values: the gate does not map positions to options. The name is compared
     after removing quotes and escapes, as FFmpeg reads it, so an escaped name
     is refused rather than skipped."""
+    refuse_shell_forms(command, name)
     try:
         words = shlex.split(command)
     except ValueError as exc:
         raise GateError("cannot split the command into shell words: %s" % exc) from exc
     found = []
     for word in words:
+        if name not in re.sub(r"[\\']", "", word):
+            continue
         labels = LABEL_RE.findall(word)
         if any("'" in label or "\\" in label for label in labels):
             raise GateError("%s: quoted or escaped link labels are not read" % word)
@@ -508,7 +585,27 @@ def self_cases():
         + self_cases_retention()
         + self_cases_frames()
         + self_cases_joins()
+        + self_cases_labels()
     )
+
+
+def self_cases_labels():
+    """Brackets in words without a Pelorus filter, such as file names, are not
+    link labels and are not checked."""
+    return [
+        (
+            "a quote in brackets of a file name, no Pelorus filter",
+            fence('ffmpeg -i "movie [Director\'s Cut].mkv" -c:v libx264 out.mkv'),
+            None,
+        ),
+        (
+            "a quote in brackets of a file name beside a Pelorus filter",
+            fence(
+                'ffmpeg -extra_hw_frames 4 -i "movie [Director\'s Cut].mkv" -vf pelorus_mc_vulkan=async_depth=4 o.mkv',
+            ),
+            None,
+        ),
+    ]
 
 
 def self_cases_joins():
@@ -880,7 +977,7 @@ def self_test_unreadable_options():
         except GateError:
             # Expected: an unreadable option value must stop the gate.
             pass
-    return failures + self_test_option_bounds()
+    return failures + self_test_option_bounds() + self_test_shell_forms()
 
 
 def self_test_strip_comment():
@@ -933,6 +1030,47 @@ def self_test_option_bounds():
         if got != want:
             failures += 1
             print("self-test FAIL: %s: want %s frame(s), got %s" % (value, want, got))
+    return failures
+
+
+def shell_form_cases():
+    """(command, frames wanted or "refused") for shell forms bash reads otherwise."""
+    mc = "pelorus_mc_vulkan=async_depth=4"
+    return (
+        ("ffmpeg -vf $'pelorus_mc_vul\\x6ban=async_depth=4' o.mkv", "refused"),
+        ("ffmpeg -vf $'%s' o.mkv" % mc, "refused"),
+        ('ffmpeg -vf $"%s" o.mkv' % mc, "refused"),
+        ('ffmpeg -extra_hw_frames 2 -vf "$F" o.mkv', "refused"),
+        ("ffmpeg -hwaccel vulkan -vf `cat graph.txt` o.mkv", "refused"),
+        ('ffmpeg -vf "hwupload,$f,hwdownload" -f null -', 0),
+        ("ffmpeg -vf %s,null o.mkv '$HOME'" % mc, 4),
+        ("ffmpeg -vf pelorus_mc_vulkan=async_depth={1,4} o.mkv", "refused"),
+        ("ffmpeg -vf [in]%s o.mkv" % mc, "refused"),
+        ('ffmpeg -vf "%s" o*.mkv' % mc, "refused"),
+        ('ffmpeg -vf "%s,!x" o.mkv' % mc, "refused"),
+        ('ffmpeg -vf "%s" -f null - 2>&1 | grep frame' % mc, 4),
+        ('ffmpeg -vf "%s" a.mkv; ffmpeg -extra_hw_frames 9 b.mkv' % mc, "refused"),
+        ('ffmpeg -i a.mkv o.mkv && ffmpeg -vf "%s" o.mkv' % mc, "refused"),
+        ('ffmpeg -vf "%s" o.mkv > <(cat)' % mc, "refused"),
+        ('ffmpeg -vf "%s;x" o.mkv' % mc, 4),
+        ('ffmpeg -i a.mkv 2>&1 -vf "%s" o.mkv' % mc, 4),
+        ('ffmpeg -vf $"null" -vf "%s" o.mkv' % mc, "refused"),
+        ('ffmpeg -vf "%s" o{1,2}.mkv' % mc, "refused"),
+    )
+
+
+def self_test_shell_forms():
+    """Each shell form shlex reads otherwise than bash is refused where it
+    matters, and read as bash does where it does not."""
+    failures = 0
+    for command, want in shell_form_cases():
+        try:
+            got = required_frames(command, SELF_CONSTS)
+        except GateError:
+            got = "refused"
+        if got != want:
+            failures += 1
+            print("self-test FAIL: %s: want %s, got %s" % (command, want, got))
     return failures
 
 
