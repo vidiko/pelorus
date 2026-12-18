@@ -186,7 +186,7 @@ def bool_opt(opts, key, default):
         return BOOL_WORDS[val]
     if val == "":
         return 0
-    if re.fullmatch(r"[+-]?\d+", val) and int(val) in (0, 1):
+    if re.fullmatch(r"[+-]?[0-9]+", val) and int(val) in (0, 1):
         return int(val)
     raise GateError("cannot read %s=%r as a boolean" % (key, opts[key]))
 
@@ -203,7 +203,7 @@ def int_opt(opts, key, default, limits=None):
         names.update(min=limits[0], max=limits[1])
     if val in names:
         return names[val]
-    if not re.fullmatch(r"[+-]?\d+", val):
+    if not re.fullmatch(r"[+-]?[0-9]+", val):
         raise GateError(
             "cannot evaluate %s=%r; write a plain integer" % (key, opts[key])
         )
@@ -715,16 +715,19 @@ def self_test_broken_sources(root):
     return failures
 
 
+SELF_CONSTS = {
+    "mc_default": 2,
+    "mc_max": 4,
+    "denoise_prev_default": 3,
+    "denoise_prev_max": 4,
+    "denoise_lookahead_default": 0,
+    "denoise_lookahead_max": 1,
+}
+
+
 def self_test_unreadable_options():
     """An option value the gate cannot evaluate is refused, never read as the default."""
-    consts = {
-        "mc_default": 2,
-        "mc_max": 4,
-        "denoise_prev_default": 3,
-        "denoise_prev_max": 4,
-        "denoise_lookahead_default": 0,
-        "denoise_lookahead_max": 1,
-    }
+    consts = SELF_CONSTS
     failures = 0
     for value in (
         "pelorus_mc_vulkan=async_depth=2*2",
@@ -736,6 +739,8 @@ def self_test_unreadable_options():
         "pelorus_denoise_vulkan=prev=-1",
         "pelorus_denoise_vulkan=prev=5",
         "pelorus_denoise_vulkan=lookahead=2",
+        "pelorus_denoise_vulkan=lookahead=-1",
+        "pelorus_denoise_vulkan=prev=\u0663",
     ):
         try:
             required_frames('-vf "%s"' % value, consts)
@@ -744,6 +749,25 @@ def self_test_unreadable_options():
         except GateError:
             # Expected: an unreadable option value must stop the gate.
             pass
+    return failures + self_test_option_bounds()
+
+
+def self_test_option_bounds():
+    """Each end of an option range is accepted and counted."""
+    consts, failures = SELF_CONSTS, 0
+    for value, want in (
+        ("pelorus_mc_vulkan=async_depth=1", 1),
+        ("pelorus_mc_vulkan=async_depth=4", 4),
+        ("pelorus_denoise_vulkan=prev=0:lookahead=0", 0),
+        ("pelorus_denoise_vulkan=prev=4:lookahead=1", 5),
+    ):
+        try:
+            got = required_frames('-vf "%s"' % value, consts)
+        except GateError as exc:
+            got = "refused: %s" % exc
+        if got != want:
+            failures += 1
+            print("self-test FAIL: %s: want %s frame(s), got %s" % (value, want, got))
     return failures
 
 
