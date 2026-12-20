@@ -72,10 +72,10 @@ R32_SINT map without a fillable usage, so the probe disables steering there.
  configure                                 |    6 +
  libavcodec/vulkan/Makefile                |    6 +
  libavcodec/vulkan/pelorus_qpmap.comp.glsl |  125 ++
- libavcodec/vulkan_encode.c                | 1514 ++++++++++++++++++++
+ libavcodec/vulkan_encode.c                | 1510 ++++++++++++++++++++
  libavcodec/vulkan_encode.h                |   87 ++
  libavcodec/vulkan_encode_h265.c           |    7 +
- 6 files changed, 1745 insertions(+)
+ 6 files changed, 1741 insertions(+)
 
 diff --git a/configure b/configure
 index c48d505ef83e256ef1c58707be12ae899c42fba3..778d4611dc130086e92de19574212f8842a4c926 100755
@@ -250,10 +250,10 @@ index 0000000000000000000000000000000000000000..97e545732f2ab340de649f46904e3bf7
 +    }
 +}
 diff --git a/libavcodec/vulkan_encode.c b/libavcodec/vulkan_encode.c
-index f57a5edef3ebd92f6f51d3a8149721143c3fa90b..cd39589b63db3dde26d5af0876987123498a883c 100644
+index f57a5edef3ebd92f6f51d3a8149721143c3fa90b..cea174b64cef82a756e13730a599b7b77173ed56 100644
 --- a/libavcodec/vulkan_encode.c
 +++ b/libavcodec/vulkan_encode.c
-@@ -43,6 +43,1394 @@ static void vulkan_encode_free_pic(FFVulkanEncodeContext *ctx,
+@@ -43,6 +43,1390 @@ static void vulkan_encode_free_pic(FFVulkanEncodeContext *ctx,
  
      ctx->slots[vp->dpb_slot.slotIndex] = NULL;
  }
@@ -1263,7 +1263,7 @@ index f57a5edef3ebd92f6f51d3a8149721143c3fa90b..cd39589b63db3dde26d5af0876987123
 +    FFVulkanContext *s = &ctx->s;
 +    FFVulkanFunctions *vk = &s->vkfn;
 +    FFVulkanShader *shd = &ctx->qpmap_shd;
-+    AVBufferRef *roi_ref = NULL;
++    FFVkBuffer *roi_ref = NULL;
 +    FFVkBuffer *roi_buf;
 +    size_t roi_bytes = (size_t)nb_rects * sizeof(PelorusQpRect);
 +    struct {
@@ -1278,14 +1278,12 @@ index f57a5edef3ebd92f6f51d3a8149721143c3fa90b..cd39589b63db3dde26d5af0876987123
 +                                  VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
 +    if (err < 0)
 +        return err;
-+    roi_buf = (FFVkBuffer *)roi_ref->data;
++    roi_buf = roi_ref;
 +    memcpy(roi_buf->mapped_mem, rects, roi_bytes);
 +
-+    err = ff_vk_exec_add_dep_buf(s, exec, &roi_ref, 1, 0);
-+    if (err < 0) {
-+        av_buffer_unref(&roi_ref);
-+        return err;
-+    }
++    /* The exec now owns the reference; roi_buf stays valid until its
++     * dependencies are released after the submission completes. */
++    ff_vk_exec_move_dep_refstruct(s, exec, &roi_ref);
 +
 +    /* UNDEFINED -> GENERAL for the compute store. */
 +    vk->CmdPipelineBarrier2(exec->buf, &(VkDependencyInfo) {
@@ -1511,7 +1509,7 @@ index f57a5edef3ebd92f6f51d3a8149721143c3fa90b..cd39589b63db3dde26d5af0876987123
 +    int err;
 +    FFVulkanContext *s = &ctx->s;
 +    FFVulkanFunctions *vk = &s->vkfn;
-+    AVBufferRef *stage_ref = NULL;
++    FFVkBuffer *stage_ref = NULL;
 +    FFVkBuffer *stage;
 +    size_t pitch = (size_t)ctx->qpmap_w * ctx->qpmap_texel_bytes;
 +
@@ -1522,16 +1520,14 @@ index f57a5edef3ebd92f6f51d3a8149721143c3fa90b..cd39589b63db3dde26d5af0876987123
 +                                  VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
 +    if (err < 0)
 +        return err;
-+    stage = (FFVkBuffer *)stage_ref->data;
++    stage = stage_ref;
 +
 +    /* Tightly packed rows: bufferRowLength 0 below means qpmap_w texels. */
 +    pelorus_qpmap_raster(ctx, rects, nb_rects, stage->mapped_mem, pitch);
 +
-+    err = ff_vk_exec_add_dep_buf(s, exec, &stage_ref, 1, 0);
-+    if (err < 0) {
-+        av_buffer_unref(&stage_ref);
-+        return err;
-+    }
++    /* The exec now owns the reference; stage stays valid until its
++     * dependencies are released after the submission completes. */
++    ff_vk_exec_move_dep_refstruct(s, exec, &stage_ref);
 +
 +    /* UNDEFINED -> TRANSFER_DST_OPTIMAL */
 +    vk->CmdPipelineBarrier2(exec->buf, &(VkDependencyInfo) {
@@ -1639,8 +1635,8 @@ index f57a5edef3ebd92f6f51d3a8149721143c3fa90b..cd39589b63db3dde26d5af0876987123
 +        vk->DestroyImage(s->hwctx->act_dev, ctx->qpmap_ph_img, s->hwctx->alloc);
 +    if (ctx->qpmap_ph_mem)
 +        vk->FreeMemory(s->hwctx->act_dev, ctx->qpmap_ph_mem, s->hwctx->alloc);
-+    av_buffer_pool_uninit(&ctx->qpmap_roi_pool);
-+    av_buffer_pool_uninit(&ctx->qpmap_stage_pool);
++    av_refstruct_pool_uninit(&ctx->qpmap_roi_pool);
++    av_refstruct_pool_uninit(&ctx->qpmap_stage_pool);
 +    av_freep(&ctx->qpmap_scratch);
 +    ctx->qpmap_nb_img = 0;
 +}
@@ -1648,7 +1644,7 @@ index f57a5edef3ebd92f6f51d3a8149721143c3fa90b..cd39589b63db3dde26d5af0876987123
  
  av_cold void ff_vulkan_encode_uninit(FFVulkanEncodeContext *ctx)
  {
-@@ -52,6 +1440,10 @@ av_cold void ff_vulkan_encode_uninit(FFVulkanEncodeContext *ctx)
+@@ -52,6 +1436,10 @@ av_cold void ff_vulkan_encode_uninit(FFVulkanEncodeContext *ctx)
      /* Wait on and free execution pool */
      ff_vk_exec_pool_free(s, &ctx->enc_pool);
  
@@ -1659,7 +1655,7 @@ index f57a5edef3ebd92f6f51d3a8149721143c3fa90b..cd39589b63db3dde26d5af0876987123
      /* Destroy the session params */
      if (ctx->session_params)
          vk->DestroyVideoSessionParametersKHR(s->hwctx->act_dev,
-@@ -180,6 +1572,10 @@ static int vulkan_encode_issue(AVCodecContext *avctx,
+@@ -180,6 +1568,10 @@ static int vulkan_encode_issue(AVCodecContext *avctx,
  
      VkVideoReferenceSlotInfoKHR ref_slot[37];
      VkVideoEncodeInfoKHR encode_info;
@@ -1670,7 +1666,7 @@ index f57a5edef3ebd92f6f51d3a8149721143c3fa90b..cd39589b63db3dde26d5af0876987123
  
      /* Create packet data buffer */
      max_pkt_size = FFALIGN(3 * ctx->base.surface_width * ctx->base.surface_height + (1 << 16),
-@@ -437,6 +1833,71 @@ static int vulkan_encode_issue(AVCodecContext *avctx,
+@@ -437,6 +1829,71 @@ static int vulkan_encode_issue(AVCodecContext *avctx,
              .imageMemoryBarrierCount = nb_img_bar,
          });
  
@@ -1742,7 +1738,7 @@ index f57a5edef3ebd92f6f51d3a8149721143c3fa90b..cd39589b63db3dde26d5af0876987123
      /* Start, use parameters */
      vk->CmdBeginVideoCodingKHR(cmd_buf, &encode_start);
  
-@@ -454,11 +1915,23 @@ static int vulkan_encode_issue(AVCodecContext *avctx,
+@@ -454,11 +1911,23 @@ static int vulkan_encode_issue(AVCodecContext *avctx,
      /* End encoding */
      vk->CmdEndVideoCodingKHR(cmd_buf, &encode_end);
  
@@ -1766,7 +1762,7 @@ index f57a5edef3ebd92f6f51d3a8149721143c3fa90b..cd39589b63db3dde26d5af0876987123
      /* We don't need to keep the input image any longer, its already ref'd */
      av_frame_free(&base_pic->input_image);
  
-@@ -963,6 +2436,12 @@ av_cold int ff_vulkan_encode_init(AVCodecContext *avctx, FFVulkanEncodeContext *
+@@ -963,6 +2432,12 @@ av_cold int ff_vulkan_encode_init(AVCodecContext *avctx, FFVulkanEncodeContext *
      if (err < 0)
          return err;
  
@@ -1779,7 +1775,7 @@ index f57a5edef3ebd92f6f51d3a8149721143c3fa90b..cd39589b63db3dde26d5af0876987123
      /* Create command and query pool */
      query_create = (VkQueryPoolVideoEncodeFeedbackCreateInfoKHR) {
          .sType = VK_STRUCTURE_TYPE_QUERY_POOL_VIDEO_ENCODE_FEEDBACK_CREATE_INFO_KHR,
-@@ -975,6 +2454,14 @@ av_cold int ff_vulkan_encode_init(AVCodecContext *avctx, FFVulkanEncodeContext *
+@@ -975,6 +2450,14 @@ av_cold int ff_vulkan_encode_init(AVCodecContext *avctx, FFVulkanEncodeContext *
      if (err < 0)
          return err;
  
@@ -1794,7 +1790,7 @@ index f57a5edef3ebd92f6f51d3a8149721143c3fa90b..cd39589b63db3dde26d5af0876987123
      if (ctx->opts.quality > ctx->enc_caps.maxQualityLevels) {
          av_log(avctx, AV_LOG_ERROR, "Invalid quality level %i: allowed range is "
                                      "0 to %i\n",
-@@ -1116,6 +2603,12 @@ av_cold int ff_vulkan_encode_init(AVCodecContext *avctx, FFVulkanEncodeContext *
+@@ -1116,6 +2599,12 @@ av_cold int ff_vulkan_encode_init(AVCodecContext *avctx, FFVulkanEncodeContext *
      /* Create session */
      session_create.pVideoProfile = &ctx->profile;
      session_create.flags = VK_VIDEO_SESSION_CREATE_ALLOW_ENCODE_PARAMETER_OPTIMIZATIONS_BIT_KHR;
@@ -1807,7 +1803,7 @@ index f57a5edef3ebd92f6f51d3a8149721143c3fa90b..cd39589b63db3dde26d5af0876987123
      session_create.queueFamilyIndex = ctx->qf_enc->idx;
      session_create.maxCodedExtent = ctx->caps.maxCodedExtent;
      session_create.maxDpbSlots = ctx->caps.maxDpbSlots;
-@@ -1154,18 +2647,39 @@ int ff_vulkan_encode_create_session_params(AVCodecContext *avctx, FFVulkanEncode
+@@ -1154,18 +2643,39 @@ int ff_vulkan_encode_create_session_params(AVCodecContext *avctx, FFVulkanEncode
  
      VkVideoEncodeQualityLevelInfoKHR q_info;
      VkVideoSessionParametersCreateInfoKHR session_params_create;
@@ -1848,7 +1844,7 @@ index f57a5edef3ebd92f6f51d3a8149721143c3fa90b..cd39589b63db3dde26d5af0876987123
      /* Create session parameters */
      ret = vk->CreateVideoSessionParametersKHR(s->hwctx->act_dev, &session_params_create,
 diff --git a/libavcodec/vulkan_encode.h b/libavcodec/vulkan_encode.h
-index f55ba2640b46c25c5a38dfa4dca8491b09657b0f..575e36355a7d67e9640855967d1dd2a497869619 100644
+index f55ba2640b46c25c5a38dfa4dca8491b09657b0f..83600475e74c74495d9be277327d9797fff0e21d 100644
 --- a/libavcodec/vulkan_encode.h
 +++ b/libavcodec/vulkan_encode.h
 @@ -155,6 +155,17 @@ typedef struct FFVkEncodeCommonOptions {
@@ -1936,7 +1932,7 @@ index f55ba2640b46c25c5a38dfa4dca8491b09657b0f..575e36355a7d67e9640855967d1dd2a4
 +    int      qpmap_fill;          ///< enum PelorusQpMapFill: how the map is written
 +    int      qpmap_shader_ready;  ///< qpmap_shd is built and must be freed
 +    FFVulkanShader qpmap_shd;     ///< the pelorus_qpmap rasterizer (compute)
-+    AVBufferPool  *qpmap_roi_pool;///< pooled host-visible ROI rect SSBOs (GPU path)
++    AVRefStructPool *qpmap_roi_pool; ///< pooled host-visible ROI rect SSBOs (GPU path)
 +    VkImage        qpmap_ph_img;  ///< 1x1 placeholder for the inactive map binding
 +    VkDeviceMemory qpmap_ph_mem;  ///< (delta vs emphasis: only one is the real map)
 +    VkImageView    qpmap_ph_view; ///< placeholder view in the inactive map format
@@ -1951,7 +1947,7 @@ index f55ba2640b46c25c5a38dfa4dca8491b09657b0f..575e36355a7d67e9640855967d1dd2a4
 +    VkDeviceMemory *qpmap_mem;    ///< [qpmap_nb_img]
 +    VkImageView    *qpmap_view;   ///< [qpmap_nb_img]
 +    PelorusQpMapHostSlot *qpmap_host; ///< [qpmap_nb_img], FILL_HOST only
-+    AVBufferPool  *qpmap_stage_pool;
++    AVRefStructPool *qpmap_stage_pool;
 +    int32_t       *qpmap_scratch; ///< host raster: one signed dQP per texel
 +    int            qpmap_scratch_size;
 +

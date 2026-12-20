@@ -53,10 +53,10 @@ docs/adr/0133-analyze-coarse-banding-cambi.md, docs/adr/0177-analyze-per-cell-ma
  libavfilter/Makefile                         |   1 +
  libavfilter/allfilters.c                     |   1 +
  libavfilter/pelorus_analyze_maps.h           | 485 +++++++++++
- libavfilter/vf_pelorus_analyze_vulkan.c      | 859 ++++++++++++++++++++
+ libavfilter/vf_pelorus_analyze_vulkan.c      | 862 ++++++++++++++++++++
  libavfilter/vulkan/Makefile                  |   1 +
  libavfilter/vulkan/pelorus_analyze.comp.glsl | 186 +++++
- 7 files changed, 1536 insertions(+)
+ 7 files changed, 1539 insertions(+)
 
 diff --git a/configure b/configure
 index 0a60dc405ca9095a6560869240ed31da1fb338b0..9a789cf1f7b1a8d664ae8ea0e0614f90f39afc57 100755
@@ -596,10 +596,10 @@ index 0000000000000000000000000000000000000000..4d4927179bb424152046a04333b2957b
 +#endif /* AVFILTER_PELORUS_ANALYZE_MAPS_H */
 diff --git a/libavfilter/vf_pelorus_analyze_vulkan.c b/libavfilter/vf_pelorus_analyze_vulkan.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..33d93a280c7f5e9230560d5b95d8f55f25955e34
+index 0000000000000000000000000000000000000000..5d0b469dff251ee9eda5cb69f29313895d69bbae
 --- /dev/null
 +++ b/libavfilter/vf_pelorus_analyze_vulkan.c
-@@ -0,0 +1,859 @@
+@@ -0,0 +1,862 @@
 +/*
 + * Copyright 2026 Lusoris
 + *
@@ -650,6 +650,7 @@ index 0000000000000000000000000000000000000000..33d93a280c7f5e9230560d5b95d8f55f
 +#include "libavutil/opt.h"
 +#include "libavutil/pixdesc.h"
 +#include "libavutil/rational.h"
++#include "libavutil/refstruct.h"
 +#include "pelorus_analyze_maps.h"
 +#include "pelorus_sidedata.h"
 +#include "pelorus_sidedata_attach.h"
@@ -679,7 +680,7 @@ index 0000000000000000000000000000000000000000..33d93a280c7f5e9230560d5b95d8f55f
 +    FFVkExecPool e;
 +    AVVulkanDeviceQueueFamily *qf;
 +    FFVulkanShader shd;
-+    AVBufferPool *stat_buf_pool;
++    AVRefStructPool *stat_buf_pool;
 +
 +    double flat_thr; /* per-tile variance below which a tile is banding-prone */
 +
@@ -1243,13 +1244,15 @@ index 0000000000000000000000000000000000000000..33d93a280c7f5e9230560d5b95d8f55f
 +    FFVkExecContext *exec = ff_vk_exec_get(vkctx, &s->e);
 +    int err;
 +
-+    ff_vk_exec_start(vkctx, exec);
++    err = ff_vk_exec_start(vkctx, exec);
++    if (err < 0)
++        return err; /* nothing recorded, nothing to discard */
 +    err = ff_vk_exec_add_dep_frame(vkctx, exec, in, VK_PIPELINE_STAGE_2_NONE,
 +                                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
 +    if (err >= 0)
 +        err = ff_vk_create_imageviews(vkctx, exec, views, in, FF_VK_REP_FLOAT);
 +    if (err < 0) {
-+        ff_vk_exec_discard_deps(vkctx, exec);
++        ff_vk_exec_discard(vkctx, exec);
 +        return err;
 +    }
 +    ff_vk_shader_update_img_array(vkctx, exec, &s->shd, in, views, 0, 0, VK_IMAGE_LAYOUT_GENERAL,
@@ -1262,7 +1265,7 @@ index 0000000000000000000000000000000000000000..33d93a280c7f5e9230560d5b95d8f55f
 +    err = ff_vk_shader_update_desc_buffer(vkctx, exec, &s->shd, 0, 1, 0, buf_vk, 0, buf_vk->size,
 +                                          VK_FORMAT_UNDEFINED);
 +    if (err < 0) {
-+        ff_vk_exec_discard_deps(vkctx, exec);
++        ff_vk_exec_discard(vkctx, exec);
 +        return err;
 +    }
 +    ff_vk_exec_bind_shader(vkctx, exec, &s->shd);
@@ -1271,7 +1274,7 @@ index 0000000000000000000000000000000000000000..33d93a280c7f5e9230560d5b95d8f55f
 +    vk->CmdDispatch(exec->buf, (uint32_t)s->grid_cols, (uint32_t)s->grid_rows, 1);
 +    analyze_record_host_barrier(vk, exec, buf_vk);
 +
-+    err = ff_vk_exec_submit(vkctx, exec); /* discards its dependencies on failure */
++    err = ff_vk_exec_submit(vkctx, exec); /* discards the exec itself on failure */
 +    if (err < 0)
 +        return err;
 +    ff_vk_exec_wait(vkctx, exec);
@@ -1281,7 +1284,7 @@ index 0000000000000000000000000000000000000000..33d93a280c7f5e9230560d5b95d8f55f
 +/* Run the reduction into a pooled host-visible buffer (five uint spans,
 + * var/edge/grad/valid/mean, each grid_cols * grid_rows long) and point `tv` at
 + * them. The caller keeps *buf alive while it reads `tv`. */
-+static int analyze_reduce(PelorusAnalyzeVulkanContext *s, AVFrame *in, AVBufferRef **buf,
++static int analyze_reduce(PelorusAnalyzeVulkanContext *s, AVFrame *in, FFVkBuffer **buf,
 +                          PelAnTiles *tv)
 +{
 +    FFVulkanContext *vkctx = &s->vkctx;
@@ -1304,7 +1307,7 @@ index 0000000000000000000000000000000000000000..33d93a280c7f5e9230560d5b95d8f55f
 +            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
 +    if (err < 0)
 +        return err;
-+    buf_vk = (FFVkBuffer *)(*buf)->data;
++    buf_vk = *buf;
 +    err = analyze_dispatch(s, in, buf_vk, &pc);
 +    if (err < 0)
 +        return err;
@@ -1324,7 +1327,7 @@ index 0000000000000000000000000000000000000000..33d93a280c7f5e9230560d5b95d8f55f
 +{
 +    AVFilterContext *ctx = link->dst;
 +    PelorusAnalyzeVulkanContext *s = ctx->priv;
-+    AVBufferRef *buf = NULL;
++    FFVkBuffer *buf = NULL;
 +    PelAnTiles tv;
 +    int err = 0;
 +
@@ -1345,7 +1348,7 @@ index 0000000000000000000000000000000000000000..33d93a280c7f5e9230560d5b95d8f55f
 +    }
 +    if (err >= 0 && s->roi)
 +        err = attach_roi(s, in);
-+    av_buffer_unref(&buf);
++    av_refstruct_unref(&buf);
 +    if (err < 0) {
 +        av_frame_free(&in);
 +        return err;
@@ -1360,7 +1363,7 @@ index 0000000000000000000000000000000000000000..33d93a280c7f5e9230560d5b95d8f55f
 +
 +    ff_vk_exec_pool_free(vkctx, &s->e);
 +    ff_vk_shader_free(vkctx, &s->shd);
-+    av_buffer_pool_uninit(&s->stat_buf_pool);
++    av_refstruct_pool_uninit(&s->stat_buf_pool);
 +    analyze_free_grid(s);
 +    ff_vk_uninit(&s->vkctx);
 +    s->initialized = 0;

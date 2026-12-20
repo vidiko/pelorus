@@ -62,6 +62,7 @@
 #include "libavutil/mem.h"
 #include "libavutil/opt.h"
 #include "libavutil/pixdesc.h"
+#include "libavutil/refstruct.h"
 #include "pelorus_sidedata_attach.h"
 #include "pelorus_vulkan_sample.h"
 #include "pelorus_vulkan_input.h"
@@ -270,7 +271,7 @@ typedef struct PelorusGrainEstimateVulkanContext {
     FFVkExecPool e;
     AVVulkanDeviceQueueFamily *qf;
     FFVulkanShader shd;
-    AVBufferPool *stat_buf_pool;
+    AVRefStructPool *stat_buf_pool;
 
     double edge_thr;   /* 3x3 range above which a pixel is an edge (skipped)     */
     double strength;   /* maps per-band RMS residual to the AV1 scaling [0,255]  */
@@ -806,26 +807,30 @@ static int record_estimator(PelorusGrainEstimateVulkanContext *s, FFVkExecContex
     return 0;
 }
 
-/* Run the estimator on `in` and wait for the accumulators in `buf_vk`. On any
- * failure before submission the execution's dependencies are discarded; after
- * a successful submission ff_vk_exec_wait() releases them. */
+/* Run the estimator on `in` and wait for the accumulators in `buf_vk`. A failed
+ * ff_vk_exec_start() leaves nothing to release; a failure while recording
+ * discards the started exec (ff_vk_exec_discard); a failed ff_vk_exec_submit()
+ * cleans up after itself and is never discarded again. */
 static int run_estimator(PelorusGrainEstimateVulkanContext *s, AVFrame *in, FFVkBuffer *buf_vk)
 {
     FFVulkanContext *vkctx = &s->vkctx;
     FFVkExecContext *exec = ff_vk_exec_get(vkctx, &s->e);
     int err;
 
-    ff_vk_exec_start(vkctx, exec);
+    err = ff_vk_exec_start(vkctx, exec);
+    if (err < 0)
+        return err;
     err = ff_vk_exec_add_dep_frame(vkctx, exec, in, VK_PIPELINE_STAGE_2_NONE,
                                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
     if (err >= 0)
         err = record_estimator(s, exec, in, buf_vk);
-    if (err >= 0)
-        err = ff_vk_exec_submit(vkctx, exec);
     if (err < 0) {
-        ff_vk_exec_discard_deps(vkctx, exec);
+        ff_vk_exec_discard(vkctx, exec);
         return err;
     }
+    err = ff_vk_exec_submit(vkctx, exec);
+    if (err < 0)
+        return err;
     ff_vk_exec_wait(vkctx, exec);
     return 0;
 }
@@ -888,7 +893,7 @@ static int grain_estimate_vulkan_filter_frame(AVFilterLink *link, AVFrame *in)
 {
     AVFilterContext *ctx = link->dst;
     PelorusGrainEstimateVulkanContext *s = ctx->priv;
-    AVBufferRef *buf = NULL;
+    FFVkBuffer *buf = NULL;
     int err = 0;
 
     if (!s->initialized)
@@ -901,12 +906,12 @@ static int grain_estimate_vulkan_filter_frame(AVFilterLink *link, AVFrame *in)
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     if (err >= 0) {
-        FFVkBuffer *buf_vk = (FFVkBuffer *)buf->data;
+        FFVkBuffer *buf_vk = buf;
         err = run_estimator(s, in, buf_vk);
         if (err >= 0)
             err = attach_estimate(s, in, (const PelorusGrainBuf *)buf_vk->mapped_mem);
     }
-    av_buffer_unref(&buf);
+    av_refstruct_unref(&buf);
     if (err < 0) {
         av_frame_free(&in);
         return err;
@@ -921,7 +926,7 @@ static void grain_estimate_vulkan_uninit(AVFilterContext *avctx)
 
     ff_vk_exec_pool_free(vkctx, &s->e);
     ff_vk_shader_free(vkctx, &s->shd);
-    av_buffer_pool_uninit(&s->stat_buf_pool);
+    av_refstruct_pool_uninit(&s->stat_buf_pool);
     ff_vk_uninit(&s->vkctx);
     s->initialized = 0;
 }

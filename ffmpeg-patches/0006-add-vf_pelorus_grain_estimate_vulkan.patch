@@ -62,10 +62,10 @@ ADR: docs/adr/0230-grain-gate-chain.md
  configure                                          |    3 +
  libavfilter/Makefile                               |    1 +
  libavfilter/allfilters.c                           |    1 +
- libavfilter/vf_pelorus_grain_estimate_vulkan.c     | 1041 ++++++++++++++++++++
+ libavfilter/vf_pelorus_grain_estimate_vulkan.c     | 1046 ++++++++++++++++++++
  libavfilter/vulkan/Makefile                        |    1 +
  .../vulkan/pelorus_grain_estimate.comp.glsl        |  156 +++
- 6 files changed, 1203 insertions(+)
+ 6 files changed, 1208 insertions(+)
 
 diff --git a/configure b/configure
 index 770d7203d282fdd469d149ecb717086650036f22..a8f746f27ab0533b511a2c96fcbd4d53c46da16e 100755
@@ -114,10 +114,10 @@ index cc8bf3882eebd3f7778d3875aaba81e70db27b43..352fd31e35ebc2da7af383273600b532
  extern const FFFilter ff_vf_phase;
 diff --git a/libavfilter/vf_pelorus_grain_estimate_vulkan.c b/libavfilter/vf_pelorus_grain_estimate_vulkan.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..16a43168cee9572dade80b646dcf9ad6766309f7
+index 0000000000000000000000000000000000000000..53744b1de53264631034c93ea37db0ac2102d123
 --- /dev/null
 +++ b/libavfilter/vf_pelorus_grain_estimate_vulkan.c
-@@ -0,0 +1,1041 @@
+@@ -0,0 +1,1046 @@
 +/*
 + * Copyright 2026 Lusoris
 + *
@@ -182,6 +182,7 @@ index 0000000000000000000000000000000000000000..16a43168cee9572dade80b646dcf9ad6
 +#include "libavutil/mem.h"
 +#include "libavutil/opt.h"
 +#include "libavutil/pixdesc.h"
++#include "libavutil/refstruct.h"
 +#include "pelorus_sidedata_attach.h"
 +#include "pelorus_vulkan_sample.h"
 +#include "pelorus_vulkan_input.h"
@@ -390,7 +391,7 @@ index 0000000000000000000000000000000000000000..16a43168cee9572dade80b646dcf9ad6
 +    FFVkExecPool e;
 +    AVVulkanDeviceQueueFamily *qf;
 +    FFVulkanShader shd;
-+    AVBufferPool *stat_buf_pool;
++    AVRefStructPool *stat_buf_pool;
 +
 +    double edge_thr;   /* 3x3 range above which a pixel is an edge (skipped)     */
 +    double strength;   /* maps per-band RMS residual to the AV1 scaling [0,255]  */
@@ -926,26 +927,30 @@ index 0000000000000000000000000000000000000000..16a43168cee9572dade80b646dcf9ad6
 +    return 0;
 +}
 +
-+/* Run the estimator on `in` and wait for the accumulators in `buf_vk`. On any
-+ * failure before submission the execution's dependencies are discarded; after
-+ * a successful submission ff_vk_exec_wait() releases them. */
++/* Run the estimator on `in` and wait for the accumulators in `buf_vk`. A failed
++ * ff_vk_exec_start() leaves nothing to release; a failure while recording
++ * discards the started exec (ff_vk_exec_discard); a failed ff_vk_exec_submit()
++ * cleans up after itself and is never discarded again. */
 +static int run_estimator(PelorusGrainEstimateVulkanContext *s, AVFrame *in, FFVkBuffer *buf_vk)
 +{
 +    FFVulkanContext *vkctx = &s->vkctx;
 +    FFVkExecContext *exec = ff_vk_exec_get(vkctx, &s->e);
 +    int err;
 +
-+    ff_vk_exec_start(vkctx, exec);
++    err = ff_vk_exec_start(vkctx, exec);
++    if (err < 0)
++        return err;
 +    err = ff_vk_exec_add_dep_frame(vkctx, exec, in, VK_PIPELINE_STAGE_2_NONE,
 +                                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
 +    if (err >= 0)
 +        err = record_estimator(s, exec, in, buf_vk);
-+    if (err >= 0)
-+        err = ff_vk_exec_submit(vkctx, exec);
 +    if (err < 0) {
-+        ff_vk_exec_discard_deps(vkctx, exec);
++        ff_vk_exec_discard(vkctx, exec);
 +        return err;
 +    }
++    err = ff_vk_exec_submit(vkctx, exec);
++    if (err < 0)
++        return err;
 +    ff_vk_exec_wait(vkctx, exec);
 +    return 0;
 +}
@@ -1008,7 +1013,7 @@ index 0000000000000000000000000000000000000000..16a43168cee9572dade80b646dcf9ad6
 +{
 +    AVFilterContext *ctx = link->dst;
 +    PelorusGrainEstimateVulkanContext *s = ctx->priv;
-+    AVBufferRef *buf = NULL;
++    FFVkBuffer *buf = NULL;
 +    int err = 0;
 +
 +    if (!s->initialized)
@@ -1021,12 +1026,12 @@ index 0000000000000000000000000000000000000000..16a43168cee9572dade80b646dcf9ad6
 +            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
 +                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
 +    if (err >= 0) {
-+        FFVkBuffer *buf_vk = (FFVkBuffer *)buf->data;
++        FFVkBuffer *buf_vk = buf;
 +        err = run_estimator(s, in, buf_vk);
 +        if (err >= 0)
 +            err = attach_estimate(s, in, (const PelorusGrainBuf *)buf_vk->mapped_mem);
 +    }
-+    av_buffer_unref(&buf);
++    av_refstruct_unref(&buf);
 +    if (err < 0) {
 +        av_frame_free(&in);
 +        return err;
@@ -1041,7 +1046,7 @@ index 0000000000000000000000000000000000000000..16a43168cee9572dade80b646dcf9ad6
 +
 +    ff_vk_exec_pool_free(vkctx, &s->e);
 +    ff_vk_shader_free(vkctx, &s->shd);
-+    av_buffer_pool_uninit(&s->stat_buf_pool);
++    av_refstruct_pool_uninit(&s->stat_buf_pool);
 +    ff_vk_uninit(&s->vkctx);
 +    s->initialized = 0;
 +}
