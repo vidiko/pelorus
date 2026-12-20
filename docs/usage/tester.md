@@ -197,7 +197,7 @@ the stage's own leg.
 | 4 | `format_matrix` (GPU) | [`vulkan-format-matrix.sh`](../../ffmpeg-patches/test/vulkan-format-matrix.sh) exits 0 with the validation layer on; every Vulkan diagnostic is on the [allow-list](#validation-gate) | layer absent: `not_run`; script exit 77: `no_device`; no `ffmpeg`: `not_run` |
 | 5 | `steering_smoke` (GPU) | for each usable encoder, 8- and 16-frame encodes both decode to 8 and 16 frames, and the steered bitstream differs from the unsteered one at both lengths; for each QSV encoder, the [bitrate-control legs](#qsv-bitrate-control-legs) decode to every frame within 15 % of the target bitrate or are a named `not_run` | encoder not built, not usable on this host, or without `-pelorus_roi`: a `not_run` leg with the reason; none usable: `not_run` (a bitrate-control leg cannot pass the stage alone) |
 | 6 | `sidedata_roundtrip` (GPU) | `pelorus_analyze_vulkan` + `pelorus_deband_vulkan`, then each usable carrier with `-udu_sei 1` (`hevc_nvenc`, `h264_nvenc`, `hevc_qsv`, `h264_qsv`, `hevc_vulkan`, `h264_vulkan`): every coded picture carries a well-formed `PelorusSideData` blob with the banding and variance sections and distinct `frame_pts` echoes, the decoder returns the blob as frame side data on every picture, and in both places each blob equals the one the analyze filter attached, byte for byte (or, on `hevc_nvenc`, `hevc_qsv` and `h264_qsv` only, its [maps-stripped form](#stage-6-side-data-round-trip)); `hevc_nvenc` and `h264_nvenc` carry it as the [zero-free carrier](#stage-6-side-data-round-trip), every other carrier as the plain blob; five cases per carrier | carrier not built, or its encode fails and the same encode without the side data fails too: a `not_run` leg with the encoder's error; none usable: `not_run`; AV1 has no carrier. A carrier whose encode fails only with the side data (baseline encodes) is a `fail` leg, never `not_run` ([ADR-0173](../adr/0173-tester-programme.md)) |
-| 7 | `zero_copy_chain` (GPU) | the `-loglevel debug` graph holds no `hwdownload`, `hwupload` or `scale` beyond the allowed edges (below), verifies hardware frame hand-off to encoders, and contains the Pelorus filters across native and vendor legs | no device with Vulkan Video or vendor hardware encoding: `not_run` (the software-encoder leg still runs and can fail) |
+| 7 | `zero_copy_chain` (GPU) | The debug log must show all three Pelorus filters, only allowed transfers and hardware frames at each hardware encoder. Device-input legs also require evidence of VAAPI or NVDEC frames entering Vulkan. | If only the software leg passes, the stage reports `not_run`. Any failed leg fails the stage. A leg that cannot run is `not_run` with a [stated prefix](#stage-7-zero-copy-chain) (`no_device:`, `encoder_absent:`, `hwaccel_absent:`). |
 | 8 | `bench` (GPU, opt-in) | non-gating: `scripts/bench/run-bench.py` writes `result.json` for a 4-point CQ ladder; a failure is recorded but never changes the verdict | needs `--bench`, a `vmaf` binary, `hevc_nvenc` or `av1_nvenc`: otherwise `not_run` |
 
 ### Stage 5: steering smoke
@@ -310,6 +310,25 @@ lines):
 | `h264_vaapi-intel` | raw NV12, `hwupload`, filters (`pelorus_deband_vulkan=tiling=drm`), `hwmap=derive_device=vaapi,format=vaapi`, VAAPI encode (`LIBVA_DRIVER_NAME=iHD`) | one host `hwupload`, DRM PRIME map |
 | `h264_qsv-intel` | raw NV12, `hwupload`, filters, VAAPI mapping tail plus `hwmap=derive_device=qsv,format=qsv`, QSV encode | one host `hwupload`, VAAPI and QSV maps |
 | `h264_vaapi-amd` | raw NV12, `hwupload`, filters (`tiling=drm`), VAAPI map, VAAPI encode (`LIBVA_DRIVER_NAME=radeonsi`) | one host `hwupload`, DRM PRIME map |
+| `h264_vaapi-intel-vaapi-in` | VAAPI decode and encode use `iHD`. The filters run in Vulkan with `tiling=drm` on deband. | VAAPI maps into Vulkan and back without a host upload. |
+| `h264_vaapi-amd-vaapi-in` | VAAPI decode and encode use `radeonsi`. The filters run in Vulkan with `tiling=drm` on deband. | VAAPI maps into Vulkan and back without a host upload. |
+| `h264_nvenc-cuda-in` | NVDEC feeds the Vulkan filters with `disable_multiplane=1` before NVENC encodes the result. | Two hardware `hwupload` hops carry frames from CUDA to Vulkan and back. |
+
+Each device-input leg first encodes the NV12 fixture on its own device. This
+preparation runs outside the checked graph. A failure here starts with
+`input stream:`. The measured chain decodes the resulting H.264 stream and
+runs denoise, motion compensation and deband in that order. No host upload
+or download is allowed.
+
+The `h264_nvenc-cuda-in` leg requires exactly one NVIDIA hardware Vulkan device.
+If the tester finds several, it reports `not_run` with the device count in
+`no_device: N NVIDIA Vulkan devices; CUDA device 0 cannot be paired with one of them without device UUIDs`.
+The raw `h264_nvenc` leg still uses the first NVIDIA hardware Vulkan device.
+On another vendor's Vulkan device the CUDA import fails in `cuImportExternalMemory`.
+
+Rule `zc_decoder_frames` requires `Configure hwmap vaapi -> vulkan.` for VAAPI
+or `[hwupload @ ADDR] Surface format is cuda.` for NVDEC. Without that evidence
+the leg fails with `decoder did not hand <fmt> frames to the chain (host frames)`.
 
 Hardware hops between devices (such as Vulkan to CUDA or VAAPI) are recognized by
 inspecting `[hwupload @ ADDR] Surface format is <fmt>.` lines. Hardware formats
@@ -329,8 +348,9 @@ classifier, verifying that exit code 0 alone is not accepted as proof.
 Each vendor leg is reported with its status: `pass`, `fail`, or `not_run`. Stated
 skip reasons use explicit prefixes:
 
-- `no_device:` when no device or render node matching the vendor ID is available;
-- `encoder_absent:` when the encoder is not configured in the FFmpeg binary.
+- `no_device:` means no device or render node matches the vendor ID.
+- `encoder_absent:` means the FFmpeg build lacks the requested encoder.
+- `hwaccel_absent:` means `ffmpeg -hwaccels` omits the requested `vaapi` or `cuda` decode method.
 
 The stage verdict is `fail` if any executed leg fails. It is `pass` if the native
 leg or at least one vendor leg passes (proving device residency). If only the
@@ -341,8 +361,9 @@ The classifier and fixtures live in
 [`pelorus_tester_stages.py`](../../tools/tester/pelorus_tester_stages.py), with
 the report-level check in
 [`pelorus_tester_report.py`](../../tools/tester/pelorus_tester_report.py). The
-background and hop rules are in [research 0172](../research/0172-zero-copy-audit.md)
-and [ADR-0209](../adr/0209-zero-copy-vendor-legs.md).
+background and hop rules are in [research 0172](../research/0172-zero-copy-audit.md),
+[ADR-0209](../adr/0209-zero-copy-vendor-legs.md) and
+[ADR-0263](../adr/0263-zero-copy-device-input-legs.md).
 
 ## Environment
 
@@ -352,7 +373,7 @@ and [ADR-0209](../adr/0209-zero-copy-vendor-legs.md).
 | `VULKAN_DEVICE` | FFmpeg Vulkan device index; default is the hardware devices in `vulkaninfo` order |
 | `PELORUS_VALIDATE` | `auto` (default), `1` or `0`. `format_matrix` needs `VK_LAYER_KHRONOS_validation`: with `auto` and the layer absent it is `not_run`; with `0` it runs without validation and says so. `1` with the layer absent is a `fail` in every GPU stage (fail closed); with the layer present every GPU stage runs with it on and [gates its messages](#validation-gate) |
 | `PELORUS_VUID_ALLOWLIST` | path of the VUID allow-list (default `ffmpeg-patches/test/vulkan-vuid-allowlist.txt`) |
-| `LIBVA_DRIVER_NAME` | the tester sets `iHD` itself for every QSV encode (steer, bitrate-control and carrier legs) and for the Intel `zero_copy_chain` legs, so a host that sets it for another GPU (for example `nvidia`) no longer turns the QSV legs `not_run` with `Error creating a MFX session: -9`. The AMD `zero_copy_chain` leg sets `radeonsi`. Every other FFmpeg call (other encodes, probes, decodes, scoring) inherits the host value; the images do not set it, and libva then picks the driver of the render node |
+| `LIBVA_DRIVER_NAME` | the tester sets `iHD` itself for every QSV encode (steer, bitrate-control and carrier legs) and for the Intel `zero_copy_chain` legs, so a host that sets it for another GPU (for example `nvidia`) no longer turns the QSV legs `not_run` with `Error creating a MFX session: -9`. The AMD `zero_copy_chain` legs set `radeonsi`. Every other FFmpeg call (other encodes, probes, decodes, scoring) inherits the host value; the images do not set it, and libva then picks the driver of the render node |
 | `PELORUS_TESTER_CACHE` | fixture cache directory (default `$XDG_CACHE_HOME/pelorus-tester`) |
 | `PELORUS_FORMAT_MATRIX` | path of the format matrix script, for images that install it elsewhere |
 | `VMAF_BIN` | `vmaf` binary for the bench stage |
@@ -490,6 +511,7 @@ bad case per rule below, and `--self-test --disable <rule>` must exit 1 for each
 | `zc_hwdownload`, `zc_hwupload` | a graph with an extra `hwdownload` or `hwupload`; a second `hwdownload` in the software-encoder leg |
 | `zc_scale` | an `auto-inserting filter 'auto_scale_1'` line |
 | `zc_graph_nonempty` | an empty graph; a graph without the Pelorus filters |
+| `zc_decoder_frames` | The VAAPI map into Vulkan or the CUDA surface line is missing from the debug log. |
 | `vuid_unlisted`, `vuid_gate_every_stage` | an unknown VUID in any GPU stage must fail it |
 | `vuid_expiry`, `vuid_reference` | an expired entry, and an entry without a valid reference, must not match |
 | `steering_baseline_defect` | an unsteered baseline that does not decode: named `not_run` leg; a steered-only failure stays a `fail` |
