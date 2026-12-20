@@ -34,7 +34,7 @@ shared side-data ABI and vmafx's VMAF-in-the-loop autotune — see
 # build + install the shared core (the FFmpeg filters link it)
 meson setup build && ninja -C build && ninja -C build install
 
-# regenerate and replay the stack at the pinned n9.0.2 commit; both scripts
+# regenerate and replay the stack at the pinned n9.1 commit; both scripts
 # first fetch and verify the shared FFmpeg fix series (needs cosign and gh auth)
 cd ffmpeg-patches
 FFMPEG_REPO=/absolute/path/to/ffmpeg ./generate.sh
@@ -57,7 +57,7 @@ derived from the decoder's CUDA device (`vulkan=vk@cu`, [#296](https://github.co
 See [NVENC](docs/usage/ffmpeg.md#nvenc-nvdec--vulkan-filters--nvenc). On Linux,
 VAAPI and QSV take Pelorus output through `hwmap` when the last filter runs with
 `tiling=drm` ([Vulkan output pools](docs/backends/vulkan-drm-modifiers.md)). AMF has no
-Vulkan input in FFmpeg n9.0.2. Only software encoders (libaom, SVT-AV1, x265)
+Vulkan input in FFmpeg n9.1. Only software encoders (libaom, SVT-AV1, x265)
 need `hwdownload`. Recipes and the hardware each ran on:
 [the zero-copy pipeline](docs/usage/ffmpeg.md).
 
@@ -91,8 +91,8 @@ green · the deband shader compiles.**
 
 ### FFmpeg filters — `ffmpeg-patches/`
 
-The stack is 23 patches against FFmpeg n9.0.2. It applies on top of the shared
-FFmpeg fix series ([VMAFx/ffmpeg-patches](https://github.com/VMAFx/ffmpeg-patches),
+The stack is 23 patches against FFmpeg n9.1. It applies on top of the shared
+FFmpeg fix series ([vidiko/ffmpeg-patches](https://github.com/vidiko/ffmpeg-patches),
 release pinned in `build-config.env`), which carries the generic FFmpeg fixes
 every VMAFx project needs; `scripts/fetch-ffmpeg-series.sh` fetches and
 verifies it ([ADR-0185](docs/adr/0185-shared-ffmpeg-fix-series.md),
@@ -124,7 +124,7 @@ encoder. A documented, retunable composition, not a new meta-filter. See
 - [x] Step 1 — Core: `libpelorus` interop ABI + deband param contract + tests.
 - [x] Step 2 — Flagship: `vf_pelorus_deband_vulkan` smart deband (Vulkan),
       build-time SPIR-V from its canonical `.comp.glsl`, side-data emission,
-      patch stack against n9.0.2.
+      patch stack against n9.1.
 - [x] Step 3 — `vf_pelorus_analyze_vulkan`: measured banding/variance/edge stats
       (GPU reduction + readback) → interop side data.
 - [x] Step 4 — Temporal denoise (`vf_pelorus_denoise_vulkan`; historical clean-reference claims not comparable ([ADR-0223](docs/adr/0223-noisy-source-bench-method.md), #131)).

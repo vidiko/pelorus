@@ -6,7 +6,7 @@
 # Copyright 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
 #
-# The series is a release of FFMPEG_SERIES_REPO (VMAFx/ffmpeg-patches) pinned
+# The series is a release of FFMPEG_SERIES_REPO (vidiko/ffmpeg-patches) pinned
 # in root build-config.env by tag, commit and tarball sha256. Usage:
 #
 #   scripts/fetch-ffmpeg-series.sh OUT_DIR

@@ -40,7 +40,7 @@ SERIES_COMMENT = (
 )
 GO_RENOVATE_MARKER = "# renovate: datasource=golang-version depName=go"
 CONFIG_RELATIVE = "build-config.env"
-SERIES_REPO = "VMAFx/ffmpeg-patches"
+SERIES_REPO = "vidiko/ffmpeg-patches"
 SERIES_FETCH = '"$ROOT/scripts/fetch-ffmpeg-series.sh"'
 SERIES_TIP_ASSIGN = 'SERIES_TIP="$(git -C "$WORKTREE" rev-parse --verify HEAD)"'
 CONSUMERS = (
@@ -224,7 +224,7 @@ GO_RENOVATE_TEMPLATES = {
     "depNameTemplate": "go",
     "datasourceTemplate": "golang-version",
 }
-RELEASE_TAG = re.compile(r"(?<![A-Za-z0-9_])n\d+\.\d+\.\d+(?![A-Za-z0-9_])")
+RELEASE_TAG = re.compile(r"(?<![A-Za-z0-9_])n\d+\.\d+(?:\.\d+)?(?![A-Za-z0-9_])")
 ACCEPTED_LIBPELORUS_LINK = re.compile(
     r"[A-Za-z0-9_*<>{}]+_(?:filter|bsf)_extralibs=libpelorus_extralibs"
 )
@@ -375,8 +375,8 @@ def validate_config(text: str) -> list[str]:
         errors.append("build-config.env: missing FFmpeg Renovate marker")
     if values.get("FFMPEG_REMOTE") != "https://github.com/FFmpeg/FFmpeg.git":
         errors.append("FFMPEG_REMOTE: expected the official FFmpeg GitHub remote")
-    if not re.fullmatch(r"n\d+\.\d+\.\d+", values.get("FFMPEG_TAG", "")):
-        errors.append("FFMPEG_TAG: expected nMAJOR.MINOR.PATCH")
+    if not re.fullmatch(r"n\d+\.\d+(?:\.\d+)?", values.get("FFMPEG_TAG", "")):
+        errors.append("FFMPEG_TAG: expected nMAJOR.MINOR or nMAJOR.MINOR.PATCH")
     if not re.fullmatch(r"[0-9a-f]{40}", values.get("FFMPEG_COMMIT", "")):
         errors.append("FFMPEG_COMMIT: expected a lowercase 40-hex commit")
     if values.get("FFMPEG_SERIES_REPO") != SERIES_REPO:

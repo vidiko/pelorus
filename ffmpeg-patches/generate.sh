@@ -279,7 +279,7 @@ def ins_after(path, anchor, line):
     assert line.strip() not in t, f"already present in {path}: {line!r}"
     p.write_text(t.replace(anchor, anchor + line, 1))
 
-# The libpelorus probes sit right after FFmpeg's libvmaf check. FFmpeg n9.1
+# The libpelorus probes sit right after FFmpeg's libvmaf check. FFmpeg commit
 # (179d083493) made that check one three-line statement, so the anchor is the
 # line that follows it, the same before and after that commit: inserting before
 # it puts the probes in the same place on both bases, and the output for the

@@ -2,8 +2,8 @@
 # Pelorus FFmpeg patch stack
 
 Native `vf_pelorus_*` Vulkan compute filters, shipped as a stack of patches
-against **FFmpeg n9.0.2**, pinned to peeled commit
-`946fcce07b6dcd0331c8cc609192aeff5e1924f8` — the same delivery model as the vmafx sibling's
+against **FFmpeg n9.1**, pinned to peeled commit
+`74e4393595cf2b5857f0da925c4e0dd74ea306e5` — the same delivery model as the vmafx sibling's
 `ffmpeg-patches/`. Interop-producing/consuming filters link **libpelorus** (the
 shared interop ABI + filter contracts), while pure pixel transforms do not. A
 single filtergraph can carry the Pelorus side-data blob straight through to a
@@ -11,7 +11,7 @@ hardware encoder, and a downstream vmafx `vf_libvmaf*` can read it. See
 [docs/adr/0104-ffmpeg-patch-stack.md](../docs/adr/0104-ffmpeg-patch-stack.md).
 
 The stack applies **on top of the shared FFmpeg fix series**
-([VMAFx/ffmpeg-patches](https://github.com/VMAFx/ffmpeg-patches), release pinned
+([vidiko/ffmpeg-patches](https://github.com/vidiko/ffmpeg-patches), release pinned
 in root `build-config.env`), not on stock FFmpeg: see
 [Shared series first](#shared-series-first).
 
@@ -79,7 +79,7 @@ calls none of its names: `files/pelorus_sei_fit.h` keeps its own SEI rules
 FFMPEG_REPO=/absolute/path/to/ffmpeg ./test/build-and-run.sh
 ```
 
-The gate verifies the qualified `n9.0.2` tag against root `build-config.env`,
+The gate verifies the qualified `n9.1` tag against root `build-config.env`,
 checks out the immutable commit in a run-owned worktree, builds and installs
 this Pelorus tree into a private prefix, fetches and verifies the shared
 series, applies it and then `series.txt` with
