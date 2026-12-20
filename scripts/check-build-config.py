@@ -5127,8 +5127,7 @@ TESTER_TIMEOUT_CAPS = {"build": 90, "build-arm64": 90, "validate": 10, "publish"
 TESTER_TIMEOUT_DEFAULT_CAP = 150
 TESTER_TRIGGERS = ["pull_request", "schedule", "workflow_dispatch"]
 TESTER_BUILD_IF = (
-    "    if: github.event_name == 'pull_request' || "
-    "(github.event_name == 'schedule' && github.repository == 'VMAFx/pelorus')\n"
+    "    if: github.event_name == 'pull_request' || github.event_name == 'schedule'\n"
 )
 # A pull request that changes only these must not start the image build; a
 # change to any of the next set must.
@@ -5309,7 +5308,7 @@ def _tester_jobs(relative: str, jobs: dict[str, str]) -> list[str]:
     for job_name, block in (("build", build), ("build-arm64", arm64)):
         if TESTER_BUILD_IF not in block:
             errors.append(
-                f"{relative}: {job_name} job must run only on pull_request or the schedule of VMAFx/pelorus"
+                f"{relative}: {job_name} job must run only on pull_request or schedule"
             )
     errors.extend(f"{relative}: build job is missing {t.strip()}" for t in TESTER_BUILD_TOKENS if t not in build)
     errors.extend(_tester_arm64_job(relative, arm64))
@@ -5743,10 +5742,10 @@ def _validate_render_pr_job(relative: str, job_block: str) -> list[str]:
         errors.append(f"{relative}: render job sets {repeated} more than once")
 
     if not re.search(
-        r"^    if: github\.repository == 'VMAFx/pelorus'\s*$", job_block, re.MULTILINE
+        r"^    if: vars\.RELEASE_BOT_CLIENT_ID != ''\s*$", job_block, re.MULTILINE
     ):
         errors.append(
-            f"{relative}: render job must set if: github.repository == 'VMAFx/pelorus'"
+            f"{relative}: render job must set if: vars.RELEASE_BOT_CLIENT_ID != ''"
         )
     return errors
 
@@ -6086,8 +6085,8 @@ def _render_pr_workflow_cases_steps(source: str) -> dict[str, tuple[str, str]]:
             "step must not set continue-on-error",
         ),
         "R11 job if: dropped": (
-            source.replace("    if: github.repository == 'VMAFx/pelorus'\n", ""),
-            "render job must set if: github.repository == 'VMAFx/pelorus'",
+            source.replace("    if: vars.RELEASE_BOT_CLIENT_ID != ''\n", ""),
+            "render job must set if: vars.RELEASE_BOT_CLIENT_ID != ''",
         ),
         "R12 permissions: write-all": (
             source.replace("permissions:\n  contents: read", "permissions: write-all"),
@@ -6368,39 +6367,67 @@ def _tester_nightly_cases(text: str) -> dict[str, tuple[str, str]]:
     validate_if = "    if: github.event_name == 'workflow_dispatch'\n    runs-on"
     return {
         "nightly reaches publish": (
-            text.replace(publish_if, "    needs: validate\n    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'\n", 1),
+            text.replace(
+                publish_if,
+                "    needs: validate\n    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'\n",
+                1,
+            ),
             "job publish must not run on schedule",
         ),
         "nightly reaches validate": (
-            text.replace(validate_if, "    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'\n    runs-on", 1),
+            text.replace(
+                validate_if,
+                "    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'\n    runs-on",
+                1,
+            ),
             "job validate must not run on schedule",
         ),
         "publish negates dispatch": (
-            text.replace(publish_if, "    needs: validate\n    if: github.event_name != 'workflow_dispatch'\n", 1),
+            text.replace(
+                publish_if,
+                "    needs: validate\n    if: github.event_name != 'workflow_dispatch'\n",
+                1,
+            ),
             "job publish must not negate workflow_dispatch",
         ),
         "publish runs always": (
             text.replace(publish_if, "    needs: validate\n    if: always()\n", 1),
             "job publish must not run on schedule or use always()",
         ),
-        "nightly build without the repository guard": (
-            text.replace(" && github.repository == 'VMAFx/pelorus'", "", 1),
-            "build job must run only on pull_request or the schedule of VMAFx/pelorus",
+        "nightly build runs always": (
+            text.replace(" || github.event_name == 'schedule'\n", " || always()\n", 1),
+            "build job must run only on pull_request or schedule",
         ),
+        **_tester_timeout_cases(text),
+    }
+
+
+def _tester_timeout_cases(text: str) -> dict[str, tuple[str, str]]:
+    """#235: every tester job has a bounded numeric timeout."""
+    return {
         "build timeout removed": (
             replace_in_job(text, "build", "    timeout-minutes: 90\n", ""),
             "job build needs a numeric timeout-minutes",
         ),
         "build timeout too large": (
-            replace_in_job(text, "build", "timeout-minutes: 90", "timeout-minutes: 360"),
+            replace_in_job(
+                text, "build", "timeout-minutes: 90", "timeout-minutes: 360"
+            ),
             "job build timeout-minutes 360 exceeds its cap 90",
         ),
         "publish timeout too large": (
-            replace_in_job(text, "publish", "timeout-minutes: 150", "timeout-minutes: 151"),
+            replace_in_job(
+                text, "publish", "timeout-minutes: 150", "timeout-minutes: 151"
+            ),
             "job publish timeout-minutes 151 exceeds its cap 150",
         ),
         "timeout from an expression": (
-            replace_in_job(text, "validate", "timeout-minutes: 10", "timeout-minutes: ${{ vars.T }}"),
+            replace_in_job(
+                text,
+                "validate",
+                "timeout-minutes: 10",
+                "timeout-minutes: ${{ vars.T }}",
+            ),
             "job validate needs a numeric timeout-minutes",
         ),
     }
@@ -6555,7 +6582,9 @@ def _tester_arm64_cases(text: str) -> dict[str, tuple[str, str]]:
     arm64_block = workflow_job_blocks(text).get("build-arm64", "")
     return {
         "build-arm64 runner is not arm64": (
-            replace_in_job(text, "build-arm64", f"runs-on: {ARM64_RUNNER}", "runs-on: ubuntu-26.04"),
+            replace_in_job(
+                text, "build-arm64", f"runs-on: {ARM64_RUNNER}", "runs-on: ubuntu-26.04"
+            ),
             f"job build-arm64 must run exactly on {ARM64_RUNNER}",
         ),
         "build-arm64 job dropped": (
@@ -6563,19 +6592,34 @@ def _tester_arm64_cases(text: str) -> dict[str, tuple[str, str]]:
             "missing job build-arm64",
         ),
         "build-arm64 platform check removed": (
-            replace_in_job(text, "build-arm64", "docker image inspect --format '{{.Os}}/{{.Architecture}}'", "true"),
+            replace_in_job(
+                text,
+                "build-arm64",
+                "docker image inspect --format '{{.Os}}/{{.Architecture}}'",
+                "true",
+            ),
             "build-arm64 job is missing docker image inspect",
         ),
         "build-arm64 aarch64 report check removed": (
             replace_in_job(text, "build-arm64", '"aarch64"', '"other"'),
             'build-arm64 job is missing "aarch64"',
         ),
-        "build-arm64 without the repository guard": (
-            replace_in_job(text, "build-arm64", " && github.repository == 'VMAFx/pelorus'", ""),
-            "build-arm64 job must run only on pull_request or the schedule of VMAFx/pelorus",
+        "build-arm64 runs always": (
+            replace_in_job(
+                text,
+                "build-arm64",
+                " || github.event_name == 'schedule'\n",
+                " || always()\n",
+            ),
+            "build-arm64 job must run only on pull_request or schedule",
         ),
         "build-arm64 pushes": (
-            replace_in_job(text, "build-arm64", "          docker build \\\n", "          docker push x\n          docker build \\\n"),
+            replace_in_job(
+                text,
+                "build-arm64",
+                "          docker build \\\n",
+                "          docker push x\n          docker build \\\n",
+            ),
             "job build-arm64 must not use docker push",
         ),
     }

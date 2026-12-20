@@ -25,13 +25,14 @@
  *   PEL_SEC_MOTION grid (interop)      Q2 quarter-pel luma, int16 per component
  *   PelorusMotionSection scalars       luma pixels (float)
  *   shader input prev_mv[] (temporal)  INTEGER luma pel
- *   push constant gpred_x / gpred_y    INTEGER luma pel
+ *   shader input gpred[2] (global)     INTEGER luma pel
  *
  * The shader searches on the integer-pel grid and refines the winner to Q2 only
- * on output. The host is the single conversion boundary: when it rolls this
- * frame's Q2 field into the next frame's predictors, it rounds to integer pel
- * with pel_mc_build_predictors(). Feeding the Q2 values straight back put the
- * predictors four times too far from the true motion.
+ * on output. One conversion boundary rolls this frame's Q2 field into the next
+ * frame's predictors, rounding to integer pel: the predictor pass
+ * pelorus_mc_pred.comp.glsl on the GPU (ADR-0260), which must stay bit-exact
+ * with pel_mc_build_predictors() here, its host oracle. Feeding the Q2 values
+ * straight back put the predictors four times too far from the true motion.
  */
 
 #ifndef AVFILTER_PELORUS_MC_STATS_H

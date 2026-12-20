@@ -9,7 +9,8 @@ Content-Transfer-Encoding: 8bit
 
 An edge-preserving spatio-temporal denoise filter — the biggest BD-rate
 pre-encode lever. A single Vulkan compute pass over a causal window (the
-current frame + N previous frames held in VRAM, no motion compensation):
+current frame + N previous frames held in VRAM; with mc=1 the temporal
+taps follow the pelorus_mc_vulkan motion field, ADR-0131):
 an NLM-lite joint bilateral whose range weight is a 3x3-patch SSD (a real
 edge has high patch SSD across it, so it refuses to average across the
 edge) blended with per-pixel-gated temporal averaging (a delta above tcut
@@ -40,10 +41,11 @@ ADR: docs/adr/0112-temporal-denoise.md
  configure                                    |    3 +
  libavfilter/Makefile                         |    1 +
  libavfilter/allfilters.c                     |    1 +
- libavfilter/vf_pelorus_denoise_vulkan.c      | 1254 ++++++++++++++++++++
+ libavfilter/pelorus_mc_handoff.h             |  193 +++
+ libavfilter/vf_pelorus_denoise_vulkan.c      | 1340 ++++++++++++++++++++
  libavfilter/vulkan/Makefile                  |    1 +
  libavfilter/vulkan/pelorus_denoise.comp.glsl |  518 ++++++++
- 6 files changed, 1778 insertions(+)
+ 7 files changed, 2057 insertions(+)
 
 diff --git a/configure b/configure
 index 9a789cf1f7b1a8d664ae8ea0e0614f90f39afc57..770d7203d282fdd469d149ecb717086650036f22 100755
@@ -90,12 +92,211 @@ index 2a9550cb6e6d17365111bff321cc855327ba71a5..cc8bf3882eebd3f7778d3875aaba81e7
  extern const FFFilter ff_vf_perms;
  extern const FFFilter ff_vf_perspective;
  extern const FFFilter ff_vf_phase;
+diff --git a/libavfilter/pelorus_mc_handoff.h b/libavfilter/pelorus_mc_handoff.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..d61d80c5ef8b128c59a44b546ad93fe69f9b698c
+--- /dev/null
++++ b/libavfilter/pelorus_mc_handoff.h
+@@ -0,0 +1,193 @@
++/*
++ * Copyright 2026 Lusoris
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or modify it under
++ * the terms of the GNU Lesser General Public License as published by the
++ * Free Software Foundation; either version 2.1 of the License, or (at
++ * your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful, but WITHOUT
++ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
++ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public
++ * License for more details.
++ */
++
++#ifndef AVFILTER_PELORUS_MC_HANDOFF_H
++#define AVFILTER_PELORUS_MC_HANDOFF_H
++
++#include "libavutil/buffer.h"
++#include "libavutil/frame.h"
++#include "libavutil/mem.h"
++#include "libavutil/vulkan.h"
++
++#define PEL_MC_HANDOFF_DEPTH 16
++
++typedef struct PelorusMcEntry {
++    uint64_t seq;
++    const AVVkFrame *frame;
++    int64_t pts;
++    AVBufferRef *mv;
++    AVBufferRef *conf;
++    int grid_cols;
++    int grid_rows;
++    int bsize;
++} PelorusMcEntry;
++
++/* Direct neighbours run serially in the filter graph. Only mc owns the ring.
++ * Registration in config_output precedes the first frame. Mc's output and
++ * denoise's input are the same FIFO link, so out_seq and in_seq start at
++ * zero and count every frame, even when no entry is pushed. Lookahead
++ * keeps the sequence with the held frame even if the next frame shares
++ * its AVVkFrame and PTS.
++ *
++ * FFmpeg n9.0.2 libavutil/vulkan.c:859-874 (ff_vk_exec_add_dep_frame)
++ * records waits at sem_value and signals at sem_value + 1 for each image.
++ * ff_vk_exec_submit (937-940, 956-971) submits both and advances sem_value.
++ * mc binds the input before the search and signals after compute, including
++ * pack. Denoise binds that same frame as cur and waits before compute, so
++ * both SSBOs are visible without a host wait, even across compute queues.
++ * The buffers use VK_SHARING_MODE_EXCLUSIVE (vulkan.c:1063). Registration
++ * requires the same queue family, so no ownership transfer is needed. */
++typedef struct PelorusMcHandoff {
++    uint64_t out_seq;
++    int queue_family;
++    int registered;
++    int head;
++    int count;
++    PelorusMcEntry entries[PEL_MC_HANDOFF_DEPTH];
++    AVBufferPool *pool;
++    FFVulkanContext *allocator; /* borrowed from pool while mc is alive */
++} PelorusMcHandoff;
++
++typedef struct PelorusMcPrefix {
++    FFVulkanContext vkctx;
++    PelorusMcHandoff handoff;
++} PelorusMcPrefix;
++
++/* The graph may free mc before denoise drops its last exec dependencies
++ * (avfiltergraph.c:119-138). The usual pool stores the filter as the free
++ * callback's opaque (vulkan.c:1264-1324). Give both outputs one private pool
++ * with its own zeroed FFVulkanContext instead. For unmapped DEVICE_LOCAL
++ * storage ff_vk_create_buf/ff_vk_alloc_mem need only logging, vkfn, hwctx
++ * and mprops. The frames device ref pins hwctx and its allocation callbacks.
++ * No frame, property chains or filter pointers are borrowed. buffer.c frees
++ * the pool opaque after every buffer, whichever filter drains its execs last. */
++static inline void pel_mc_allocator_free(void *opaque)
++{
++    FFVulkanContext *allocator = opaque;
++
++    av_buffer_unref(&allocator->device_ref);
++    av_free(allocator);
++}
++
++static inline void pel_mc_buffer_free(void *opaque, uint8_t *data)
++{
++    ff_vk_free_buf(opaque, (FFVkBuffer *)data);
++    av_free(data);
++}
++
++static inline AVBufferRef *pel_mc_buffer_alloc(void *opaque, size_t size)
++{
++    uint8_t *data = av_mallocz(size);
++    AVBufferRef *ref;
++
++    if (!data)
++        return NULL;
++    ref = av_buffer_create(data, size, pel_mc_buffer_free, opaque, 0);
++    if (!ref)
++        av_free(data);
++    return ref;
++}
++
++static inline int pel_mc_pool_init(PelorusMcHandoff *h, const FFVulkanContext *src)
++{
++    FFVulkanContext *allocator;
++
++    if (h->pool)
++        return 0; /* Retrying shader initialization after pool creation. */
++    allocator = av_mallocz(sizeof(*allocator));
++    if (!allocator)
++        return AVERROR(ENOMEM);
++    allocator->device_ref = av_buffer_ref(src->frames->device_ref);
++    if (!allocator->device_ref) {
++        av_free(allocator);
++        return AVERROR(ENOMEM);
++    }
++    allocator->class = src->class;
++    allocator->device = (AVHWDeviceContext *)allocator->device_ref->data;
++    allocator->hwctx = allocator->device->hwctx;
++    allocator->vkfn = src->vkfn;
++    allocator->mprops = src->mprops;
++    h->pool = av_buffer_pool_init2(sizeof(FFVkBuffer), allocator, pel_mc_buffer_alloc,
++                                   pel_mc_allocator_free);
++    if (!h->pool) {
++        pel_mc_allocator_free(allocator);
++        return AVERROR(ENOMEM);
++    }
++    h->allocator = allocator;
++    return 0;
++}
++
++static inline int pel_mc_get_buffer(PelorusMcHandoff *h, AVBufferRef **buf, size_t bytes)
++{
++    /* The pre-created pool supplies the wrapper. FFmpeg handles growth and
++     * propagates creation failures using the same independent allocator. */
++    return ff_vk_get_pooled_buffer(h->allocator, &h->pool, buf, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
++                                   NULL, bytes, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
++}
++
++static inline void pel_mc_entry_release(PelorusMcEntry *entry)
++{
++    av_buffer_unref(&entry->mv);
++    av_buffer_unref(&entry->conf);
++}
++
++static inline void pel_mc_push(PelorusMcHandoff *h, PelorusMcEntry *entry)
++{
++    int slot = (h->head + h->count) % PEL_MC_HANDOFF_DEPTH;
++
++    if (h->count == PEL_MC_HANDOFF_DEPTH) {
++        pel_mc_entry_release(&h->entries[slot]);
++        h->head = (h->head + 1) % PEL_MC_HANDOFF_DEPTH;
++    } else {
++        h->count++;
++    }
++    entry->seq = h->out_seq;
++    h->entries[slot] = *entry;
++    *entry = (PelorusMcEntry){0};
++}
++
++static inline int pel_mc_take(PelorusMcHandoff *h, const AVFrame *cur, uint64_t seq,
++                              PelorusMcEntry *out)
++{
++    /* Denoise processes frames in order. Discard stranded entries and stop
++     * at the first future frame, leaving the rest of the FIFO untouched. */
++    for (int i = 0; i < PEL_MC_HANDOFF_DEPTH && h->count; i++) {
++        PelorusMcEntry *entry = &h->entries[h->head];
++
++        if (entry->seq > seq)
++            break;
++        h->head = (h->head + 1) % PEL_MC_HANDOFF_DEPTH;
++        h->count--;
++        if (entry->seq == seq && entry->frame == (const AVVkFrame *)cur->data[0] &&
++            entry->pts == cur->pts) {
++            *out = *entry;
++            *entry = (PelorusMcEntry){0};
++            return 1;
++        }
++        pel_mc_entry_release(entry);
++    }
++    return 0;
++}
++
++static inline void pel_mc_handoff_uninit(PelorusMcHandoff *h)
++{
++    for (int i = 0; i < PEL_MC_HANDOFF_DEPTH; i++)
++        pel_mc_entry_release(&h->entries[i]);
++    av_buffer_pool_uninit(&h->pool);
++    h->allocator = NULL;
++}
++
++#endif /* AVFILTER_PELORUS_MC_HANDOFF_H */
 diff --git a/libavfilter/vf_pelorus_denoise_vulkan.c b/libavfilter/vf_pelorus_denoise_vulkan.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59c123211f
+index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc76e87d39c
 --- /dev/null
 +++ b/libavfilter/vf_pelorus_denoise_vulkan.c
-@@ -0,0 +1,1254 @@
+@@ -0,0 +1,1340 @@
 +/*
 + * Copyright 2026 Lusoris
 + *
@@ -123,9 +324,10 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 + * across edges while flattening flat-region noise). The temporal term averages
 + * the same-coordinate sample of each previous frame, gated per pixel by a
 + * similarity threshold (a delta above `tcut` breaks the walk so motion /
-+ * scene-cuts cannot ghost) and decayed by `tdecay` per frame. No motion
-+ * compensation in v0.x — same-coordinate taps only. Runs entirely in VRAM so the
-+ * frame never leaves the GPU on its way to a hardware encoder.
++ * scene-cuts cannot ghost) and decayed by `tdecay` per frame. With mc=1 the
++ * filter takes device-local motion and confidence grids from a direct
++ * pelorus_mc_vulkan input in the same queue family, looking in frame side
++ * data otherwise or on a missing entry. With mc=0 it skips both lookups.
 + *
 + * One-output-per-input: each input frame yields exactly one output. The filter
 + * keeps a ring of up to PEL_DENOISE_MAX_PREV previous frames as cheap
@@ -157,6 +359,7 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +#include "libavutil/mem.h"
 +#include "libavutil/opt.h"
 +#include "libavutil/pixdesc.h"
++#include "pelorus_mc_handoff.h"
 +#include "pelorus_sidedata.h"
 +#include "pelorus_sidedata_attach.h"
 +#include "pelorus_vulkan_input.h"
@@ -167,6 +370,7 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +#include "filters.h"
 +#include "video.h"
 +
++#include <inttypes.h>
 +#include <math.h>
 +#include <string.h>
 +
@@ -258,11 +462,18 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +    int tile;      /* shared-memory tile the spatial window (ADR-0134, opt-in)   */
 +    int lookahead; /* forward-lookahead depth: 0 = causal, 1 = bidirectional  */
 +    int64_t frame_idx;
++    uint64_t host_waits;
++    uint64_t gpu_mv_handoffs;
++    uint64_t mv_fallbacks;
++    uint64_t in_seq;
++    PelorusMcHandoff *handoff; /* borrowed during processing only, never touched in uninit */
++    const char *input_name;
 +
 +    /* Forward-lookahead buffered-filter state (ADR-0137): the held input frame
 +     * awaiting its forward tap (the NEXT frame). NULL when lookahead==0 or no
 +     * frame is currently held. */
 +    AVFrame *held;
++    uint64_t held_seq;
 +
 +    /* Per-frame MV (quarter-pel int16 (dx,dy)) + confidence (uint8) grids,
 +     * parsed from PEL_SEC_MOTION / PEL_SEC_MOTION_CONF and uploaded as SSBOs. */
@@ -400,7 +611,6 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +
 +    denoise_init_opts(s, planes, &semi_planar);
 +
-+    RET(pel_vk_init_compute_exec(ctx, vkctx, &s->qf, &s->e));
 +    /* The plane count, the `planes` bitmask and the ADR-0134 `tile` switch were
 +     * const-folded into the generated GLSL before FFmpeg 9 (the per-plane main()
 +     * was unrolled in C). With precompiled SPIR-V they become specialization
@@ -416,13 +626,12 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +    SPEC_LIST_ADD(sl, 4, 32, sample_code_max);
 +    pel_vk_spec_add_frame_size(sl, vkctx);
 +
-+    ff_vk_shader_load(shd, VK_SHADER_STAGE_COMPUTE_BIT, sl, (uint32_t[]){16, 16, 1}, 0);
-+
-+    ff_vk_shader_add_push_const(shd, 0, sizeof(s->opts), VK_SHADER_STAGE_COMPUTE_BIT);
++    RET(ff_vk_shader_load(shd, VK_SHADER_STAGE_COMPUTE_BIT, sl, (uint32_t[]){16, 16, 1}, 0));
++    RET(ff_vk_shader_add_push_const(shd, 0, sizeof(s->opts), VK_SHADER_STAGE_COMPUTE_BIT));
 +
 +    denoise_add_descriptors(vkctx, shd, planes);
 +
-+    RET(ff_vk_shader_link(vkctx, shd, ff_pelorus_denoise_comp_spv_data,
++    RET(ff_vk_shader_link(vkctx, shd, (const char *)ff_pelorus_denoise_comp_spv_data,
 +                          ff_pelorus_denoise_comp_spv_len, "main"));
 +    RET(ff_vk_shader_register_exec(vkctx, &s->e, shd));
 +
@@ -513,11 +722,26 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +    VkImageView out[AV_NUM_DATA_POINTERS];
 +} DenoiseViews;
 +
-+static int denoise_check_motion_fit(PelorusDenoiseVulkanContext *s, const PelorusMotionSection *mo,
-+                                   size_t msz, int width, int height, int gc, int gr, int *pitch)
++/* A handoff names even non-power-of-two edges exactly. Apply the bounds
++ * and ceiling divisions of a named edge in pelorus_mc_block_pitch. */
++static int denoise_edge_fits(int width, int height, int gc, int gr, int edge)
 +{
-+    /* The producer's block edge (named since ABI 1.4), not ceil(W/gc). */
-+    int fit = pelorus_mc_block_pitch(mo, msz, width, height, gc, gr, pitch);
++    return edge >= PEL_SD_MC_BSIZE_MIN && edge <= PEL_SD_MC_BSIZE_MAX && width > 0 && height > 0 &&
++           1 + (width - 1) / edge == gc && 1 + (height - 1) / edge == gr;
++}
++
++static int denoise_check_motion_fit(PelorusDenoiseVulkanContext *s, const PelorusMotionSection *mo,
++                                    size_t msz, int width, int height, int gc, int gr, int edge,
++                                    int *pitch)
++{
++    int fit;
++
++    if (mo) {
++        fit = pelorus_mc_block_pitch(mo, msz, width, height, gc, gr, pitch);
++    } else {
++        fit = denoise_edge_fits(width, height, gc, gr, edge);
++        *pitch = edge;
++    }
 +    if (fit == 2 && !s->mc_grid_assumed_warned) {
 +        s->mc_grid_assumed_warned = 1;
 +        av_log(&s->vkctx, AV_LOG_WARNING,
@@ -567,11 +791,13 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +         * compute in 64-bit and bound it before any sizing/loop use. */
 +        cells = (uint64_t)gc * (uint64_t)gr;
 +        /* Validate against the untrusted side-data length before deref. */
-+        if (gc > 0 && gr > 0 && cells <= PEL_DENOISE_MAX_CELLS &&
-+            mo->mv_field_size == cells * 4 && mcs->conf_field_size == cells &&
-+            (size_t)PELORUS_SIDEDATA_UUID_LEN + mo->mv_field_offset + mo->mv_field_size <= sd->size &&
-+            (size_t)PELORUS_SIDEDATA_UUID_LEN + mcs->conf_field_offset + mcs->conf_field_size <= sd->size) {
-+            if (denoise_check_motion_fit(s, mo, msz, width, height, gc, gr, &pitch)) {
++        if (gc > 0 && gr > 0 && cells <= PEL_DENOISE_MAX_CELLS && mo->mv_field_size == cells * 4 &&
++            mcs->conf_field_size == cells &&
++            (size_t)PELORUS_SIDEDATA_UUID_LEN + mo->mv_field_offset + mo->mv_field_size <=
++                sd->size &&
++            (size_t)PELORUS_SIDEDATA_UUID_LEN + mcs->conf_field_offset + mcs->conf_field_size <=
++                sd->size) {
++            if (denoise_check_motion_fit(s, mo, msz, width, height, gc, gr, 0, &pitch)) {
 +                mv_field = sd->data + PELORUS_SIDEDATA_UUID_LEN + mo->mv_field_offset;
 +                conf_field = sd->data + PELORUS_SIDEDATA_UUID_LEN + mcs->conf_field_offset;
 +            }
@@ -584,6 +810,40 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +    *gr_out = gr;
 +    *pitch_out = pitch;
 +    *cells_out = cells;
++}
++
++static void denoise_set_grid(PelorusDenoiseVulkanContext *s, int gc, int gr, int pitch)
++{
++    s->opts.grid_cols = gc;
++    s->opts.grid_rows = gr;
++    s->opts.cell_w = pitch;
++    s->opts.cell_h = pitch;
++}
++
++static int denoise_take_motion(PelorusDenoiseVulkanContext *s, const AVFrame *cur, uint64_t seq,
++                               int width, int height, AVBufferRef **mv, AVBufferRef **conf)
++{
++    PelorusMcEntry entry;
++    int pitch;
++
++    if (s->handoff && pel_mc_take(s->handoff, cur, seq, &entry)) {
++        if (denoise_check_motion_fit(s, NULL, 0, width, height, entry.grid_cols, entry.grid_rows,
++                                     entry.bsize, &pitch) &&
++            (uint64_t)entry.grid_cols * entry.grid_rows <= PEL_DENOISE_MAX_CELLS) {
++            denoise_set_grid(s, entry.grid_cols, entry.grid_rows, pitch);
++            *mv = entry.mv;
++            *conf = entry.conf;
++            s->gpu_mv_handoffs++;
++            return 1;
++        }
++        pel_mc_entry_release(&entry);
++    }
++    if (s->mv_fallbacks++ == 0)
++        av_log(&s->vkctx, AV_LOG_WARNING,
++               "motion handoff unavailable (input filter is %s); "
++               "using the PEL_SEC_MOTION side-data path\n",
++               s->input_name);
++    return 0;
 +}
 +
 +static int denoise_alloc_motion_buffers(PelorusDenoiseVulkanContext *s, const uint8_t *mv_field,
@@ -625,10 +885,7 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +            md[j] = (uint32_t)(uint16_t)dx | ((uint32_t)(uint16_t)dy << 16);
 +            cd[j] = conf_field[j];
 +        }
-+        s->opts.grid_cols = gc;
-+        s->opts.grid_rows = gr;
-+        s->opts.cell_w = pitch;
-+        s->opts.cell_h = pitch;
++        denoise_set_grid(s, gc, gr, pitch);
 +    } else {
 +        ((uint32_t *)mvbuf_vk->mapped_mem)[0] = 0;
 +        ((uint32_t *)confbuf_vk->mapped_mem)[0] = 0;
@@ -638,7 +895,7 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +}
 +
 +static int denoise_setup_buffers(PelorusDenoiseVulkanContext *s, const AVFrame *cur,
-+                                int width, int height, AVBufferRef **buf,
++                                uint64_t seq, int width, int height, AVBufferRef **buf,
 +                                AVBufferRef **mvbuf, AVBufferRef **confbuf)
 +{
 +    int err;
@@ -662,15 +919,15 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +    if (err < 0)
 +        return err;
 +
-+    /* --- motion-compensated taps: parse the MV + confidence grids from cur's
-+     * Pelorus side data and stage them into host-visible SSBOs. Something must
-+     * be bound at 6/7 every dispatch (Vulkan forbids an unbound used
-+     * descriptor); grid_cols == 0 makes the shader take the same-coord path. */
++    /* Both paths supply bindings 6/7. Without motion data, bind dummy
++     * buffers and use grid_cols == 0 to select same-coordinate taps. */
 +    s->opts.grid_cols = 0;
-+    denoise_parse_motion_grid(s, cur, width, height, &mv_field, &conf_field, &gc, &gr,
-+                             &pitch, &cells);
-+    return denoise_alloc_motion_buffers(s, mv_field, conf_field, gc, gr, pitch, cells,
-+                                        mvbuf, confbuf);
++    if (s->mc && denoise_take_motion(s, cur, seq, width, height, mvbuf, confbuf))
++        return 0;
++    denoise_parse_motion_grid(s, cur, width, height, &mv_field, &conf_field, &gc, &gr, &pitch,
++                              &cells);
++    return denoise_alloc_motion_buffers(s, mv_field, conf_field, gc, gr, pitch, cells, mvbuf,
++                                        confbuf);
 +}
 +
 +static int denoise_add_dep_frames(FFVulkanContext *vkctx, FFVkExecContext *exec, AVFrame *out,
@@ -908,6 +1165,7 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +        err = ff_vk_exec_submit(vkctx, exec);
 +        if (err < 0)
 +            return err;
++        s->host_waits++;
 +        ff_vk_exec_wait(vkctx, exec);
 +        *acc_out = (const PelorusDenoiseBuf *)buf_vk->mapped_mem;
 +        *buf_out = *buf;
@@ -933,7 +1191,7 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 + * when there is no forward frame (lookahead==0 or EOF flush) — then next0 is
 + * bound to cur as filler and actual_next is 0 (the forward tap never fires). */
 +static int denoise_dispatch(PelorusDenoiseVulkanContext *s, AVFrame *out, AVFrame *cur,
-+                            AVFrame *const prev[], int actual_prev, AVFrame *next,
++                            uint64_t seq, AVFrame *const prev[], int actual_prev, AVFrame *next,
 +                            const PelorusDenoiseBuf **acc_out, AVBufferRef **buf_out)
 +{
 +    int err = 0, i;
@@ -958,11 +1216,11 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +    s->opts.actual_next = (next != NULL) ? 1 : 0;
 +    s->opts.want_meta = s->meta;
 +
-+    RET(denoise_setup_buffers(s, cur, out->width, out->height, &buf, &mvbuf, &confbuf));
++    RET(denoise_setup_buffers(s, cur, seq, out->width, out->height, &buf, &mvbuf, &confbuf));
 +    buf_vk = (FFVkBuffer *)buf->data;
 +
 +    exec = ff_vk_exec_get(vkctx, &s->e);
-+    ff_vk_exec_start(vkctx, exec);
++    RET(ff_vk_exec_start(vkctx, exec));
 +
 +    RET(denoise_add_dep_frames(vkctx, exec, out, cur, bound_prev, actual_prev, next, bound_next,
 +                               &views));
@@ -986,7 +1244,8 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +    return err;
 +}
 +
-+static int denoise_run(AVFilterContext *ctx, AVFrame *out, AVFrame *cur, AVFrame *next)
++static int denoise_run(AVFilterContext *ctx, AVFrame *out, AVFrame *cur, uint64_t seq,
++                       AVFrame *next)
 +{
 +    int err;
 +    PelorusDenoiseVulkanContext *s = ctx->priv;
@@ -1001,16 +1260,17 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +            return err;
 +    }
 +
-+    s->opts.frame_idx = (uint32_t)(s->frame_idx++);
++    s->opts.frame_idx = (uint32_t)s->frame_idx;
 +
 +    /* Causal window: only the frames already seen, capped at the configured
 +     * depth. ring[0] is the most recent previous frame. */
 +    actual_prev = FFMIN(s->n_prev, s->ring_count);
 +
-+    err = denoise_dispatch(s, out, cur, prev, actual_prev, next, &acc, &buf);
++    err = denoise_dispatch(s, out, cur, seq, prev, actual_prev, next, &acc, &buf);
 +    if (err < 0)
 +        return err;
 +
++    s->frame_idx++;
 +    err = av_frame_copy_props(out, cur);
 +    if (err < 0) {
 +        av_buffer_unref(&buf);
@@ -1059,7 +1319,7 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 + * frame); pass NULL for the causal (lookahead==0) and EOF-flush paths. The output
 + * is pushed downstream via ff_filter_frame. The causal prev-ring push always
 + * happens for the PROCESSED frame so the temporal history stays intact. */
-+static int denoise_process_one(AVFilterContext *ctx, AVFrame *cur, AVFrame *next)
++static int denoise_process_one(AVFilterContext *ctx, AVFrame *cur, uint64_t seq, AVFrame *next)
 +{
 +    int err;
 +    AVFrame *out = NULL;
@@ -1071,7 +1331,7 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +        return AVERROR(ENOMEM);
 +    }
 +
-+    err = denoise_run(ctx, out, cur, next);
++    err = denoise_run(ctx, out, cur, seq, next);
 +    if (err < 0) {
 +        av_frame_free(&cur);
 +        av_frame_free(&out);
@@ -1092,8 +1352,8 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +/* Buffered-filter lifecycle (ADR-0137). lookahead==0 processes each frame
 + * immediately (cur=in, next=NULL) — bit-identical to the old causal filter_frame.
 + * lookahead==1 delays output by one frame: hold the incoming frame, and when the
-+ * NEXT one arrives process the held frame with the new frame as its forward tap,
-+ * then hold the new frame. At input EOF, flush any held frame (next=NULL) before
++ * NEXT one arrives replace the held frame and process the old one with the new
++ * frame as its forward tap. At input EOF, flush the held frame (next=NULL) before
 + * forwarding the status, so the output count equals the input count. */
 +static int denoise_vulkan_activate(AVFilterContext *ctx)
 +{
@@ -1110,21 +1370,22 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +    if (ret < 0)
 +        return ret;
 +    if (ret > 0) {
++        const uint64_t seq = s->in_seq++;
++        AVFrame *cur = s->held;
++        const uint64_t cur_seq = s->held_seq;
++
 +        if ((ret = pel_vk_refuse_interlaced(ctx, in)) < 0) {
 +            av_frame_free(&in);
 +            return ret;
 +        }
 +        if (!s->lookahead)
-+            return denoise_process_one(ctx, in, NULL); /* causal: emit now */
++            return denoise_process_one(ctx, in, seq, NULL); /* causal: emit now */
 +
-+        /* lookahead: process the previously held frame with `in` as its forward
-+         * tap, then hold `in`. The first frame simply becomes the held frame. */
-+        if (s->held) {
-+            AVFrame *cur = s->held;
-+            s->held = in; /* hold the new frame before we may re-enter */
-+            return denoise_process_one(ctx, cur, in);
-+        }
++        /* Hold the new frame and its sequence before we may re-enter. */
 +        s->held = in;
++        s->held_seq = seq;
++        if (cur)
++            return denoise_process_one(ctx, cur, cur_seq, in);
 +        ff_filter_set_ready(ctx, 100); /* re-enter to pull the next frame */
 +        return 0;
 +    }
@@ -1135,7 +1396,7 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +        if (s->held) {
 +            AVFrame *cur = s->held;
 +            s->held = NULL;
-+            ret = denoise_process_one(ctx, cur, NULL);
++            ret = denoise_process_one(ctx, cur, s->held_seq, NULL);
 +            if (ret < 0)
 +                return ret;
 +        }
@@ -1154,6 +1415,11 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +    PelorusDenoiseVulkanContext *s = avctx->priv;
 +    FFVulkanContext *vkctx = &s->vkctx;
 +
++    av_log(avctx, AV_LOG_VERBOSE,
++           "pelorus_denoise_vulkan: frames=%" PRId64 " host_waits=%" PRIu64
++           " gpu_mv_handoffs=%" PRIu64 " mv_fallbacks=%" PRIu64 "\n",
++           s->frame_idx, s->host_waits, s->gpu_mv_handoffs, s->mv_fallbacks);
++
 +    for (i = 0; i < PEL_DENOISE_MAX_PREV; i++)
 +        av_frame_free(&s->ring[i]);
 +    s->ring_count = 0;
@@ -1170,9 +1436,30 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +
 +static int pelorus_denoise_vulkan_config_output(AVFilterLink *outlink)
 +{
-+    PelorusDenoiseVulkanContext *s = outlink->src->priv;
++    AVFilterContext *ctx = outlink->src;
++    AVFilterContext *src = ctx->inputs[0]->src;
++    PelorusDenoiseVulkanContext *s = ctx->priv;
++    int err = pel_vk_pool_config_output(outlink, &s->pool);
 +
-+    return pel_vk_pool_config_output(outlink, &s->pool);
++    if (err < 0)
++        return err;
++    err = pel_vk_init_compute_exec(ctx, &s->vkctx, &s->qf, &s->e);
++    if (err < 0)
++        return err;
++    /* Register before mc lazily initializes its shaders on frame one.
++     * Patch 0003 must also link in a build without mc (patch 0007). */
++    s->input_name = src->filter->name;
++    s->handoff = NULL;
++    if (s->mc && !strcmp(s->input_name, "pelorus_mc_vulkan")) {
++        PelorusMcPrefix *prefix = (PelorusMcPrefix *)src->priv;
++        if (prefix->handoff.queue_family != s->qf->idx) {
++            s->input_name = "pelorus_mc_vulkan on another queue family";
++            return 0;
++        }
++        s->handoff = &prefix->handoff;
++        s->handoff->registered = 1;
++    }
++    return 0;
 +}
 +
 +#define OFFSET(x) offsetof(PelorusDenoiseVulkanContext, x)
@@ -1283,8 +1570,8 @@ index 0000000000000000000000000000000000000000..e7c95140cf448c53b3b73ac6402d9f59
 +     1,
 +     FLAGS},
 +    {"mc",
-+     "motion-compensated temporal taps (consume an upstream pelorus_mc "
-+     "PEL_SEC_MOTION field; requires mc before denoise)",
++     "motion-compensated temporal taps from direct pelorus_mc_vulkan "
++     "buffers or PEL_SEC_MOTION side data",
 +     OFFSET(mc),
 +     AV_OPT_TYPE_BOOL,
 +     {.i64 = 0},

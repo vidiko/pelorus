@@ -15,6 +15,12 @@ FILES = pathlib.Path(__file__).resolve().parent.parent / "ffmpeg-patches" / "fil
 FILTERS = ["deband", "analyze", "denoise", "grain_estimate", "mc",
            "dehalo", "aa", "deblock", "borderfix"]
 
+# In the mc filter the predictor and packing descriptor arrays follow the
+# search array. The GLSL list is the filter's own shader, then each extra shader
+# in list order, so it matches what c_bindings() returns in file order.
+EXTRA_SHADERS = {"mc": ["mc_pred", "mc_pack"]}
+
+
 def c_bindings(text):
     """.name entries inside FFVulkanDescriptorSetBinding arrays only."""
     out = []
@@ -47,7 +53,18 @@ def main() -> int:
             print(f"  MISSING  {n}")
             bad += 1
             continue
-        cn, gn = c_bindings(c.read_text()), glsl_bindings(g.read_text())
+        # Extra shaders: each must exist; a missing extra is MISSING.
+        extras = EXTRA_SHADERS.get(n, [])
+        extra_paths = [FILES / "vulkan" / f"pelorus_{e}.comp.glsl" for e in extras]
+        if any(not p.exists() for p in extra_paths):
+            print(f"  MISSING  {n}")
+            bad += 1
+            continue
+        # GLSL list: main shader sorted by (set, binding), then each extra's.
+        gn = glsl_bindings(g.read_text())
+        for ep in extra_paths:
+            gn += glsl_bindings(ep.read_text())
+        cn = c_bindings(c.read_text())
         if cn == gn:
             print(f"  ok       {n:<16} {len(cn)} bindings: {', '.join(cn)}")
         else:

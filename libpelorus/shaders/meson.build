@@ -43,9 +43,16 @@ endforeach
 # breaks here first. They carry no `#version` line -- `-std=460` supplies it --
 # so compiling one without these flags fails confusingly.
 shipped_shaders = ['pelorus_deband', 'pelorus_analyze', 'pelorus_denoise',
-                   'pelorus_grain_estimate', 'pelorus_mc', 'pelorus_dehalo',
-                   'pelorus_aa', 'pelorus_deblock', 'pelorus_borderfix',
-                   'pelorus_qpmap']
+                   'pelorus_grain_estimate', 'pelorus_mc', 'pelorus_mc_pred',
+                   'pelorus_mc_pack', 'pelorus_dehalo', 'pelorus_aa', 'pelorus_deblock',
+                   'pelorus_borderfix', 'pelorus_qpmap']
+
+# Check packing even on hosts without FFmpeg's optional glslc toolchain.
+test('shader-pelorus_mc_pack-compile', glslang,
+     args: ['-V', '--target-env', 'vulkan1.3', '--glsl-version', '460', '-S', 'comp',
+            files('../../ffmpeg-patches/files/vulkan/pelorus_mc_pack.comp.glsl'),
+            '-o', spirv_discard],
+     suite: 'fast')
 
 if glslc.found()
   foreach shader : shipped_shaders

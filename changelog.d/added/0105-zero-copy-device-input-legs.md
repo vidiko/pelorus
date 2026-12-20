@@ -1,0 +1,1 @@
+- Add VAAPI and NVDEC input legs to the tester's `zero_copy_chain` stage so it checks that decoded frames reach the Vulkan filters without a host copy ([ADR-0263](docs/adr/0263-zero-copy-device-input-legs.md), #105).

@@ -2,7 +2,8 @@ feat(denoise): add vf_pelorus_denoise_vulkan (temporal denoise)
 
 An edge-preserving spatio-temporal denoise filter — the biggest BD-rate
 pre-encode lever. A single Vulkan compute pass over a causal window (the
-current frame + N previous frames held in VRAM, no motion compensation):
+current frame + N previous frames held in VRAM; with mc=1 the temporal
+taps follow the pelorus_mc_vulkan motion field, ADR-0131):
 an NLM-lite joint bilateral whose range weight is a 3x3-patch SSD (a real
 edge has high patch SSD across it, so it refuses to average across the
 edge) blended with per-pixel-gated temporal averaging (a delta above tcut

@@ -39,7 +39,7 @@
       "constants": [],
       "effect_class": "reporting",
       "tunable": false,
-      "help": "attach the PEL_SEC_MOTION interop section (the MV field)"
+      "help": "read back and attach motion side data (direct GPU handoff works with either setting)"
     }
   ]
 }

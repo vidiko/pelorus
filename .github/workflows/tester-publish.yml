@@ -58,7 +58,7 @@ jobs:
     # the Praetor hosted-gate draft step (HISS-18); it does not match on a
     # scheduled run.
     name: Build tester image ${{ matrix.kit }} (no push)
-    if: github.event_name == 'pull_request' || (github.event_name == 'schedule' && github.repository == 'VMAFx/pelorus')
+    if: github.event_name == 'pull_request' || github.event_name == 'schedule'
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     strategy:
@@ -119,7 +119,7 @@ jobs:
     # Pull requests and the nightly schedule: build the generic kit image
     # natively on arm64 and run the no-device report, push nothing (ADR-0208, #170).
     name: Build tester image generic on arm64 (no push)
-    if: github.event_name == 'pull_request' || (github.event_name == 'schedule' && github.repository == 'VMAFx/pelorus')
+    if: github.event_name == 'pull_request' || github.event_name == 'schedule'
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 90
     env:
