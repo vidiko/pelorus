@@ -20,11 +20,14 @@ defect per rule and requires each to be rejected.
 """
 
 import argparse
+import contextlib
+import io
 import math
 import re
 import runpy
 import struct
 import sys
+import tempfile
 from pathlib import Path
 
 # Import shared interop constants from tools/tester by file path (issue #500).
@@ -109,12 +112,15 @@ def payload_hex(lines, index, form):
     return digits if end is not None and end[len(prefix) :].strip() == "" else None
 
 
-def blobs_from_log(text, forms=None):
+def blobs_from_log(text, forms=None, refused=None):
     """Pelorus blob images (header onward) in the order showinfo printed them.
     A carrier payload is decoded; `forms`, when a list, receives "blob" or
     "carrier" per image. A payload belongs to the UUID line of its own log
     context, so the line of another showinfo instance or thread is not read
-    for it; each "User Data=" line ends its context's pending UUID."""
+    for it; each "User Data=" line ends its context's pending UUID.
+    `refused`, when a list, receives the 1-based line number of each payload
+    under a Pelorus or carrier UUID that `payload_hex` refused; payloads of
+    foreign UUIDs are skipped without a record."""
     blobs, pending = [], {}
     lines = text.splitlines()
     for index, line in enumerate(lines):
@@ -130,6 +136,8 @@ def blobs_from_log(text, forms=None):
             continue
         form = pending.pop(context.group(1), None)
         digits = payload_hex(lines, index, form) if form else None
+        if form and digits is None and refused is not None:
+            refused.append(index + 1)
         if digits is not None:
             data = bytes.fromhex(digits)
             blobs.append(uncobs(data) if form == "carrier" else data)
@@ -219,8 +227,16 @@ def map_problems(blob, grid):
 
 
 def load(path):
+    """Decoded blobs of a showinfo log; a refused Pelorus payload fails the
+    whole log, so no later frame stands in for it."""
+    refused = []
     with open(path, encoding="utf-8", errors="replace") as fh:
-        blobs = blobs_from_log(fh.read())
+        blobs = blobs_from_log(fh.read(), refused=refused)
+    if refused:
+        raise MapError(
+            "%s: Pelorus payload refused at line %s"
+            % (path, ", ".join(str(n) for n in refused))
+        )
     if not blobs:
         raise MapError("%s: no Pelorus blob in the showinfo log" % path)
     return [decode(b) for b in blobs]
@@ -419,6 +435,49 @@ def cli_self_test():
             return [f"missing flag value: expected exit 2, got {exc.code}"]
         return []
     return ["missing flag value accepted without error"]
+
+
+def cli_refusal_self_test(good):
+    """A log with one valid and one refused Pelorus payload fails every
+    subcommand, whichever comes first; a foreign UUID's payload does not."""
+    refused_log = as_log(good).replace(good.hex() + "\n", good.hex()[:-2] + "\n")
+    foreign_log = as_log(good).replace(
+        PELORUS_UUID, "00000000-0000-0000-0000-000000000000"
+    )
+    failures = []
+    with tempfile.TemporaryDirectory() as tmp:
+        logs = {}
+        for name, text in (
+            ("valid", as_log(good)),
+            ("mixed", as_log(good) + refused_log),
+            ("refused-first", refused_log + as_log(good)),
+            ("foreign", foreign_log + as_log(good)),
+        ):
+            logs[name] = Path(tmp) / (name + ".log")
+            logs[name].write_text(text, encoding="utf-8")
+        for name, want in (
+            ("valid", 0),
+            ("mixed", 1),
+            ("refused-first", 1),
+            ("foreign", 0),
+        ):
+            log = str(logs[name])
+            for argv in (
+                ["maps", log, "--grid", "3x2"],
+                ["same", log, log],
+                ["contrast", log, log, "--margin", "0"],
+            ):
+                with (
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    got = main(argv)
+                if got != want:
+                    failures.append(
+                        "cli %s on the %s log: expected exit %d, got %s"
+                        % (argv[0], name, want, got)
+                    )
+    return failures
 
 
 def split_payload_cases(ctx, digits):
@@ -702,6 +761,7 @@ def self_test():
     failures += carrier_self_test(good)
     failures += compare_self_test(ok, decode(pack_blob(3, 2, [10] * 6, var, edge)))
     failures += cli_self_test()
+    failures += cli_refusal_self_test(good)
     for failure in failures:
         print("FAIL: " + failure, file=sys.stderr)
     print("analyze-maps-check self-test: %s" % ("FAIL" if failures else "PASS"))
