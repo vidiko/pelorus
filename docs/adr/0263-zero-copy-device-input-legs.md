@@ -18,7 +18,7 @@ We will extend stage 7 (`zero_copy_chain`) with three device-input legs and chec
 1. Keep the four existing vendor legs with `input=raw`. Append `h264_vaapi-intel-vaapi-in` and `h264_vaapi-amd-vaapi-in` with `input=vaapi`. They map VAAPI frames into Vulkan, run denoise, motion compensation and deband with `tiling=drm` on deband, then map back to VAAPI. Append `h264_nvenc-cuda-in` with `input=cuda`. It uses NVDEC on CUDA device 0, a separate Vulkan device with `disable_multiplane=1`, the same filter order and hardware transfers in both directions before NVENC.
 2. Encode the shared NV12 fixture to `zc-<name>-in.mkv` with the leg's own encoder, device and driver environment. Keep preparation outside the measured graph. Report preparation failures as `fail` with the prefix `input stream:`.
 3. Check for the device, encoder and decode method in that order. Report missing prerequisites as `not_run` with `no_device:`, `encoder_absent:` or `hwaccel_absent:`, respectively. Cache the bounded output of `ffmpeg -hwaccels` with the other build capabilities.
-4. Allow no host uploads or downloads on device input. Keep the existing credit for hardware hops and the encoder frame check. Require `Configure hwmap vaapi -> vulkan.` or a CUDA surface line from `hwupload` under `zc_decoder_frames`. The self-test must fail with `--disable zc_decoder_frames` when the planted missing evidence goes undetected.
+4. Allow no host uploads or downloads on device input. Keep the existing credit for hardware hops and the encoder frame check. Require `Configure hwmap vaapi -> vulkan.` or a CUDA surface line from `hwupload` under `zc_decoder_frames`. `--self-test --disable zc_decoder_frames` must exit 1, because the planted log without that evidence then passes.
 5. Keep the stage verdict unchanged. Any failed leg fails the stage. Otherwise a native or vendor pass suffices, and a software-only pass leaves the stage `not_run`.
 6. Bump the tester from 0.4.12 to 0.4.13. The existing report fields and schema accept the new leg names.
 
@@ -40,4 +40,4 @@ The report distinguishes a missing decode method from a runtime failure and iden
 - Issue #105 covers the vendor zero-copy boundaries.
 - [ADR-0209](0209-zero-copy-vendor-legs.md) defines vendor legs and encoder frame evidence.
 - [Research 0172](../research/0172-zero-copy-audit.md#5-hop-matrix) records the measurements in rows O through Q.
-- req: controller order rank-dispatch-20261220-0915-pelorus (paraphrased: next unit of milestone 0.5.0)
+- Source: `req` (paraphrased, 2026-12-20, controller order `rank-dispatch-20261220-0915-pelorus`, frontier rank): take the next unit of milestone 0.5.0; issue #105 has its boundary item open.
