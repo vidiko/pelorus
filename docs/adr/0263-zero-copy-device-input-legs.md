@@ -1,0 +1,43 @@
+<!-- markdownlint-disable MD013 MD060 -->
+# ADR-0263: Check hardware decode at the input to the zero-copy chain
+
+- **Status**: Proposed
+- **Implementation**: pending (#105)
+- **Date**: 2026-12-20
+- **Deciders**: Lusoris
+- **Tags**: tester, zero-copy, vulkan, vaapi, nvdec, nvenc
+
+## Context
+
+Every vendor leg in [ADR-0209](0209-zero-copy-vendor-legs.md) starts with raw NV12 and one host upload. Rows K through N of [the hop matrix](../research/0172-zero-copy-audit.md#5-hop-matrix) label that input V (host upload). Those legs check the path from the Vulkan filters to the encoder. Issue #105 also calls for testing decoded device frames at the DRM modifier and `disable_multiplane=1` boundaries. An encoder can receive hardware frames even when the decoder produced software frames and the chain uploaded them.
+
+## Decision
+
+We will extend stage 7 (`zero_copy_chain`) with three device-input legs and check the debug log at both ends of each chain.
+
+1. Keep the four existing vendor legs with `input=raw`. Append `h264_vaapi-intel-vaapi-in` and `h264_vaapi-amd-vaapi-in` with `input=vaapi`. They map VAAPI frames into Vulkan, run denoise, motion compensation and deband with `tiling=drm` on deband, then map back to VAAPI. Append `h264_nvenc-cuda-in` with `input=cuda`. It uses NVDEC on CUDA device 0, a separate Vulkan device with `disable_multiplane=1`, the same filter order and hardware transfers in both directions before NVENC.
+2. Encode the shared NV12 fixture to `zc-<name>-in.mkv` with the leg's own encoder, device and driver environment. Keep preparation outside the measured graph. Report preparation failures as `fail` with the prefix `input stream:`.
+3. Check for the device, encoder and decode method in that order. Report missing prerequisites as `not_run` with `no_device:`, `encoder_absent:` or `hwaccel_absent:`, respectively. Cache the bounded output of `ffmpeg -hwaccels` with the other build capabilities.
+4. Allow no host uploads or downloads on device input. Keep the existing credit for hardware hops and the encoder frame check. Require `Configure hwmap vaapi -> vulkan.` or a CUDA surface line from `hwupload` under `zc_decoder_frames`. The self-test must fail with `--disable zc_decoder_frames` when the planted missing evidence goes undetected.
+5. Keep the stage verdict unchanged. Any failed leg fails the stage. Otherwise a native or vendor pass suffices, and a software-only pass leaves the stage `not_run`.
+6. Bump the tester from 0.4.12 to 0.4.13. The existing report fields and schema accept the new leg names.
+
+## Alternatives considered
+
+| Option | Pros | Cons | Why not chosen |
+| --- | --- | --- | --- |
+| Add device-input legs to `zero_copy_chain`. | The legs share device selection, transfer checks and verdicts. | Each available path needs a preparation encode. | We chose this option to check both boundaries within the existing report. |
+| Add a separate stage. | Decode results would have a separate status. | A new stage changes the fixed stage order and report contract. | Per-leg results already identify the failing path. |
+| Use only the native leg's Vulkan Video decode. | It already consumes a hardware stream. | It misses the common VAAPI and NVDEC decoders. | It cannot exercise either vendor handoff into Vulkan. |
+| Accept a successful FFmpeg exit as proof of hardware decode. | The check needs no log parsing. | Software fallback can still exit 0 when the chain uploads host frames. | The exit code cannot establish where decoded frames reside. |
+
+## Consequences
+
+The report distinguishes a missing decode method from a runtime failure and identifies a missing device handoff even if encoding succeeds. The test depends on FFmpeg debug messages. A change to their wording requires checking the captured evidence again. On the NVIDIA leg both hops stay VRAM-to-VRAM copies (row Q of the hop matrix); removing them is gap G1, not this decision. The leg assumes CUDA device 0 is the NVIDIA GPU the Vulkan device index selects; a host with several NVIDIA GPUs can pair different ones.
+
+## References
+
+- Issue #105 covers the vendor zero-copy boundaries.
+- [ADR-0209](0209-zero-copy-vendor-legs.md) defines vendor legs and encoder frame evidence.
+- [Research 0172](../research/0172-zero-copy-audit.md#5-hop-matrix) records the measurements in rows O through Q.
+- req: controller order rank-dispatch-20261220-0915-pelorus (paraphrased: next unit of milestone 0.5.0)
