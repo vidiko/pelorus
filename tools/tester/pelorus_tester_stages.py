@@ -1804,7 +1804,7 @@ def run_vendor_leg(ctx, vcfg, entry, src, nv12_file, work):
         return "not_run", "encoder_absent: %s not in this FFmpeg's encoders" % vcfg["enc"]
     source = vcfg["input"]
     raw = source == "raw"
-    if not raw and source not in info["hwaccels"]:
+    if not raw and source not in info.get("hwaccels", set()):
         return "not_run", "hwaccel_absent: %s not in this FFmpeg's hwaccels" % source
     ok, err_msg = ensure_nv12_fixture(ctx, entry, src, nv12_file)
     if not ok:
@@ -2955,6 +2955,27 @@ def self_test_vendor_graph(expect, disabled):
            bool(transfer_problems(same_addr_twice, False, False, disabled)))
 
 
+def leg_named(name):
+    """Find a vendor leg by its report name regardless of execution order."""
+    return next(cfg for cfg in VENDOR_LEGS if cfg["name"] == name)
+
+
+def device_input_prep_options(cfg):
+    """Pin each preparation encode to the device expected by the fixture."""
+    if cfg["input"] == "cuda":
+        return {"-gpu": "0"}
+    node = {
+        "h264_vaapi-intel-vaapi-in": "renderD100",
+        "h264_vaapi-amd-vaapi-in": "renderD101",
+    }[cfg["name"]]
+    return {
+        "-init_hw_device": "vaapi=va:/dev/dri/" + node,
+        "-filter_hw_device": "va",
+        "-vf": "format=nv12,hwupload",
+        "-qp": "25",
+    }
+
+
 def device_input_run(cfg, stream, log, hwaccels, prep_error):
     """Stand in for FFmpeg discovery, input preparation and hardware decode."""
     listings = {
@@ -2964,12 +2985,14 @@ def device_input_run(cfg, stream, log, hwaccels, prep_error):
         "-bsfs": "",
     }
     fmt = cfg["input"]
+    prep = device_input_prep_options(cfg)
     decode = {
         "-i": str(stream),
         "-hwaccel": fmt,
         "-hwaccel_output_format": fmt,
         "-hwaccel_device": "va" if fmt == "vaapi" else "cu",
         "-filter_hw_device": "vk",
+        "-vf": cfg["filters"],
     }
     devices = (
         {"vulkan=vk@va"}
@@ -2984,9 +3007,12 @@ def device_input_run(cfg, stream, log, hwaccels, prep_error):
         if (
             not cfg["env"].items() <= env.items()
             or argv_value(argv, "-c:v") != cfg["enc"]
+            or argv_value(argv, "-frames:v") != "4"
         ):
-            return 1, "", "wrong driver or encoder"
+            return 1, "", "wrong driver, encoder or frame count"
         if argv[-1] == str(stream):
+            if any(argv_value(argv, k) != v for k, v in prep.items()):
+                return 1, "", "wrong preparation arguments"
             if prep_error:
                 return 1, "", "encode failed"
             standin_output(argv, 64)
@@ -3002,8 +3028,16 @@ def device_input_run(cfg, stream, log, hwaccels, prep_error):
 
 def device_input_leg(disabled, entry, nv12_file, work):
     """Return a runner for one device-input leg against a synthetic debug log."""
+    nodes = (("renderD100", "0x8086"), ("renderD101", "0x1002"))
 
-    def leg(cfg, log, rules=disabled, hwaccels=("cuda", "vaapi"), prep_error=False):
+    def leg(
+        cfg,
+        log,
+        rules=disabled,
+        hwaccels=("cuda", "vaapi"),
+        prep_error=False,
+        render_nodes=nodes,
+    ):
         """Only the chain emits graph evidence. Preparation writes the input stream."""
         stream = work / ("zc-%s-in.mkv" % cfg["name"])
         run = device_input_run(cfg, stream, log, hwaccels, prep_error)
@@ -3011,7 +3045,7 @@ def device_input_leg(disabled, entry, nv12_file, work):
         ctx.update(
             disabled=rules,
             devices=[{"vendor_id": "0x8086"}, {"vendor_id": "0x10de"}],
-            render_nodes=lambda: [("renderD100", "0x8086"), ("renderD101", "0x1002")],
+            render_nodes=lambda: render_nodes,
         )
         return run_vendor_leg(ctx, cfg, entry, "src", nv12_file, work)
 
@@ -3021,7 +3055,11 @@ def device_input_leg(disabled, entry, nv12_file, work):
 def self_test_device_input(expect, disabled, entry, nv12_file, work):
     """Run the device-input legs against synthetic debug logs and render nodes."""
     leg = device_input_leg(disabled, entry, nv12_file, work)
-    intel, amd = VENDOR_LEGS[4:6]
+    intel = leg_named("h264_vaapi-intel-vaapi-in")
+    amd = leg_named("h264_vaapi-amd-vaapi-in")
+    run = device_input_run(intel, work / "in.mkv", "", ("cuda", "vaapi"), False)
+    info = ffmpeg_info(stage_ctx({"FFMPEG_BIN": sys.executable}, run))
+    expect("hwaccels_methods_only", info["hwaccels"] == {"cuda", "vaapi"})
     va_map = "Filter 'Parsed_hwmap_0' formats:\n"
     proof = "[Parsed_hwmap_0 @ 0x1] Configure hwmap vaapi -> vulkan.\n"
     va = (
@@ -3032,6 +3070,12 @@ def self_test_device_input(expect, disabled, entry, nv12_file, work):
         + ("Using input frames context (format vaapi) with h264_vaapi encoder.\n")
     )
     expect("zc_vaapi_in_clean", leg(intel, va)[0] == leg(amd, va)[0] == "pass")
+    swapped = (("renderD100", "0x1002"), ("renderD101", "0x8086"))
+    expect(
+        "zc_vaapi_in_wrong_node",
+        leg(intel, va, render_nodes=swapped)
+        == ("fail", "input stream: wrong preparation arguments"),
+    )
     planted = va.replace(
         va_map,
         va_map + "Filter 'Parsed_hwdownload_1' formats:\n"
@@ -3068,7 +3112,7 @@ def self_test_device_input(expect, disabled, entry, nv12_file, work):
 
 def self_test_cuda_input(expect, leg):
     """NVDEC input: the CUDA surface line is the decoder proof."""
-    nv = VENDOR_LEGS[6]
+    nv = leg_named("h264_nvenc-cuda-in")
     cuda_line = "[hwupload @ 0x1] Surface format is cuda.\n"
     cuda = (
         "Filter 'Parsed_hwupload_0' formats:\n"
@@ -3103,7 +3147,7 @@ def self_test_nvenc_devices(expect, disabled, entry, nv12_file, work):
         is_hardware=lambda d: d["hardware"],
         devices=[{"vendor_id": "0x10de", "hardware": False}],
     )
-    raw, cuda = VENDOR_LEGS[0], VENDOR_LEGS[6]
+    raw, cuda = leg_named("h264_nvenc"), leg_named("h264_nvenc-cuda-in")
     expect(
         "vendor_leg_no_device_cuda",
         run_vendor_leg(ctx, cuda, entry, "src", nv12_file, work)
@@ -3166,18 +3210,31 @@ def self_test_vendor_execution(expect, disabled):
         self_test_nvenc_devices(expect, disabled, entry, nv12_file, work)
         no_dev_ctx = {"devices": [], "is_hardware": lambda _: True, "env": {},
                       "disabled": disabled, "ff": {"encoders": {"h264_nvenc"}}}
-        status, reason = run_vendor_leg(no_dev_ctx, VENDOR_LEGS[0], entry, "src", nv12_file, work)
+        raw = leg_named("h264_nvenc")
+        status, reason = run_vendor_leg(no_dev_ctx, raw, entry, "src", nv12_file, work)
         expect("vendor_leg_no_device_nvenc",
                status == "not_run" and "no_device: no Vulkan device with vendor 0x10de" in reason)
-        mock_vcfg = dict(VENDOR_LEGS[1], vendor="0x9999")
+        mock_vcfg = dict(leg_named("h264_vaapi-intel"), vendor="0x9999")
         status, reason = run_vendor_leg(no_dev_ctx, mock_vcfg, entry, "src", nv12_file, work)
         expect("vendor_leg_no_render_node",
                status == "not_run" and "no_device: no render node with vendor 0x9999" in reason)
         no_enc_ctx = {"devices": [{"vendor_id": "0x10de"}], "is_hardware": lambda _: True,
                       "env": {}, "disabled": disabled, "ff": {"encoders": set()}}
-        status, reason = run_vendor_leg(no_enc_ctx, VENDOR_LEGS[0], entry, "src", nv12_file, work)
+        status, reason = run_vendor_leg(no_enc_ctx, raw, entry, "src", nv12_file, work)
         expect("vendor_leg_encoder_absent",
                status == "not_run" and "encoder_absent: h264_nvenc not in this FFmpeg's encoders" in reason)
+        cuda = leg_named("h264_nvenc-cuda-in")
+        status, reason = run_vendor_leg(no_enc_ctx, cuda, entry, "src", nv12_file, work)
+        expect(
+            "vendor_leg_encoder_before_hwaccel",
+            status == "not_run" and reason.startswith("encoder_absent:"),
+        )
+        no_enc_ctx["ff"]["encoders"].add("h264_nvenc")
+        status, reason = run_vendor_leg(no_enc_ctx, cuda, entry, "src", nv12_file, work)
+        expect(
+            "vendor_leg_missing_hwaccels_key",
+            status == "not_run" and reason.startswith("hwaccel_absent: cuda"),
+        )
         sw_pass_legs = [
             {"encoder": "native", "codec": "h264", "status": "not_run", "reason": "no device"},
             {"encoder": "libsvtav1", "codec": "av1", "status": "pass", "reason": ""},

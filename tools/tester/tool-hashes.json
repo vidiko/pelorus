@@ -38,6 +38,6 @@
     {"sha256": "fcf9c1dc29fa4a5e222e8a5dbdef5f14ae74766141d87117be46d7d118750b60", "tool_version": "0.4.12", "note": "fix: full digest scan, entry type guard, whitespace preservation"},
     {"sha256": "5d0d251739b9db2790c3dc36c5a4cd0179992c501a1cb4be752fbd5bc94cf3f6", "tool_version": "0.4.12", "note": "lint only: a Ruff S310 marker on the download default opener and one trailing blank line removed (#580)"},
     {"sha256": "efa3838a4fc06cfdae6c52df5c7ef463eee9715abb06763f391b46f40c8f54a5", "tool_version": "0.4.12", "note": "interop.h only: PEL_FOURCC shift counts spelled unsigned, every fourcc value unchanged (#582)"},
-    {"sha256": "172af5dcc159da940173ddcd4b52b18b3fc0d9f0be81c7e4a3dbc22be7158907", "tool_version": "0.4.13", "note": "Check VAAPI and NVDEC device input in zero_copy_chain (#105)"}
+    {"sha256": "b5052d844040d3d6f27f1643157244a1491215e0fc6ed21af7d706cbca721c6b", "tool_version": "0.4.13", "note": "Check VAAPI and NVDEC device input in zero_copy_chain (#105)"}
   ]
 }
