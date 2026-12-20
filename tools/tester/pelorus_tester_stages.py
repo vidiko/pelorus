@@ -1733,12 +1733,24 @@ def ensure_nv12_fixture(ctx, entry, src, nv12_file):
 def vendor_leg_device(ctx, vcfg):
     """(device_args, skip_reason) for a vendor leg."""
     if vcfg["device_kind"] == "vulkan":
-        idx = next((i for i, d in enumerate(ctx["devices"])
-                    if d.get("vendor_id", "").lower() == vcfg["vendor"]
-                    and ctx.get("is_hardware", lambda _: True)(d)), None)
+        is_hardware = ctx.get("is_hardware", lambda _: True)
+        matches = (
+            i
+            for i, d in enumerate(ctx["devices"])
+            if d.get("vendor_id", "").lower() == vcfg["vendor"] and is_hardware(d)
+        )
+        idx = next(matches, None)
         if idx is None:
             return None, "no_device: no Vulkan device with vendor %s" % vcfg["vendor"]
-        cuda = ["-init_hw_device", "cuda=cu:0"] if vcfg["input"] == "cuda" else []
+        cuda = []
+        if vcfg["input"] == "cuda":
+            count = 1 + sum(1 for _ in matches)
+            if count > 1:
+                return None, (
+                    "no_device: %d NVIDIA Vulkan devices; CUDA device 0 cannot be "
+                    "paired with one of them without device UUIDs" % count
+                )
+            cuda = ["-init_hw_device", "cuda=cu:0"]
         return cuda + [
             "-init_hw_device",
             "vulkan=vk:%d,disable_multiplane=1" % idx,
@@ -3075,6 +3087,49 @@ def self_test_cuda_input(expect, leg):
     )
 
 
+def self_test_nvenc_devices(expect, disabled, entry, nv12_file, work):
+    """Only CUDA input needs an unambiguous NVIDIA Vulkan device."""
+
+    def run(argv, timeout_s, env):
+        """Accept raw NVENC on the first hardware device without a CUDA input."""
+        if "vulkan=vk:1,disable_multiplane=1" not in argv or "cuda=cu:0" in argv:
+            return 1, "", "wrong raw NVENC device"
+        return 0, NV_CLEAN_LOG, ""
+
+    ctx = stage_ctx({}, run)
+    ctx.update(
+        disabled=disabled,
+        ff={"bin": "ffmpeg", "encoders": {"h264_nvenc"}, "hwaccels": {"cuda"}},
+        is_hardware=lambda d: d["hardware"],
+        devices=[{"vendor_id": "0x10de", "hardware": False}],
+    )
+    raw, cuda = VENDOR_LEGS[0], VENDOR_LEGS[6]
+    expect(
+        "vendor_leg_no_device_cuda",
+        run_vendor_leg(ctx, cuda, entry, "src", nv12_file, work)
+        == ("not_run", "no_device: no Vulkan device with vendor 0x10de"),
+    )
+    ctx["devices"].extend(
+        [
+            {"vendor_id": "0x10de", "hardware": True},
+            {"vendor_id": "0x10de", "hardware": True},
+        ]
+    )
+    expect(
+        "vendor_leg_ambiguous_cuda",
+        run_vendor_leg(ctx, cuda, entry, "src", nv12_file, work)
+        == (
+            "not_run",
+            "no_device: 2 NVIDIA Vulkan devices; CUDA device 0 cannot be paired "
+            "with one of them without device UUIDs",
+        ),
+    )
+    expect(
+        "vendor_leg_multi_gpu_raw_nvenc",
+        run_vendor_leg(ctx, raw, entry, "src", nv12_file, work) == ("pass", ""),
+    )
+
+
 def self_test_vendor_nodes(expect):
     """render_nodes discovery on synthetic sysfs tree."""
     import tempfile
@@ -3108,6 +3163,7 @@ def self_test_vendor_execution(expect, disabled):
         nv12_file = work / "synth-nv12.raw"
         nv12_file.write_bytes(b"\x00" * 384)
         self_test_device_input(expect, disabled, entry, nv12_file, work)
+        self_test_nvenc_devices(expect, disabled, entry, nv12_file, work)
         no_dev_ctx = {"devices": [], "is_hardware": lambda _: True, "env": {},
                       "disabled": disabled, "ff": {"encoders": {"h264_nvenc"}}}
         status, reason = run_vendor_leg(no_dev_ctx, VENDOR_LEGS[0], entry, "src", nv12_file, work)

@@ -320,7 +320,11 @@ preparation runs outside the checked graph. A failure here starts with
 runs denoise, motion compensation and deband in that order. No host upload
 or download is allowed.
 
-The `h264_nvenc-cuda-in` leg pairs CUDA device 0 with the NVIDIA Vulkan device it selects; on a host with several NVIDIA GPUs those can be different cards. The chain needs that NVIDIA Vulkan device: on another vendor's Vulkan device the CUDA import fails in `cuImportExternalMemory`.
+The `h264_nvenc-cuda-in` leg requires exactly one NVIDIA hardware Vulkan device.
+If the tester finds several, it reports `not_run` with the device count in
+`no_device: N NVIDIA Vulkan devices; CUDA device 0 cannot be paired with one of them without device UUIDs`.
+The raw `h264_nvenc` leg still uses the first NVIDIA hardware Vulkan device.
+On another vendor's Vulkan device the CUDA import fails in `cuImportExternalMemory`.
 
 Rule `zc_decoder_frames` requires `Configure hwmap vaapi -> vulkan.` for VAAPI
 or `[hwupload @ ADDR] Surface format is cuda.` for NVDEC. Without that evidence
