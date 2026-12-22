@@ -621,6 +621,15 @@ stdlib AST and names the plain import line, as CodeQL does.
 `import M.sub as s` names the module `M.sub` and does not count.
 `python-dual-import-self-test` runs the planted cases on every platform.
 
+When a Python function returns a value on one path, use `return None` wherever
+another path would reach the end of the function or use a bare `return`.
+The fast-suite test `python-mixed-returns` (`scripts/check-python-mixed-returns.py`)
+scans tracked Python files for CodeQL `py/mixed-returns` and reports the function
+definition. It checks nested functions separately and skips generators.
+A final `match` counts as fall-through even with `case _`, as on pull request 659.
+Add an explicit return after the `match`.
+`python-mixed-returns-self-test` runs the planted cases on every platform.
+
 No call may name a keyword argument and also forward its function's `**kw`
 unless the function removes that keyword from `kw` first. In
 `def f(**kw): return g(timeout=60, **kw)`, a caller that passes `timeout` gets
