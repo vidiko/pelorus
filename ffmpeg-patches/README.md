@@ -41,22 +41,29 @@ verifies it (sha256 pin, signed `SHA256SUMS` with `cosign`, build provenance
 with `gh attestation verify`, FFmpeg base) and unpacks it to `<new-dir>/series`.
 It needs network access, `cosign` and an authenticated `gh`, and it fails
 closed. `generate.sh` and both replay scripts call it themselves. Release
-`v0.5.0` holds 39 patches. 0001 to 0007 carry the fixes of `v0.2.0`: the
-Vulkan queue family fix that was Pelorus patch 0021, GCC 14 and 16
-diagnostics, 0003, the backport of FFmpeg `96b7f8281a`, which drops a
-`hevc_nvenc` user data SEI that would take the SEI payload of a picture above
-512 bytes and replaces the earlier SEI budget and truncation drop, VAAPI
-GR1616 chroma for P010 and P012 DRM import, the image format list for the
-Vulkan export query, a CPU wait before mapping RADV frames to DRM, and the
-Vulkan queue de-phase that ends the `hevc_vulkan` hang under
-`-force_key_frames` (#309, ADR-0192). 0008 to 0035 add the CUDA re-import in
-`hwcontext_vulkan`, a QSV decoder edit-list fix, the `dovi_reshape` filter and
-`bt2408_hable` tone mapping with peak detection, hqdn3d on Vulkan, CUDA,
-OpenCL and VideoToolbox, a same-colour YUV repack in swscale, and the
-backports of FFmpeg `fd9a8f25a0` (tone-map peak buffer) and `63d0237033`
-(Vulkan export query). 0036 to 0039 are vmafx
-fixes in checkasm, `aom_film_grain`, VVC intra prediction and the WMA
-lossless decoder that no Pelorus patch touches. Pelorus patch 0022 builds on series patch 0003 but
+`v0.8.0-rc.1` holds 43 patches:
+
+- 0001 to 0007: the Vulkan queue family fix that was Pelorus patch 0021,
+  GCC 14 and 16 diagnostics, 0003, the backport of FFmpeg `96b7f8281a`, which
+  drops a `hevc_nvenc` user data SEI that would take the SEI payload of a
+  picture above 512 bytes, VAAPI GR1616 chroma for P010 and P012 DRM import,
+  the image format list for the Vulkan export query, a CPU wait before mapping
+  RADV frames to DRM, and the CUDA re-import in `hwcontext_vulkan`.
+- 0008 to 0032: a QSV decoder edit-list fix, the `dovi_reshape` filter,
+  `bt2408_hable` tone mapping with peak detection, hqdn3d on Vulkan, CUDA,
+  OpenCL and VideoToolbox, and a same-colour YUV repack in swscale.
+- 0033 to 0036: vmafx fixes in checkasm, `aom_film_grain`, VVC intra prediction
+  and the WMA lossless decoder that no Pelorus patch touches.
+- 0037 to 0043: `libvmaf` pixel formats and CUDA fixes, one `-qpfile` parser
+  across `libx264`, `libsvtav1` and `libaom`, GPU decoding in a loopback
+  decoder, and tests for the Vulkan hqdn3d filter.
+
+Three patches of `v0.5.0` are gone because FFmpeg `n9.1` contains the fixes:
+the Vulkan queue de-phase that ends the `hevc_vulkan` hang under
+`-force_key_frames` (#309, ADR-0192; FFmpeg `d0d7d81317`), the tone-map peak
+buffer (`fd9a8f25a0`) and the Vulkan export query (`63d0237033`).
+
+Pelorus patch 0022 builds on series patch 0003 but
 calls none of its names: `files/pelorus_sei_fit.h` keeps its own SEI rules
 (ADR-0236).
 

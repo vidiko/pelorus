@@ -126,8 +126,8 @@ Hooks: `.claude/hooks/` wired in `.claude/settings.json`; Codex twins in `.codex
 
 | Component | Pin |
 | --- | --- |
-| FFmpeg patch base | `n9.0.2` / `946fcce07b6dcd0331c8cc609192aeff5e1924f8` from `build-config.env` |
-| Shared FFmpeg fix series | VMAFx/ffmpeg-patches `v0.5.0` / `7641804bdd5e73040e4b84f63440a88f4cc20576`, tarball sha256 `ddd254a720c0432a7d5f90ca76f0a2749aa2d2ea9bec3a585087c767e9ebe064`, from `build-config.env`; hand bump, no Renovate ([ADR-0185](../adr/0185-shared-ffmpeg-fix-series.md)) |
+| FFmpeg patch base | `n9.1` / `74e4393595cf2b5857f0da925c4e0dd74ea306e5` from `build-config.env` |
+| Shared FFmpeg fix series | vidiko/ffmpeg-patches `v0.8.0-rc.1` / `c35cab59cfd4590899b38d5d3a748ffa258cf27d`, tarball sha256 `4831ddb82d5e553d1c9e4f5032532d5b5142d4fa25988a2c49b2eb74e5a53234`, from `build-config.env`; hand bump, no Renovate ([ADR-0185](../adr/0185-shared-ffmpeg-fix-series.md)) |
 | FFmpeg Vulkan models | `vf_gblur_vulkan.c`, `vf_nlmeans_vulkan.c`, `vf_scdet_vulkan.c` |
 | AV1 grain ABI mirror | `libavutil/film_grain_params.h` |
 | vmafx control plane | `libvmaf_tune`, `/v1/score`, `vmaf-mcp` |
