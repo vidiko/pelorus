@@ -1,0 +1,1 @@
+- The README in the Windows tester zip names the shared FFmpeg fix series repository, tag and commit from `build-config.env`. Before, it named a fixed repository that no longer matched the pin.

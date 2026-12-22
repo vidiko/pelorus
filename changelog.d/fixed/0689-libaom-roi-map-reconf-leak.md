@@ -1,0 +1,1 @@
+- `libaom-av1` with `pelorus_roi=1` no longer leaks the ROI segment map each time the encoder is reconfigured at runtime: the old map is freed before the new one is allocated.

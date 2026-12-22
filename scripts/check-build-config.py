@@ -53,6 +53,7 @@ STATIC_AVFILTER_CONSUMER = (
     ROOT / "ffmpeg-patches" / "test" / "static-libavfilter-consumer.c"
 )
 SVTAV1_ROI_PATCH = ROOT / "ffmpeg-patches" / "files" / "svtav1-pelorus-roi.patch"
+LIBAOM_ROI_PATCH = ROOT / "ffmpeg-patches" / "files" / "libaom-pelorus-roi.patch"
 LIBPELORUS_FILTERS = (
     "pelorus_analyze_vulkan",
     "pelorus_deband_vulkan",
@@ -1230,6 +1231,36 @@ def static_consumer_validator_regressions() -> list[str]:
         for error in validate_static_consumer_text(mutated)
     ):
         return ["static consumer regression: missing filter lookup was accepted"]
+    return []
+
+
+LIBAOM_MAP_ALLOC = re.compile(
+    r"(?P<free>^\+[ \t]*av_freep\(&ctx->pelorus_roi_seg_map\);[ \t]*\n)?"
+    r"^\+[ \t]*ctx->pelorus_roi_seg_map[ \t]*=[ \t]*(?:\n\+[ \t]*)?av_calloc\(",
+    re.MULTILINE,
+)
+
+
+def validate_libaom_roi_patch_text(relative: str, source: str) -> list[str]:
+    """Require a release immediately before every added ROI map allocation."""
+    allocations = list(LIBAOM_MAP_ALLOC.finditer(source))
+    if not allocations:
+        return [f"{relative}: missing pelorus_roi_seg_map allocation"]
+    if any(not match["free"] for match in allocations):
+        return [f"{relative}: av_freep must precede pelorus_roi_seg_map allocation"]
+    return []
+
+
+def libaom_roi_patch_validator_regression() -> list[str]:
+    """Remove only the reconfiguration release, leaving aom_free intact."""
+    source = LIBAOM_ROI_PATCH.read_text(encoding="utf-8")
+    match = LIBAOM_MAP_ALLOC.search(source)
+    if not match or not match["free"]:
+        return ["libaom regression: no release to remove"]
+    mutated = source[: match.start()] + source[match.end("free") :]
+    errors = validate_libaom_roi_patch_text(LIBAOM_ROI_PATCH.name, mutated)
+    if not any("av_freep must precede" in error for error in errors):
+        return ["libaom regression: leaked ROI map was accepted"]
     return []
 
 
@@ -8463,82 +8494,96 @@ def python_regex(renovate_regex: str) -> str:
     return re.sub(r"\(\?<(?=[A-Za-z_])", "(?P<", renovate_regex)
 
 
-def _single_regex_manager(
-    managers: object, target_relative: str
-) -> tuple[dict | None, list[str]]:
-    """Return the unique regex customManager matching target_relative, or errors."""
+def _config_manager_matches(manager: dict, pin: str) -> bool:
+    """Identify a regex manager by its target file and assignment key."""
+    patterns = manager.get("managerFilePatterns")
+    strings = manager.get("matchStrings")
+    return (
+        manager.get("customType") == "regex"
+        and isinstance(patterns, list)
+        and any(renovate_file_pattern_matches(p, CONFIG_RELATIVE) for p in patterns)
+        and isinstance(strings, list)
+        and any(isinstance(s, str) and pin in s for s in strings)
+    )
+
+
+def _single_regex_manager(managers: list, pin: str) -> tuple[dict | None, list[str]]:
+    """Find the unique build-config.env regex manager for a pin."""
     try:
         covering = [
-            manager
-            for manager in (managers if isinstance(managers, list) else [])
-            if isinstance(manager, dict)
-            and manager.get("customType") == "regex"
-            and isinstance(manager.get("managerFilePatterns"), list)
-            and any(
-                renovate_file_pattern_matches(pattern, target_relative)
-                for pattern in manager["managerFilePatterns"]
-            )
+            m
+            for m in managers
+            if isinstance(m, dict) and _config_manager_matches(m, pin)
         ]
     except RenovatePatternError as exc:
         return None, [f"renovate.json: {exc}"]
     if len(covering) != 1:
         return None, [
             f"renovate.json: expected exactly one regex customManager for "
-            f"{target_relative} (found {len(covering)})"
+            f"{CONFIG_RELATIVE} ({pin}) (found {len(covering)})"
         ]
     return covering[0], []
 
 
-def _validate_go_manager_text(text: str, config_source: str) -> list[str]:
+def _validate_pin_captures(
+    manager: dict, source: str, name: str, pins: dict[str, str]
+) -> list[str]:
+    """Require one match that captures each named pin at its configured value."""
+    prefix = f"renovate.json: {CONFIG_RELATIVE} {name}"
+    strings = manager["matchStrings"]
+    if len(strings) != 1:
+        return [f"{prefix} manager needs one matchString"]
+    try:
+        matches = list(re.finditer(python_regex(strings[0]), source))
+    except re.error as exc:
+        return [f"{prefix} matchString: {exc}"]
+    values, _ = parse_assignments(source)
+    captured = matches[0].groupdict() if len(matches) == 1 else {}
+    return [
+        f"{prefix} matchString must capture exactly {key}={values.get(key, '')} "
+        f"as {group} (found {len(matches)} matches)"
+        for group, key in pins.items()
+        if key not in values or captured.get(group) != values[key]
+    ]
+
+
+def _validate_go_manager_text(managers: list, config_source: str) -> list[str]:
     """Require one regex manager that bumps GO_VERSION in build-config.env."""
-    try:
-        config = json.loads(text)
-    except json.JSONDecodeError as exc:
-        return [f"renovate.json: invalid JSON: {exc}"]
-    managers = config.get("customManagers") if isinstance(config, dict) else None
-    if not isinstance(managers, list):
-        return ["renovate.json: customManagers must be a list"]
-    try:
-        go_managers = [
-            m
-            for m in managers
-            if isinstance(m, dict)
-            and m.get("customType") == "regex"
-            and isinstance(m.get("managerFilePatterns"), list)
-            and any(
-                renovate_file_pattern_matches(pattern, CONFIG_RELATIVE)
-                for pattern in m["managerFilePatterns"]
-            )
-            and any("GO_VERSION" in str(s) for s in m.get("matchStrings", []))
-        ]
-    except RenovatePatternError as exc:
-        return [f"renovate.json: {exc}"]
-    if len(go_managers) != 1:
-        return [
-            f"renovate.json: expected exactly one regex customManager for "
-            f"{CONFIG_RELATIVE} (GO_VERSION) (found {len(go_managers)})"
-        ]
-    manager = go_managers[0]
-    errors = [
+    manager, errors = _single_regex_manager(managers, "GO_VERSION")
+    if manager is None:
+        return errors
+    errors.extend(
         f"renovate.json: {CONFIG_RELATIVE} Go manager needs {key} {value!r}"
         for key, value in GO_RENOVATE_TEMPLATES.items()
         if manager.get(key) != value
-    ]
-    match_strings = manager.get("matchStrings")
-    if not isinstance(match_strings, list) or len(match_strings) != 1:
-        errors.append(f"renovate.json: {CONFIG_RELATIVE} Go manager needs one matchString")
+    )
+    return errors + _validate_pin_captures(
+        manager, config_source, "Go", {"currentValue": "GO_VERSION"}
+    )
+
+
+def _validate_ffmpeg_manager(managers: list, config_source: str) -> list[str]:
+    """Check extraction of the FFmpeg tag and digest and versioning of that tag."""
+    manager, errors = _single_regex_manager(managers, "FFMPEG_TAG")
+    if manager is None:
         return errors
+    errors = _validate_pin_captures(
+        manager,
+        config_source,
+        "FFmpeg",
+        {"currentValue": "FFMPEG_TAG", "currentDigest": "FFMPEG_COMMIT"},
+    )
+    template = manager.get("versioningTemplate")
+    prefix = "renovate.json: FFmpeg versioningTemplate"
+    if not isinstance(template, str) or not template.startswith("regex:"):
+        return errors + [f"{prefix} must use regex versioning"]
     values, _ = parse_assignments(config_source)
-    go_version = values.get("GO_VERSION", "")
+    tag = values.get("FFMPEG_TAG", "")
     try:
-        matches = list(re.finditer(python_regex(str(match_strings[0])), config_source))
+        if not re.search(python_regex(template.removeprefix("regex:")), tag):
+            errors.append(f"{prefix} must accept {tag}")
     except re.error as exc:
-        return errors + [f"renovate.json: {CONFIG_RELATIVE} Go matchString: {exc}"]
-    if len(matches) != 1 or matches[0].groupdict().get("currentValue") != go_version:
-        errors.append(
-            f"renovate.json: {CONFIG_RELATIVE} Go matchString must capture exactly "
-            f"GO_VERSION={go_version} as currentValue (found {len(matches)} matches)"
-        )
+        errors.append(f"{prefix}: {exc}")
     return errors
 
 
@@ -8596,14 +8641,19 @@ def _validate_actionlint_manager(managers: object, ci_source: str) -> list[str]:
 
 
 def validate_renovate_text(text: str, config_source: str, ci_source: str) -> list[str]:
-    """Validate the Go manager and the actionlint manager."""
-    errors = _validate_go_manager_text(text, config_source)
+    """Validate the build pin managers and the ci.yml actionlint manager."""
     try:
         config = json.loads(text)
-    except json.JSONDecodeError:
-        return errors
+    except json.JSONDecodeError as exc:
+        return [f"renovate.json: invalid JSON: {exc}"]
     managers = config.get("customManagers") if isinstance(config, dict) else None
-    return errors + _validate_actionlint_manager(managers, ci_source)
+    if not isinstance(managers, list):
+        return ["renovate.json: customManagers must be a list"]
+    return (
+        _validate_go_manager_text(managers, config_source)
+        + _validate_ffmpeg_manager(managers, config_source)
+        + _validate_actionlint_manager(managers, ci_source)
+    )
 
 
 def documented_python_floor(doc_text: str) -> tuple[str | None, list[str]]:
@@ -8960,27 +9010,23 @@ def validate_renovate() -> list[str]:
     )
 
 
-def _go_manager_predicate(manager: dict) -> bool:
-    patterns = manager.get("managerFilePatterns", [])
-    if not isinstance(patterns, list):
-        return False
-    return any(
-        renovate_file_pattern_matches(pattern, CONFIG_RELATIVE)
-        for pattern in patterns
-    ) and any("GO_VERSION" in str(s) for s in manager.get("matchStrings", []))
-
-
 def _without_go_manager(value: dict) -> dict:
+    """Drop the Go manager for the missing-manager fixture."""
     value["customManagers"] = [
-        m for m in value["customManagers"] if not _go_manager_predicate(m)
+        m
+        for m in value["customManagers"]
+        if not _config_manager_matches(m, "GO_VERSION")
     ]
     return value
 
 
 def _mutate_go_manager(key: str, replacement: object):
+    """Change one property of the Go manager for a negative case."""
+
     def mutate(value: dict) -> dict:
+        """Apply the change to a fresh copy of the configuration."""
         for manager in value["customManagers"]:
-            if _go_manager_predicate(manager):
+            if _config_manager_matches(manager, "GO_VERSION"):
                 manager[key] = replacement
         return value
 
@@ -9137,6 +9183,46 @@ def _renovate_case_failures(config: dict, config_source: str, ci: str) -> list[s
     return failures
 
 
+def _ffmpeg_manager_regressions(managers: list, source: str) -> list[str]:
+    """Exercise both release shapes, prereleases and the old three-part rules."""
+    manager, errors = _single_regex_manager(managers, "FFMPEG_TAG")
+    if manager is None:
+        return errors
+
+    def with_tag(tag: str) -> str:
+        """Keep the live remote and digest while changing only the tag."""
+        return re.sub(r"(?m)^FFMPEG_TAG=\S+", f"FFMPEG_TAG={tag}", source, count=1)
+
+    for tag in ("n9.1", "n9.0.2"):
+        errors.extend(_validate_ffmpeg_manager(managers, with_tag(tag)))
+    for tag in ("n9.2-dev", "n9.1-rc1"):
+        rejected = _validate_ffmpeg_manager(managers, with_tag(tag))
+        for rule in ("matchString", "versioningTemplate"):
+            if not any(rule in error for error in rejected):
+                errors.append(f"renovate regression: FFmpeg {rule} accepted {tag}")
+
+    old_match = (
+        r"FFMPEG_TAG=(?<currentValue>n\d+\.\d+\.\d+)\n"
+        r"FFMPEG_COMMIT=(?<currentDigest>[0-9a-f]{40})"
+    )
+    old_version = r"regex:^n(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)$"
+    cases = (
+        ([], "expected exactly one"),
+        ([manager, manager], "expected exactly one"),
+        ([dict(manager, matchStrings=[old_match])], "FFmpeg matchString"),
+        ([dict(manager, versioningTemplate=old_version)], "FFmpeg versioningTemplate"),
+        (
+            [dict(manager, matchStrings=[r"FFMPEG_TAG=(?<currentValue>\S+)"])],
+            "currentDigest",
+        ),
+    )
+    for candidates, expected in cases:
+        rejected = _validate_ffmpeg_manager(candidates, with_tag("n9.1"))
+        if not any(expected in error for error in rejected):
+            errors.append(f"renovate regression: missing FFmpeg diagnostic {expected}")
+    return errors
+
+
 def go_pin_literal(config_source: str) -> str:
     """The GO_VERSION=<pin> line as config_source spells it; fixtures never hardcode it."""
     values, _ = parse_assignments(config_source)
@@ -9144,7 +9230,7 @@ def go_pin_literal(config_source: str) -> str:
 
 
 def renovate_validator_regressions(config_source: str | None = None) -> list[str]:
-    """Prove that removing or breaking the Go manager fails.
+    """Prove that removing or breaking a pin manager fails.
 
     config_source defaults to build-config.env; live_pin_regressions passes a
     bumped copy to prove the fixtures follow the pin.
@@ -9153,7 +9239,11 @@ def renovate_validator_regressions(config_source: str | None = None) -> list[str
     if config_source is None:
         config_source = CONFIG.read_text(encoding="utf-8")
     ci = (ROOT / CI_RELATIVE).read_text(encoding="utf-8")
-    failures = _renovate_case_failures(json.loads(source), config_source, ci)
+    config = json.loads(source)
+    failures = _renovate_case_failures(config, config_source, ci)
+    failures.extend(
+        _ffmpeg_manager_regressions(config["customManagers"], config_source)
+    )
     stale = config_source.replace(go_pin_literal(config_source), "GO_VERSION=go1.0", 1)
     if stale == config_source or not validate_renovate_text(source, stale, ci):
         failures.append("renovate regression: unmatched build-config literal was accepted")
@@ -9846,7 +9936,9 @@ def live_pin_regressions() -> list[str]:
 
 def validate_consumers() -> list[str]:
     """Validate all operational consumers of the FFmpeg contract."""
-    errors: list[str] = []
+    errors = _validate_checked_files(
+        ((LIBAOM_ROI_PATCH, validate_libaom_roi_patch_text),)
+    )
     for path in CONSUMERS:
         errors.extend(validate_consumer(path))
 
@@ -10698,6 +10790,7 @@ def main(argv: list[str] | None = None) -> int:
         errors.extend(consumer_validator_regressions())
         errors.extend(patch_notice_regressions())
         errors.extend(static_consumer_validator_regressions())
+        errors.extend(libaom_roi_patch_validator_regression())
         errors.extend(svtav1_roi_patch_validator_regression())
         errors.extend(qsv_validator_regressions())
         errors.extend(surface_validator_regressions())
