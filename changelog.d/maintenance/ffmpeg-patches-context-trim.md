@@ -1,0 +1,1 @@
+- `ffmpeg-patches/AGENTS.md` keeps the patch-stack rules only; the detailed invariants moved unchanged to `docs/development/ffmpeg-patch-invariants.md`. The guide chain an agent loads drops from 415 to under 300 lines, the budget that newer Praetor engines enforce, so the next engine bump is not blocked by it.
