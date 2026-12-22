@@ -1,0 +1,1 @@
+- The fast suite now flags Python functions that mix value returns with a bare `return` or fall through to implicit `None` (CodeQL `py/mixed-returns`, pull request 659).
