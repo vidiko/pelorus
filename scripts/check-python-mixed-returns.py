@@ -5,6 +5,8 @@
 
 A final match can fall through for this check even with a wildcard case, as
 reported on pull request 659. Write an explicit return after the match.
+A with statement can fall through only when it names contextlib.suppress; other
+context managers that swallow exceptions cannot be told apart from the source.
 
 Usage:
     python3 -I scripts/check-python-mixed-returns.py
@@ -93,6 +95,82 @@ SELF_TEST_CASES: list[tuple[str, str, int]] = [
     ("lambda_yield", "def f(x):\n    g = lambda: (yield x)\n    if x: return g\n", 1),
     ("with_returns", "def f():\n    with lock: return 1\n", 0),
     ("async_with_returns", "async def f():\n    async with lock: return 1\n", 0),
+    (
+        "with_suppress",
+        "def f(x):\n    with contextlib.suppress(ValueError):\n        return int(x)\n",
+        1,
+    ),
+    (
+        "with_suppress_second_item",
+        "def f(x):\n    with lock, suppress(ValueError): return int(x)\n",
+        1,
+    ),
+    (
+        "async_with_suppress",
+        "async def f(x):\n    async with suppress(ValueError): return await x\n",
+        1,
+    ),
+    (
+        "default_yield",
+        "def outer(x):\n    def inner(a=(yield)): pass\n    if x: return 1\n",
+        0,
+    ),
+    (
+        "keyword_default_yield",
+        "def outer(x):\n    def inner(*, a=(yield)): pass\n    if x: return 1\n",
+        0,
+    ),
+    (
+        "decorator_yield",
+        "def outer(x):\n    @(yield)\n    def inner(): pass\n    if x: return 1\n",
+        0,
+    ),
+    (
+        "class_base_yield",
+        "def outer(x):\n    class C((yield)): pass\n    if x: return 1\n",
+        0,
+    ),
+    (
+        "class_keyword_yield",
+        "def outer(x):\n    class C(metaclass=(yield)): pass\n    if x: return 1\n",
+        0,
+    ),
+    (
+        "lambda_default_yield",
+        "def outer(x):\n    g = lambda a=(yield): a\n    if x: return g\n",
+        0,
+    ),
+    (
+        "for_else_returns",
+        "def f(xs):\n    for x in xs:\n        if x: return x\n    else: return 2\n",
+        0,
+    ),
+    (
+        "async_for_else_returns",
+        "async def f(xs):\n    async for x in xs: return x\n    else: return 2\n",
+        0,
+    ),
+    (
+        "while_else_returns",
+        "def f(xs):\n    while xs: return xs.pop()\n    else: return 2\n",
+        0,
+    ),
+    (
+        "for_break_skips_else",
+        "def f(xs):\n    for x in xs:\n        if x: break\n    else: return 2\n",
+        1,
+    ),
+    (
+        "while_break_skips_else",
+        "def f(xs):\n    while xs:\n        if xs.pop(): break\n    else: return 2\n",
+        1,
+    ),
+    (
+        "for_else_inner_break",
+        "def f(xs):\n    for x in xs:\n        for y in x: break\n    else: return 2\n",
+        0,
+    ),
+    ("for_without_else", "def f(xs):\n    for x in xs: return x\n", 1),
 ]
 if hasattr(ast, "TryStar"):
     SELF_TEST_CASES.append(
@@ -104,8 +182,18 @@ if hasattr(ast, "TryStar"):
     )
 
 
+def _outer_expressions(node: ast.AST) -> list[ast.expr]:
+    """Expressions of a nested scope that its enclosing function evaluates."""
+    exprs: list[ast.expr | None] = list(getattr(node, "decorator_list", []))
+    if isinstance(node, ast.ClassDef):
+        exprs += [*node.bases, *(keyword.value for keyword in node.keywords)]
+    elif isinstance(node, (*FUNCTIONS, ast.Lambda)):
+        exprs += [*node.args.defaults, *node.args.kw_defaults]
+    return [expr for expr in exprs if expr is not None]
+
+
 def _own_nodes(
-    root: ast.FunctionDef | ast.AsyncFunctionDef | ast.While,
+    root: ast.FunctionDef | ast.AsyncFunctionDef | ast.For | ast.AsyncFor | ast.While,
 ) -> Iterator[ast.AST]:
     """Walk a body parent first, stopping at nested scopes and, for breaks, inner loops."""
     pending: list[ast.AST] = list(root.body)
@@ -115,8 +203,8 @@ def _own_nodes(
         node = pending.pop()
         yield node
         if isinstance(node, NESTED_SCOPES):
-            continue
-        if isinstance(root, ast.While) and isinstance(node, LOOPS):
+            pending.extend(_outer_expressions(node))
+        elif isinstance(root, LOOPS) and isinstance(node, LOOPS):
             # A break in an inner loop's else still targets the outer loop.
             pending.extend(node.orelse)
         else:
@@ -134,11 +222,31 @@ def _try_falls_through(
     )
 
 
-def _while_falls_through(node: ast.While) -> bool:
-    """A constant true loop needs a break targeting that loop to reach its end."""
-    if isinstance(node.test, ast.Constant) and node.test.value:
-        return any(isinstance(child, ast.Break) for child in _own_nodes(node))
-    return True
+def _loop_falls_through(
+    node: ast.For | ast.AsyncFor | ast.While, falls: dict[ast.stmt, bool]
+) -> bool:
+    """A break skips else; without one, else decides unless the loop never ends."""
+    if any(isinstance(child, ast.Break) for child in _own_nodes(node)):
+        return True
+    if (
+        isinstance(node, ast.While)
+        and isinstance(node.test, ast.Constant)
+        and node.test.value
+    ):
+        return False
+    return not node.orelse or falls[node.orelse[-1]]
+
+
+def _suppresses(node: ast.With | ast.AsyncWith) -> bool:
+    """Recognise suppress(...) and contextlib.suppress(...) by name."""
+    calls = [
+        item.context_expr.func
+        for item in node.items
+        if isinstance(item.context_expr, ast.Call)
+    ]
+    return any(
+        getattr(func, "attr", getattr(func, "id", None)) == "suppress" for func in calls
+    )
 
 
 def _falls_through(node: ast.stmt, falls: dict[ast.stmt, bool]) -> bool:
@@ -148,9 +256,9 @@ def _falls_through(node: ast.stmt, falls: dict[ast.stmt, bool]) -> bool:
     if isinstance(node, ast.If):
         return not node.orelse or falls[node.body[-1]] or falls[node.orelse[-1]]
     if isinstance(node, (ast.With, ast.AsyncWith)):
-        return falls[node.body[-1]]
-    if isinstance(node, ast.While):
-        return _while_falls_through(node)
+        return falls[node.body[-1]] or _suppresses(node)
+    if isinstance(node, LOOPS):
+        return _loop_falls_through(node, falls)
     if isinstance(node, TRY_NODES):
         return _try_falls_through(node, falls)
     # This includes match, even when its last case is a wildcard.

@@ -628,6 +628,8 @@ scans tracked Python files for CodeQL `py/mixed-returns` and reports the functio
 definition. It checks nested functions separately and skips generators.
 A final `match` counts as fall-through even with `case _`, as on pull request 659.
 Add an explicit return after the `match`.
+A `with` statement counts as fall-through only when it names `contextlib.suppress`;
+other context managers that swallow exceptions are not recognised.
 `python-mixed-returns-self-test` runs the planted cases on every platform.
 
 No call may name a keyword argument and also forward its function's `**kw`
