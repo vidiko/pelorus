@@ -27,7 +27,9 @@ sys.dont_write_bytecode = True
 import tracked_python  # noqa: E402
 
 ROOT = _SCRIPTS_DIR.parent
-DESCRIPTION = "Find functions that return a value on some paths and implicit None on others."
+DESCRIPTION = (
+    "Find functions that return a value on some paths and implicit None on others."
+)
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 NESTED_SCOPES = (*FUNCTIONS, ast.ClassDef, ast.Lambda)
 LOOPS = (ast.While, ast.For, ast.AsyncFor)
@@ -46,10 +48,17 @@ def role(path):
 SELF_TEST_CASES: list[tuple[str, str, int]] = [
     ("reviewed_match", REVIEWED_MATCH, 1),
     ("if_without_else", "def f(x):\n    if x: return 0\n", 1),
-    ("handler_falls_through",
-     "def f():\n    try: return work()\n    except ValueError: log()\n", 1),
+    (
+        "handler_falls_through",
+        "def f():\n    try: return work()\n    except ValueError: log()\n",
+        1,
+    ),
     ("bare_return", "def f(x):\n    if x: return\n    return False\n", 1),
-    ("own_break", "def f(x):\n    while True:\n        if x: break\n        return 1\n", 1),
+    (
+        "own_break",
+        "def f(x):\n    while True:\n        if x: break\n        return 1\n",
+        1,
+    ),
     ("async_def", "async def f(x):\n    if x: return await work()\n", 1),
     ("inner_only", "def outer():\n    def inner(x):\n        if x: return 1\n", 1),
     ("explicit_none", REVIEWED_MATCH + "    return None\n", 0),
@@ -57,26 +66,47 @@ SELF_TEST_CASES: list[tuple[str, str, int]] = [
     ("both_branches", "def f(x):\n    if x: return 1\n    else: return 2\n", 0),
     ("raise", "def f(x):\n    if x: return 1\n    raise ValueError\n", 0),
     ("infinite_loop", "def f(x):\n    while True:\n        if x: return 1\n", 0),
-    ("nested_break",
-     "def f(xs):\n    while True:\n        for x in xs: break\n        if xs: return 1\n", 0),
+    (
+        "nested_break",
+        "def f(xs):\n    while True:\n        for x in xs: break\n        if xs: return 1\n",
+        0,
+    ),
     ("finally_returns", "def f():\n    try: work()\n    finally: return 1\n", 0),
-    ("try_else", "def f():\n    try: work()\n    except ValueError: raise\n    else: return 1\n", 0),
+    (
+        "try_else",
+        "def f():\n    try: work()\n    except ValueError: raise\n    else: return 1\n",
+        0,
+    ),
     ("generator", "def f(x):\n    if x: return 1\n    yield x\n", 0),
     ("yield_from", "def f(x):\n    if x: return 1\n    yield from x\n", 0),
     ("nested_value", "def outer():\n    def inner(): return 1\n", 0),
-    ("nested_yield", "def outer(x):\n    def inner(): yield x\n    if x: return 1\n", 1),
-    ("class_method", "def outer():\n    class C:\n        def method(self): return 1\n", 0),
+    (
+        "nested_yield",
+        "def outer(x):\n    def inner(): yield x\n    if x: return 1\n",
+        1,
+    ),
+    (
+        "class_method",
+        "def outer():\n    class C:\n        def method(self): return 1\n",
+        0,
+    ),
     ("lambda_yield", "def f(x):\n    g = lambda: (yield x)\n    if x: return g\n", 1),
     ("with_returns", "def f():\n    with lock: return 1\n", 0),
     ("async_with_returns", "async def f():\n    async with lock: return 1\n", 0),
 ]
 if hasattr(ast, "TryStar"):
     SELF_TEST_CASES.append(
-        ("try_star", "def f():\n    try: return work()\n    except* ValueError: raise\n", 0)
+        (
+            "try_star",
+            "def f():\n    try: return work()\n    except* ValueError: raise\n",
+            0,
+        )
     )
 
 
-def _own_nodes(root: ast.FunctionDef | ast.AsyncFunctionDef | ast.While) -> Iterator[ast.AST]:
+def _own_nodes(
+    root: ast.FunctionDef | ast.AsyncFunctionDef | ast.While,
+) -> Iterator[ast.AST]:
     """Walk a body parent first, stopping at nested scopes and, for breaks, inner loops."""
     pending: list[ast.AST] = list(root.body)
     for _ in range(sum(1 for _node in ast.walk(root))):
@@ -93,7 +123,9 @@ def _own_nodes(root: ast.FunctionDef | ast.AsyncFunctionDef | ast.While) -> Iter
             pending.extend(ast.iter_child_nodes(node))
 
 
-def _try_falls_through(node: ast.Try | ast.TryStar, falls: dict[ast.stmt, bool]) -> bool:
+def _try_falls_through(
+    node: ast.Try | ast.TryStar, falls: dict[ast.stmt, bool]
+) -> bool:
     """A terminating finally overrides both normal completion and the handlers."""
     if node.finalbody and not falls[node.finalbody[-1]]:
         return False
@@ -128,7 +160,8 @@ def _falls_through(node: ast.stmt, falls: dict[ast.stmt, bool]) -> bool:
 def _has_value(returns: list[ast.expr | None]) -> bool:
     """Exclude bare returns and literal None while retaining values such as 0 and False."""
     return any(
-        value is not None and not (isinstance(value, ast.Constant) and value.value is None)
+        value is not None
+        and not (isinstance(value, ast.Constant) and value.value is None)
         for value in returns
     )
 
@@ -208,15 +241,25 @@ def run_self_test() -> int:
 def main(argv: list[str] | None = None) -> int:
     """Check named paths or tracked Python files, or run the planted cases."""
     parser = argparse.ArgumentParser(description=DESCRIPTION)
-    parser.add_argument("--self-test", action="store_true", help="run the planted cases")
-    parser.add_argument("paths", nargs="*", type=pathlib.Path,
-                        help="Python files to check (default: every tracked Python file)")
+    parser.add_argument(
+        "--self-test", action="store_true", help="run the planted cases"
+    )
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        type=pathlib.Path,
+        help="Python files to check (default: every tracked Python file)",
+    )
     args = parser.parse_args(argv)
     if args.self_test:
         return run_self_test()
     try:
         files = args.paths or tracked_python.require_files(
-            [p for p in tracked_python.tracked_files(ROOT) if tracked_python.is_python(p)],
+            [
+                p
+                for p in tracked_python.tracked_files(ROOT)
+                if tracked_python.is_python(p)
+            ],
             "tracked Python files",
         )
     except RuntimeError as exc:
