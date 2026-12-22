@@ -1,8 +1,8 @@
 <!-- markdownlint-disable MD013 MD060 -->
 # ADR-0263: Check hardware decode at the input to the zero-copy chain
 
-- **Status**: Proposed
-- **Implementation**: pending (#105)
+- **Status**: Accepted
+- **Implementation**: landed (#679)
 - **Date**: 2026-12-20
 - **Deciders**: Lusoris
 - **Tags**: tester, zero-copy, vulkan, vaapi, nvdec, nvenc
