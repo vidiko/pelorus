@@ -4,7 +4,9 @@
 """Compare deferred mc readback with depth one on a single FFmpeg build.
 
 Run with --ffmpeg PATH [--device N] or --self-test. Trim before upload so
-short inputs exercise the status drain. Keep showinfo after the direct
+short inputs exercise the status drain. The refusal case ends its input with
+interlaced frames and requires every depth to emit the same frames before mc
+fails. Keep showinfo after the direct
 denoise consumer so it cannot interrupt the GPU handoff. Both runs use the
 same search, so this proves only that the depth changes nothing;
 mc-predictor-ab.py compares the field itself with another build.
@@ -32,6 +34,8 @@ class Case(NamedTuple):
     lookahead: int | None = None
 
 
+REFUSAL_FRAMES = 5
+REFUSAL_SIZE = "320x192"
 CASES = [Case(n, b) for n in (1, 2, 3, 8, 24) for b in (8, 16)]
 CASES.extend(Case(24, lookahead=look) for look in (0, 1))
 
@@ -105,6 +109,71 @@ def run_case(binary: Path, device: int, case: Case) -> None:
             raise ValueError(f"depth {depth}: {exc}") from exc
 
 
+def refusal_argv(device: int, depth: int) -> list[str]:
+    """Progressive frames, then interlaced ones that mc refuses."""
+    source = f"testsrc2=size={REFUSAL_SIZE}:rate=30"
+    good = f"{source},trim=end_frame={REFUSAL_FRAMES},format=yuv420p"
+    bad = f"{source},trim=end_frame=3,format=yuv420p,setparams=field_mode=tff"
+    chain = (
+        f"hwupload,pelorus_mc_vulkan=meta=1:async_depth={depth},"
+        "hwdownload,format=yuv420p"
+    )
+    argv = handoff.framemd5_args(device, REFUSAL_SIZE, REFUSAL_FRAMES, chain, "error")
+    argv[argv.index("-i") + 1] = f"{good}[a];{bad}[b];[a][b]concat=n=2:v=1"
+    return argv
+
+
+def check_refusal(code: int, run: Run, base: Run) -> None:
+    """FFmpeg must fail on the refused frame, after the same rows as `base`."""
+    if code == 0:
+        raise ValueError("FFmpeg exit 0 on a refused frame")
+    if "interlaced input" not in run.log:
+        raise ValueError(f"no interlace refusal in the log {run.log[-400:]}")
+    handoff.frame_rows(run.output, REFUSAL_FRAMES)
+    if run.output != base.output:
+        raise ValueError("rows before the refusal differ from depth 1")
+
+
+def run_refusal(binary: Path, device: int) -> None:
+    """Every depth emits all frames that precede a refused one."""
+    base = None
+    for depth in (1, 2, 3, 4):
+        result = predictor.run_ffmpeg(
+            predictor.ffmpeg_argv(binary) + refusal_argv(device, depth),
+            predictor.RUN_TIMEOUT_S,
+            env=predictor.env_for(binary),
+            merge_stderr=False,
+        )
+        run = Run(result.stdout, result.stderr)
+        base = base or run
+        try:
+            check_refusal(result.returncode, run, base)
+        except ValueError as exc:
+            raise ValueError(f"depth {depth}: {exc}") from exc
+
+
+def self_test_refusal() -> int:
+    """Each way the refusal case can go wrong is reported; return the count."""
+    rows = [f"0, {i}, {i}, 1, 16, " + str(i) * 32 + "\n" for i in range(REFUSAL_FRAMES)]
+    good = Run("".join(rows), "pelorus_mc_vulkan: interlaced input is not supported\n")
+    check_refusal(234, good, good)
+    plants = (
+        ("exit 0", 0, good),
+        ("no interlace refusal", 234, Run(good.output, "")),
+        ("4 hashes", 234, Run("".join(rows[:-1]), good.log)),
+        ("rows before", 234, Run(good.output.replace("0000", "aaaa", 1), good.log)),
+    )
+    for reason, code, planted in plants:
+        try:
+            check_refusal(code, planted, good)
+        except ValueError as exc:
+            if reason in str(exc):
+                continue
+            raise
+        raise ValueError(f"accepted plant: {reason}")
+    return len(plants)
+
+
 def self_test_merge(output: str, blob_log: str, counter_log: str) -> None:
     """Blobs survive a payload torn in the verbose log; unequal rows do not merge."""
     reader = "EOF while reading input\n[in#0/lavfi @ 0x2] Terminating thread\n"
@@ -137,10 +206,16 @@ def self_test() -> None:
     compare(base, good, Case(2, 8), 2)
     second = predictor.frame_line(1) + "\n"
     moved = log.replace(second, "").replace(mc, second + mc)
+    empty = (
+        f"[Parsed_showinfo_3 @ 0x1] UUID={predictor.PELORUS_UUID}\n"
+        "[Parsed_showinfo_3 @ 0x1] User Data=00\n[Parsed_showinfo_3 @ 0x1] \n"
+    )
     owners = "Pelorus blobs on frames [0, 0], expected one on each of 2"
     plants = (
         (owners, Run(output, moved)),
         (owners, Run(output, log.replace(second, ""))),
+        ("refused at log lines [6]", Run(output, log.replace(second, empty + second))),
+        ("refused at log lines [11]", Run(output, log + empty.splitlines(True)[0])),
         ("frame 0 differs", Run(output, predictor.canned_log(blobs[::-1]) + mc + dn)),
         ("1 hashes", Run(rows[0], log)),
         ("pts", Run(output.replace("0, 1, 1,", "0, 1, 7,"), log)),
@@ -164,7 +239,8 @@ def self_test() -> None:
         missed.append(reason)
     if missed:
         raise ValueError(f"accepted plants: {missed}")
-    print(f"self-test: canned comparisons passed, rejected {len(plants)} plants")
+    count = len(plants) + self_test_refusal()
+    print(f"self-test: canned comparisons passed, rejected {count} plants")
 
 
 def main() -> int:
@@ -190,6 +266,12 @@ def main() -> int:
         except (ValueError, OSError) as exc:
             print(f"FAIL {case} {exc}", file=sys.stderr)
             failed = True
+    try:
+        run_refusal(binary, args.device)
+        print("ok refused frame after progressive ones")
+    except (ValueError, OSError) as exc:
+        print(f"FAIL refused frame {exc}", file=sys.stderr)
+        failed = True
     return int(failed)
 
 

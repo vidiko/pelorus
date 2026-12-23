@@ -195,6 +195,8 @@ typedef struct PelorusMcVulkanContext {
     AVBufferRef *gpred_buf;
     int prevmv_clear; /* prevmv_buf is fresh: zero it on the GPU before the search */
 
+    int input_err; /* error of a dropped input, returned at the next output request */
+
     /* Causal previous frame (a clone — refcount bump, no pixel copy). */
     AVFrame *prev;
 
@@ -1225,6 +1227,22 @@ static int mc_finish_ready(AVFilterContext *ctx, int depth)
     return 0;
 }
 
+/* Free an input that was refused or not submitted, and report err. The frames
+ * submitted before it are good, so they go out first. The caller reads them only
+ * if this activation succeeds: a returned error, or an error status behind a
+ * filter with default activation, fails the push that is running. So err waits
+ * in input_err until the output asks for another frame. */
+static int mc_drop_input(AVFilterContext *ctx, AVFrame **in, int err)
+{
+    PelorusMcVulkanContext *s = ctx->priv;
+
+    av_frame_free(in);
+    if (!s->count)
+        return err;
+    s->input_err = err;
+    return mc_finish_ready(ctx, 1);
+}
+
 static int mc_vulkan_activate(AVFilterContext *ctx)
 {
     PelorusMcVulkanContext *s = ctx->priv;
@@ -1237,6 +1255,9 @@ static int mc_vulkan_activate(AVFilterContext *ctx)
 
     FF_FILTER_FORWARD_STATUS_BACK(outlink, inlink);
 
+    if (s->input_err)
+        return ff_outlink_frame_wanted(outlink) ? s->input_err : FFERROR_NOT_READY;
+
     ret = ff_inlink_consume_frame(inlink, &in);
     if (ret < 0)
         return ret;
@@ -1244,10 +1265,8 @@ static int mc_vulkan_activate(AVFilterContext *ctx)
         ret = pel_vk_refuse_interlaced(ctx, in);
         if (ret >= 0)
             ret = mc_submit(ctx, in);
-        if (ret < 0) {
-            av_frame_free(&in);
-            return ret;
-        }
+        if (ret < 0)
+            return mc_drop_input(ctx, &in, ret);
         if (s->count < depth)
             ff_filter_set_ready(ctx, 100);
         return mc_finish_ready(ctx, depth);

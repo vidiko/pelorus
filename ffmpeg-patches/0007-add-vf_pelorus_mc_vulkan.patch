@@ -53,12 +53,12 @@ ADR: docs/adr/0116-pelorus-mc.md
  libavfilter/Makefile                         |    1 +
  libavfilter/allfilters.c                     |    1 +
  libavfilter/pelorus_mc_stats.h               |  164 +++
- libavfilter/vf_pelorus_mc_vulkan.c           | 1398 ++++++++++++++++++++
+ libavfilter/vf_pelorus_mc_vulkan.c           | 1417 ++++++++++++++++++++
  libavfilter/vulkan/Makefile                  |    3 +
  libavfilter/vulkan/pelorus_mc.comp.glsl      |  240 ++++
  libavfilter/vulkan/pelorus_mc_pack.comp.glsl |   61 +
  libavfilter/vulkan/pelorus_mc_pred.comp.glsl |  170 +++
- 9 files changed, 2041 insertions(+)
+ 9 files changed, 2060 insertions(+)
 
 diff --git a/configure b/configure
 index ca410e098775c7ba9b7cd7e5774796f071c48511..33f7c8f665cd7a52b4d4c83e62cf4f70a6f91a4d 100755
@@ -277,10 +277,10 @@ index 0000000000000000000000000000000000000000..6608c8e877ae0ee3f8c9d8f47c93d538
 +#endif /* AVFILTER_PELORUS_MC_STATS_H */
 diff --git a/libavfilter/vf_pelorus_mc_vulkan.c b/libavfilter/vf_pelorus_mc_vulkan.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..c0b60001879c610653f7e0b5ced64ac9536a561c
+index 0000000000000000000000000000000000000000..fe26f7b9ff01383377e4f3980cc3f5a6bfa86b72
 --- /dev/null
 +++ b/libavfilter/vf_pelorus_mc_vulkan.c
-@@ -0,0 +1,1398 @@
+@@ -0,0 +1,1417 @@
 +/*
 + * Copyright 2026 Lusoris
 + *
@@ -477,6 +477,8 @@ index 0000000000000000000000000000000000000000..c0b60001879c610653f7e0b5ced64ac9
 +    AVBufferRef *prevmv_buf;
 +    AVBufferRef *gpred_buf;
 +    int prevmv_clear; /* prevmv_buf is fresh: zero it on the GPU before the search */
++
++    int input_err; /* error of a dropped input, returned at the next output request */
 +
 +    /* Causal previous frame (a clone — refcount bump, no pixel copy). */
 +    AVFrame *prev;
@@ -1508,6 +1510,22 @@ index 0000000000000000000000000000000000000000..c0b60001879c610653f7e0b5ced64ac9
 +    return 0;
 +}
 +
++/* Free an input that was refused or not submitted, and report err. The frames
++ * submitted before it are good, so they go out first. The caller reads them only
++ * if this activation succeeds: a returned error, or an error status behind a
++ * filter with default activation, fails the push that is running. So err waits
++ * in input_err until the output asks for another frame. */
++static int mc_drop_input(AVFilterContext *ctx, AVFrame **in, int err)
++{
++    PelorusMcVulkanContext *s = ctx->priv;
++
++    av_frame_free(in);
++    if (!s->count)
++        return err;
++    s->input_err = err;
++    return mc_finish_ready(ctx, 1);
++}
++
 +static int mc_vulkan_activate(AVFilterContext *ctx)
 +{
 +    PelorusMcVulkanContext *s = ctx->priv;
@@ -1520,6 +1538,9 @@ index 0000000000000000000000000000000000000000..c0b60001879c610653f7e0b5ced64ac9
 +
 +    FF_FILTER_FORWARD_STATUS_BACK(outlink, inlink);
 +
++    if (s->input_err)
++        return ff_outlink_frame_wanted(outlink) ? s->input_err : FFERROR_NOT_READY;
++
 +    ret = ff_inlink_consume_frame(inlink, &in);
 +    if (ret < 0)
 +        return ret;
@@ -1527,10 +1548,8 @@ index 0000000000000000000000000000000000000000..c0b60001879c610653f7e0b5ced64ac9
 +        ret = pel_vk_refuse_interlaced(ctx, in);
 +        if (ret >= 0)
 +            ret = mc_submit(ctx, in);
-+        if (ret < 0) {
-+            av_frame_free(&in);
-+            return ret;
-+        }
++        if (ret < 0)
++            return mc_drop_input(ctx, &in, ret);
 +        if (s->count < depth)
 +            ff_filter_set_ready(ctx, 100);
 +        return mc_finish_ready(ctx, depth);

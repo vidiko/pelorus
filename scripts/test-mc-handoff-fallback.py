@@ -47,7 +47,7 @@ MC_FUNCTIONS = (
     "mc_update_buf mc_bind_buffers mc_bind_pred_buffers mc_record_search mc_record_predictors "
     "mc_record_pack mc_add_exec_deps mc_record mc_release_search mc_dispatch mc_alloc_persistent "
     "mc_ensure_predictor_state mc_prepare_frame mc_submit mc_readback mc_finish_oldest "
-    "mc_finish_ready mc_vulkan_activate mc_vulkan_uninit mc_config_output"
+    "mc_finish_ready mc_drop_input mc_vulkan_activate mc_vulkan_uninit mc_config_output"
 ).split()
 DENOISE_STRUCTS = ("PelorusDenoiseBuf", "PelorusDenoiseVulkanContext")
 DENOISE_FUNCTIONS = (
@@ -80,7 +80,8 @@ enum { AV_LOG_ERROR = 16, AV_LOG_WARNING = 24, AV_LOG_VERBOSE = 40 };
 #define SPEC_LIST_ADD(name, id, bits, val)
 
 /* Injected faults, and what the harness counts. */
-enum Fault { NO_FAULT, MC_OPTION_OFF, PACK_POOL, PACK_LOAD, PACK_PUSH, PACK_LINK, PACK_REGISTER };
+enum Fault { NO_FAULT, MC_OPTION_OFF, PACK_POOL, PACK_LOAD, PACK_PUSH, PACK_LINK, PACK_REGISTER,
+             INPUT_REFUSED };
 static enum Fault fault;
 static int grid_fail_at;    /* the n-th grid allocation from now on fails; -1: all of them */
 static int producing = -1;  /* index of the frame mc works on; -1: denoise runs */
@@ -339,7 +340,7 @@ typedef struct AVFilter { const char *name; } AVFilter;
 struct AVFilterContext { void *priv; AVFilterLink **inputs, **outputs; const AVFilter *filter; };
 #define QUEUE_MAX 64
 static AVFrame *queue[QUEUE_MAX], *mc_input;
-static int queue_head, queue_tail, queue_eof, out_status, nb_out;
+static int queue_head, queue_tail, queue_eof, out_status, out_wanted, nb_out;
 static AVVulkanDeviceQueueFamily family = {3};
 
 static int ff_filter_frame(AVFilterLink *link, AVFrame *frame) {
@@ -371,11 +372,12 @@ static int ff_inlink_acknowledge_status(AVFilterLink *link, int *status, int64_t
 }
 
 #define ff_outlink_set_status(link, status, pts) ((void)(pts), out_status = (status))
+#define ff_outlink_frame_wanted(link) ((void)(link), out_wanted)
 #define ff_filter_set_ready(ctx, priority) (void)(ctx)
 #define FF_FILTER_FORWARD_STATUS_BACK(outlink, inlink) (void)(outlink)
 #define FF_FILTER_FORWARD_WANTED(outlink, inlink) (void)(outlink)
 #define av_pix_fmt_count_planes(format) 1
-#define pel_vk_refuse_interlaced(ctx, frame) 0
+#define pel_vk_refuse_interlaced(ctx, frame) step(INPUT_REFUSED)
 #define pel_vk_sample_scale(format) ((void)(format), 1.0f)
 #define pel_vk_init_compute_exec(ctx, vkctx, qf, e) (*(qf) = &family, (e)->pool_size = 4, 0)
 #define pel_vk_pool_config_output(link, pool) 0
@@ -441,7 +443,7 @@ static void graph_open(const char *name, int lookahead, int mc) {
     memset(&g, 0, sizeof(g));
     live_objects = live_pack_shaders = warnings = grid_fail_at = 0;
     fault = NO_FAULT;
-    queue_head = queue_tail = queue_eof = out_status = nb_out = nb_got = 0;
+    queue_head = queue_tail = queue_eof = out_status = out_wanted = nb_out = nb_got = 0;
     g.frames.device_ref = av_buffer_create((uint8_t *)&graph_device, 0, NULL, NULL, 0);
     g.mc = (PelorusMcVulkanContext){.vkctx.mprops = 1, .shd_pack.is_pack = 1, .bsize = 16};
     g.mc.vkctx.frames = &g.frames;
@@ -569,6 +571,39 @@ static void test_stranded_entry(void) {
     graph_close();
 }
 
+/* An input that mc refuses must not cost the frames submitted before it. A returned
+ * error or an error status stops the reader before it sees them, so with frames held
+ * mc sends them, succeeds, and returns the error at the next output request. */
+static void test_refused_input(const char *name, int depth) {
+    const int held = depth > 1;
+
+    graph_open(name, 0, 1);
+    g.mc.meta = 1;
+    g.mc.async_depth = depth;
+    for (int i = 0; i < 3; i++)
+        check("mc status", produce(i, 0), 0);
+    check("frames sent before", queue_tail, held ? 0 : 3);
+    fault = INPUT_REFUSED;
+    check("refusal returned", produce(3, 0), held ? 0 : AVERROR(EIO));
+    check("frames sent", queue_tail, 3);
+    for (int i = 0; i < queue_tail; i++)
+        check("order", (long)queue[i]->pts, i);
+    check("frames still held", g.mc.count, 0);
+    check("output link status", out_status, 0);
+    fault = NO_FAULT;
+    if (held) {
+        check("before the next request", produce(4, 0), FFERROR_NOT_READY);
+        av_frame_free(&mc_input);
+        out_wanted = 1;
+        check("at the next request", produce(5, 0), AVERROR(EIO));
+        av_frame_free(&mc_input);
+        check("frames sent after", queue_tail, 3);
+    }
+    for (; queue_head < queue_tail; queue_head++)
+        av_frame_free(&queue[queue_head]);
+    graph_close();
+}
+
 int main(void) {
     signal(SIGSEGV, crashed);
     for (size_t i = 0; i < sizeof(streams) / sizeof(streams[0]); i++) {
@@ -576,6 +611,8 @@ int main(void) {
         test_stream(&streams[i], 1);
     }
     test_stranded_entry();
+    test_refused_input("refused input, nothing held", 1);
+    test_refused_input("refused input, frames held", 4);
     if (!failures)
         puts("mc handoff fallback: all checks passed");
     return failures != 0;
@@ -630,6 +667,13 @@ mc option off: handoff still on | if (s->mc && !strcmp ==> if (!strcmp
 mc option off: pack shaders loaded | if (s->handoff.registered)\n        mc_init_handoff ==> mc_init_handoff
 mv grid fails: warnings | "Grid allocation failed ==> "Pack setup failed
 warnings | s->mv_fallbacks++ == 0 ==> s->mv_fallbacks++ < 99
+frames held: refusal returned | return mc_drop_input(ctx, &in, ret); ==> { av_frame_free(&in); return ret; }
+frames held: frames sent | s->input_err = err;\n    return mc_finish_ready(ctx, 1); ==> s->input_err = err;\n    return 0;
+nothing held: refusal returned | if (!s->count)\n        return err; ==> if (!s->count)\n        return 0;
+frames held: output link status | s->input_err = err; ==> s->input_err = err;\n    ff_outlink_set_status(ctx->outputs[0], err, 0);
+frames held: at the next request | s->input_err = err; ==>
+frames held: before the next request | ff_outlink_frame_wanted(outlink) ? s->input_err : FFERROR_NOT_READY ==> s->input_err
+allocations left | av_frame_free(in);\n    if (!s->count) ==> if (!s->count)
 """
 
 

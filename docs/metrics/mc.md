@@ -92,15 +92,16 @@ drains the pending work.
 
 With `meta=1`, mc queues submitted frames in order
 ([ADR-0262](../adr/0262-mc-deferred-readback.md)). At the default depth of 2,
-it submits the next search before waiting on the oldest search's fence.
-At end of input it finishes every remaining frame, even on a clip shorter
-than the queue depth. Each readback still calls `ff_vk_exec_wait` and copies
-the MV and SAD buffers out of device-local mapped memory with one sequential
-copy per buffer. If a frame fails, including the readback of the oldest held
-frame, the filter returns that error at once, and the frames it still holds
-are not emitted. Mc computes the frame scalars and confidence grid from
-cached host memory. It allocates the copy targets and p95 scratch only when
-the block grid first appears or grows. `motion_magnitude_p95` is an O(n)
+it submits the next search before waiting on the oldest search's fence. At end
+of input it finishes every remaining frame, even on a clip shorter than the
+queue depth. Each readback still calls `ff_vk_exec_wait` and copies the MV and
+SAD buffers out of device-local mapped memory with one sequential copy per
+buffer. If mc refuses an input frame or cannot submit it, it emits the frames
+it still holds and returns the error at the next output request. If the readback of
+the oldest held frame fails, mc returns that error at once, and the frames it
+still holds are not emitted. Mc computes the frame scalars and confidence grid
+from cached host memory. It allocates the copy targets and p95 scratch only
+when the block grid first appears or grows. `motion_magnitude_p95` is an O(n)
 radix select over the non-negative magnitudes, bit-identical to the earlier
 O(n²) counting scan (BUG-014).
 
