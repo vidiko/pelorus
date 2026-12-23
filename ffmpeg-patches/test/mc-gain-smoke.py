@@ -378,9 +378,7 @@ def check_device(
     if entry is None:
         missing = matching_entry(rec["unguarded"], device)
         reason = missing["reason"] if missing else "no record"
-        message = (
-            f"SKIP: no guarded device: {device.name} {device.device_id}: {reason}"
-        )
+        message = f"SKIP: no guarded device: {device.name} {device.device_id}: {reason}"
         return 78, message
     note = driver_note(device, entry, drivers.get(device[1:], "unknown"))
     samples = measure(device, rec["workload"], arms, runs, env, deadline)

@@ -119,7 +119,11 @@ def invalid_mutations() -> tuple[tuple[str, Callable, str], ...]:
         ("extra-key", lambda b: b.update(extra=True), keys),
         ("bad-ratio", one, ratio_error),
         ("bad-ratio-zero", zero, ratio_error),
-        ("old-schema", lambda b: b.update(schema_version=1), "schema_version must be 2"),
+        (
+            "old-schema",
+            lambda b: b.update(schema_version=1),
+            "schema_version must be 2",
+        ),
         ("bad-id", lambda b: d(b).update(device_id="2684"), "bad device_id"),
         ("runs-four", lambda b: d(b).update(runs=4), "invalid runs"),
         ("bsize-seven", lambda b: w(b).update(reduction_bsize=7), bounds),
@@ -276,7 +280,9 @@ def parsing_cases(runner: ModuleType, entry: dict) -> list[tuple]:
     cases = [(n, partial(expect, ok, n), 0, n) for n, ok in checks]
     good = runner.RunResult(0, line + "\nbench: utime=1s stime=2s rtime=3.5s", "")
     missing = runner.RunResult(0, line, "")
-    cases.append(("bench-ok", partial(runner.bench_time, good, "sub", device), 0, "3.5"))
+    cases.append(
+        ("bench-ok", partial(runner.bench_time, good, "sub", device), 0, "3.5")
+    )
     call = partial(runner.bench_time, missing, "sub", device)
     cases.append(("bench-missing", call, 1, "sub: failed or missing bench line"))
     zero = runner.RunResult(0, line + "\nbench: utime=0s stime=0s rtime=0.000s", "")
@@ -359,8 +365,7 @@ def record_case(runner: ModuleType, record: dict, mode: str) -> tuple[int, str]:
     runner.validate_record(dict(record, devices=[parsed]), require_workload_match=True)
     return expect(
         count == 1
-        and parsed
-        == dict(entry, measured=measured, runs=runs, ratio=0.641)
+        and parsed == dict(entry, measured=measured, runs=runs, ratio=0.641)
         and '"ratio": 0.641}' in line
         and not errors.getvalue(),
         "record-line-exact",

@@ -411,9 +411,7 @@ def paired_load_case(
     return expect(quiet == loaded, f"load leaves verdict: {quiet} {loaded}")
 
 
-def paired_emit_case(
-    runner: ModuleType, record: dict, folder: Path
-) -> tuple[int, str]:
+def paired_emit_case(runner: ModuleType, record: dict, folder: Path) -> tuple[int, str]:
     """Emit one three-decimal entry line that the shared validator accepts."""
     spec = {"make": True, "sub": [0.6414]}
     code, output, errors, _ = main_run(runner, record, folder, spec)
@@ -443,10 +441,22 @@ def paired_specs(record: dict) -> list[tuple[str, dict]]:
         ("tree-unset", 77, 0, (tree_skip,), {"tree": "unset"}),
         ("tree-missing", 77, 0, (tree_skip,), {"tree": "missing"}),
         ("no-device-no-tree", 77, 0, (no_device,), {"tree": "unset", "names": []}),
-        ("unguarded-no-tree", 77, 0, ("(#602)",), {"tree": "unset", "names": unguarded}),
+        (
+            "unguarded-no-tree",
+            77,
+            0,
+            ("(#602)",),
+            {"tree": "unset", "names": unguarded},
+        ),
         ("driver-mismatch", 0, 12, ("NOTE:", "driver new", "PASS"), {"driver": "new"}),
         ("record-unseparated", 1, 12, ("no gain on",), {"make": True, "sub": spread}),
-        ("record-rounds-to-one", 1, 12, ("no gain on",), {"make": True, "sub": [0.9996]}),
+        (
+            "record-rounds-to-one",
+            1,
+            12,
+            ("no gain on",),
+            {"make": True, "sub": [0.9996]},
+        ),
         ("record-same-build", 1, 0, (same,), {"make": True, "tree": "identical"}),
     )
     return [
