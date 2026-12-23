@@ -14,12 +14,11 @@ configuration to uninit, compiles them against FFmpeg shims and checks three con
 * Fallback: a failure of the optional pack pass (setup or grid allocation)
   never fails or drops a frame. Denoise gets no grids for it, and the
   sequence numbers of later frames stay aligned. It warns once for all misses.
-* Ring: a full ring drops its oldest grids, and closing
-  the graph leaves nothing allocated, even with grids still in it.
+* Ring: a full ring drops its oldest grids; closing the graph frees all, also queued grids.
 
-Only block size 16 runs. Not covered: the init of denoise, barriers, exec dependencies,
+Only bsize 16 and meta 0 run. Not covered: the init of denoise, barriers, exec dependencies,
 descriptors, shaders, submit faults, frames that mc must fail, links or grids to refuse,
-a ring entry whose surface or pts differs, the meta option, the side data path.
+a ring entry whose surface or pts differs, the side data path.
 
 The extracted code compiles with ``-Wall -Wextra -Werror``. ``--self-test``
 plants defects and requires the check named next to each one to reject it.
@@ -286,15 +285,15 @@ static int pooled_buffer(FFVulkanContext *ctx, AVBufferPool **pool, AVBufferRef 
 }
 
 static int exec_drop(const FFVulkanContext *s, FFVkExecContext *e) {
-    for (int i = 0; i < e->nb_deps; i++)
-        av_buffer_unref(&e->deps[i]);
-    e->nb_deps = 0;
+    while (e->nb_deps)
+        av_buffer_unref(&e->deps[--e->nb_deps]);
     return 0;
 }
 
 static int exec_add_deps(FFVkExecContext *e, AVBufferRef **deps, int count, int ref) {
     for (int i = 0; i < count; i++)
-        e->deps[e->nb_deps++] = ref ? av_buffer_ref(deps[i]) : deps[i];
+        if (deps[i]) /* as FFmpeg does */
+            e->deps[e->nb_deps++] = ref ? av_buffer_ref(deps[i]) : deps[i];
     return 0;
 }
 
@@ -443,9 +442,9 @@ static void graph_open(const char *name, int lookahead, int mc) {
     g.dn_out[0] = &g.out;
     g.mc_ctx = (AVFilterContext){&g.mc, NULL, g.mc_out, &mc_filter};
     g.dn_ctx = (AVFilterContext){&g.dn, g.dn_in, g.dn_out, NULL};
-    g.in = (AVFilterLink){NULL, &g.mc_ctx, 64, 32};
-    g.mid = (AVFilterLink){&g.mc_ctx, &g.dn_ctx, 64, 32};
-    g.out = (AVFilterLink){&g.dn_ctx, NULL, 64, 32};
+    g.in = (AVFilterLink){NULL, &g.mc_ctx, 60, 31};
+    g.mid = (AVFilterLink){&g.mc_ctx, &g.dn_ctx, 60, 31};
+    g.out = (AVFilterLink){&g.dn_ctx, NULL, 60, 31};
     check("mc output configured", mc_config_output(&g.mid), 0);
     check("denoise output configured", pelorus_denoise_vulkan_config_output(&g.out), 0);
 }
@@ -453,7 +452,7 @@ static void graph_open(const char *name, int lookahead, int mc) {
 /* Send frame number index through mc. A repeated frame shares surface and pts. */
 static int produce(int index, int repeated) {
     const AVFrame frame = {.data = {(uint8_t *)&surfaces[repeated ? 0 : index]},
-                           .pts = repeated ? 7 : index, .width = 64, .height = 32};
+                           .pts = repeated ? 7 : index, .width = 60, .height = 31};
     int err;
 
     producing = index;
@@ -590,7 +589,8 @@ grids of output | *mv = entry.mv; ==> *mv = entry.conf;
     *conf = entry.conf; ==> *conf = entry.mv;
 grids of output | if (fb->entry.mv) {\n        err = mc_record_pack ==> if (!fb) {\n        err = mc_record_pack
 mv grid fails: crash | if (fb->entry.mv) {\n        err = mc_record_pack ==> {\n        err = mc_record_pack
-mv grid fails: crash | fb->entry.mv ? 7 : 5 ==> 7
+grids of output | (in->height + s->bsize - 1) / s->bsize ==> in->height / s->bsize
+grids of output | 1 + (height - 1) / edge == gr ==> height / edge == gr
 grids of output | entry->grid_cols = s->grid_cols; ==> entry->grid_cols = s->grid_rows;
 grid holds every block | bytes = (size_t)nblocks * sizeof(uint32_t); ==> bytes = (size_t)nblocks;
 pack pool fails: crash | s->handoff.registered = 0; ==>
