@@ -3,7 +3,7 @@
 """Provide self-test helpers used only by scripts/check-suppression-markers.py.
 
 These helpers verify suppression marker checks and self-test wiring for
-ADR-0241 and ADR-0256.
+ADR-0241, ADR-0256 and ADR-0265.
 """
 
 from __future__ import annotations

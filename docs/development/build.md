@@ -607,7 +607,8 @@ tree; `suppression-markers-self-test` runs the planted cases alone
 read in its declared encoding (PEP 263), and one that does not decode is a
 finding. In JavaScript and TypeScript a marker reads
 `// nosemgrep: <full rule id> - <reason>` (` -- ` also separates the reason) and
-sits behind the code or on the line directly before it. Markers in other
+sits behind the code or on the line directly before it
+([ADR-0265](../adr/0265-js-suppression-marker-binding.md)). Markers in other
 languages are refused.
 
 Every Python `except` clause with a bare `pass` body must carry an explanatory

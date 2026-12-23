@@ -153,7 +153,7 @@ sibling keep vmafx's number (e.g. 0100, 0108) for an easy cross-walk.
 | [0238](0238-agent-context-reference-split.md) | Move the agent reference tables out of `AGENTS.md` | Accepted |
 | [0239](0239-semgrep-float-identity-rule.md) | Adopt the VMAFx float-identity Semgrep rule in test suites | Accepted |
 | [0240](0240-doc-recipes-run-verbatim.md) | Run documented zero-copy recipes verbatim as hardware tests | Accepted |
-| [0241](0241-suppression-marker-binding.md) | Bind every nosemgrep and nosec marker to its start line, rule id and reason | Accepted; amended by [0256](0256-mc-sad-gain-wall-time-threshold.md) |
+| [0241](0241-suppression-marker-binding.md) | Bind every nosemgrep and nosec marker to its start line, rule id and reason | Accepted; amended by [0256](0256-mc-sad-gain-wall-time-threshold.md) (formatter suppression comments refused) and [0265](0265-js-suppression-marker-binding.md) |
 | [0242](0242-msvc-clang-cl-ci-leg.md) | Build and test libpelorus with cl.exe and clang-cl in CI | Accepted |
 | [0243](0243-ruff-zizmor-local-gate.md) | Run pinned Ruff and zizmor in the local gate | Accepted; amended by [0258](0258-changed-code-lint-gate.md) |
 | [0244](0244-python-argparse-gate.md) | Parse every Python command line with argparse | Accepted |
@@ -172,3 +172,4 @@ sibling keep vmafx's number (e.g. 0100, 0108) for an easy cross-walk.
 | [0259](0259-render-schedule-best-effort.md) | Keep the hourly changelog render schedule under best-effort platform delivery | Accepted |
 | [0260](0260-mc-gpu-predictors.md) | Compute the mc predictors on the GPU and hand motion to denoise | Accepted |
 | [0263](0263-zero-copy-device-input-legs.md) | Check hardware decode at the input to the zero-copy chain | Accepted |
+| [0265](0265-js-suppression-marker-binding.md) | Bind nosemgrep markers in JavaScript and TypeScript | Accepted |

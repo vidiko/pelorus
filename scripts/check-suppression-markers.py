@@ -20,7 +20,7 @@ autopep8 (off/on) are refused (ADR-0256), including case and spacing variants.
 Markers inside string literals are text, not comments, and do not count.
 In a JavaScript or TypeScript file a ``nosemgrep`` marker passes when it opens
 a ``//`` comment, names its rules, gives a reason after `` - `` or `` -- `` and
-sits behind code or on the line before code. A marker in any other tracked
+sits behind code or on the line before code (ADR-0265). A marker in any other tracked
 non-Markdown file is refused, since this check does not read it. UTF-16 non-Python files are decoded before scanning.
 
 ``--self-test`` plants each refused shape and requires every one to fail,
