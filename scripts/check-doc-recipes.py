@@ -192,6 +192,9 @@ PLAIN_UNQUOTED = frozenset(
 )
 EXPANDED_IN_DOUBLE_QUOTES = frozenset("$`!")
 BUDGET_FLAGS = ("-hwaccel", "-extra_hw_frames")
+# FFmpeg reads the value of -/option, and the graph of -filter_script and
+# -filter_complex_script, from a file the gate does not open.
+FILE_OPTION_RE = re.compile(r"-/.+|-[a-z_]+_script(:.*)?")
 
 
 def shell_forms(command):
@@ -239,18 +242,39 @@ def refuse_shell_forms(command, name):
         )
 
 
+def refuse_budget_forms(words):
+    """Refuse options in ``words`` whose value or filters the gate cannot read:
+    values and graphs from a file, a stream specifier on a budget flag, and an
+    -extra_hw_frames that is repeated or not a plain decimal number."""
+    for word in words:
+        if FILE_OPTION_RE.fullmatch(word):
+            raise GateError("%s reads a file; write the value in the recipe" % word)
+        if word.startswith(tuple(flag + ":" for flag in BUDGET_FLAGS)):
+            raise GateError("%s: write the flag without a stream specifier" % word)
+    values = [
+        value
+        for flag, value in zip(words, words[1:] + [""])
+        if flag == "-extra_hw_frames"
+    ]
+    if len(values) > 1:
+        raise GateError("-extra_hw_frames is repeated; give it once")
+    if values and not re.fullmatch(r"[0-9]+", values[0]):
+        raise GateError("cannot read -extra_hw_frames %r as a number" % values[0])
+
+
 def budget_flags(command):
     """(extra_hw_frames or None, hardware decode), read from the shell words of
     `command` up to its first operator, as ffmpeg receives them."""
     operator = shell_forms(command)[1]
     try:
+        refuse_budget_forms(shlex.split(command))
         words = shlex.split(command[:operator])
     except ValueError as exc:
         raise GateError("cannot split the command into shell words: %s" % exc) from exc
     extra, hw_dec = None, False
     for flag, value in zip(words, words[1:] + [""]):
-        if flag == "-extra_hw_frames" and extra is None:
-            extra = int(value) if re.fullmatch(r"[0-9]+", value) else None
+        if flag == "-extra_hw_frames":
+            extra = int(value)
         hw_dec = hw_dec or (flag == "-hwaccel" and value not in ("", "none"))
     return extra, hw_dec
 
@@ -998,7 +1022,12 @@ def self_test_unreadable_options():
         except GateError:
             # Expected: an unreadable option value must stop the gate.
             pass
-    return failures + self_test_option_bounds() + self_test_shell_forms()
+    return (
+        failures
+        + self_test_option_bounds()
+        + self_test_shell_forms()
+        + self_test_budget_forms()
+    )
 
 
 def self_test_strip_comment():
@@ -1091,6 +1120,48 @@ def self_test_shell_forms():
     for command, want in shell_form_cases():
         try:
             got = required_frames(command, SELF_CONSTS)
+        except GateError:
+            got = "refused"
+        if got != want:
+            failures += 1
+            print("self-test FAIL: %s: want %s, got %s" % (command, want, got))
+    return failures
+
+
+def budget_form_cases():
+    """(command, budget_flags result or "refused"): forms whose value or filter
+    the gate cannot read are refused; the plain spellings are still read."""
+    mc = "-vf pelorus_mc_vulkan=async_depth=4 o.mkv"
+    return (
+        ("ffmpeg -extra_hw_frames 1+1 %s" % mc, "refused"),
+        ("ffmpeg -extra_hw_frames 0x1 %s" % mc, "refused"),
+        ("ffmpeg -extra_hw_frames -1 %s" % mc, "refused"),
+        ("ffmpeg -extra_hw_frames 2>&1 1 %s" % mc, "refused"),
+        ("ffmpeg %s -extra_hw_frames" % mc, "refused"),
+        ("ffmpeg -extra_hw_frames 9 -extra_hw_frames 0 %s" % mc, "refused"),
+        ("ffmpeg -extra_hw_frames 9 -extra_hw_frames:v 0 %s" % mc, "refused"),
+        ("ffmpeg -hwaccel:v vulkan %s" % mc, "refused"),
+        ("ffmpeg -/hwaccel h.txt %s" % mc, "refused"),
+        ("ffmpeg -hwaccel vulkan -/vf f.txt o.mkv", "refused"),
+        ("ffmpeg -hwaccel vulkan -/filter_complex f.txt o.mkv", "refused"),
+        ("ffmpeg -hwaccel vulkan -filter_complex_script f.txt o.mkv", "refused"),
+        ("ffmpeg -hwaccel vulkan -filter_script:v f.txt o.mkv", "refused"),
+        ("ffmpeg -i a.mkv o.mkv; ffmpeg -/vf f.txt o.mkv", "refused"),
+        ("ffmpeg -hwaccel vulkan -extra_hw_frames 4 %s" % mc, (4, True)),
+        ("ffmpeg -hwaccel none %s" % mc, (None, False)),
+        (
+            "ffmpeg -hwaccel vaapi -hwaccel_output_format vaapi -i /a/b_script %s" % mc,
+            (None, True),
+        ),
+    )
+
+
+def self_test_budget_forms():
+    """Each budget or filter form the gate cannot read is refused."""
+    failures = 0
+    for command, want in budget_form_cases():
+        try:
+            got = budget_flags(command)
         except GateError:
             got = "refused"
         if got != want:
