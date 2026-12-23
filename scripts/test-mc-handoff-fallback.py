@@ -8,12 +8,10 @@
 extracts the shipped ring header and the handoff path of both filters, from output
 configuration to uninit, compiles them against FFmpeg shims and checks three contracts:
 
-* Binding: denoise binds the grids that the pack pass filled for the same
-  occurrence of the frame on the link, also when neighbours share one
-  AVVkFrame and pts, with and without lookahead.
-* Fallback: a failure of the optional pack pass (setup or grid allocation)
-  never fails or drops a frame. Denoise gets no grids for it, and the
-  sequence numbers of later frames stay aligned. It warns once for all misses.
+* Binding: denoise binds the grids that the pack pass filled for the same occurrence of the
+  frame on the link, also when neighbours share AVVkFrame and pts, with or without lookahead.
+* Fallback: a failed pack pass (setup or grid allocation) never fails or drops a frame. Denoise
+  gets no grids for it, later sequence numbers stay aligned, and it warns once for all misses.
 * Ring: a full ring drops its oldest grids; closing the graph frees all, also queued grids.
 
 Only bsize 16 and meta 0 run. Not covered: the init of denoise, barriers, exec dependencies,
@@ -542,14 +540,16 @@ static void test_stranded_entry(void) {
     PelorusMcEntry entry = {0};
 
     graph_open("stranded entry", 1, 1);
-    check("mc status", produce(0, 1) | produce(1, 1), 0);
+    check("mc status", produce(0, 1), 0);
+    check("mc status", produce(1, 1), 0);
     check("take", pel_mc_take(&g.mc.handoff, queue[1], 1, &entry), 1);
     check("taken grids", ((FFVkBuffer *)entry.mv->data)->frame, 1);
     check("entries kept", g.mc.handoff.count, 0);
     check("discarded grids freed", g.mc.handoff.entries[0].mv == NULL, 1);
     pel_mc_entry_release(&entry);
     consume();
-    check("mc status", produce(2, 1) | produce(3, 1), 0);
+    check("mc status", produce(2, 1), 0);
+    check("mc status", produce(3, 1), 0);
     for (; queue_head < queue_tail; queue_head++)
         av_frame_free(&queue[queue_head]);
     graph_close();
