@@ -191,3 +191,6 @@ submit (ref semaphore orders pass).
 Third shader `pelorus_mc_pack.comp.glsl` after predictors for registered denoise.
 `pelorus_mc_handoff.h` ships in 0003 (consumer precedes producer 0007).
 Keep `PelorusMcPrefix` handoff offset `static_assert` valid.
+Ring binding (`out_seq`, `in_seq`, `held_seq`), pack setup and grid fallback: proof
+`scripts/test-mc-handoff-fallback.py` (fast test `mc-handoff-fallback`), run on
+the shipped code; a stale planted edit fails it, so update the edit with the code.
