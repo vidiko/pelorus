@@ -62,13 +62,13 @@ _SPEC = importlib.util.spec_from_file_location(
 harness = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(harness)
 
-HEADERS = ("inttypes", "signal", "stddef", "stdio", "stdlib", "string")
+HEADERS = ("errno", "inttypes", "signal", "stddef", "stdio", "stdlib", "string")
 INCLUDES = "".join(f"#include <{name}.h>\n" for name in HEADERS)
 
 SHIMS = r"""
 #define av_cold
 #define AVERROR(e) (-(e))
-enum { EIO = 5, ENOMEM = 12, EINVAL = 22, FFERROR_NOT_READY = -1000 };
+enum { FFERROR_NOT_READY = -1000 };
 #define FFMIN(a, b) ((a) < (b) ? (a) : (b))
 enum { AV_LOG_ERROR = 16, AV_LOG_WARNING = 24, AV_LOG_VERBOSE = 40 };
 #define av_err2str(e) ((void)(e), "error")
@@ -595,7 +595,7 @@ grids of output | denoise_process_one(ctx, cur, s->held_seq, ==> denoise_process
 grids of output | denoise_run(ctx, out, cur, seq, ==> denoise_run(ctx, out, cur, 0,
 grids of output | *mv = entry.mv; ==> *mv = entry.conf;
     *conf = entry.conf; ==> *conf = entry.mv;
-grids of output | if (fb->entry.mv) {\n        err = mc_record_pack ==> if (0) {\n        err = mc_record_pack
+grids of output | if (fb->entry.mv) {\n        err = mc_record_pack ==> if (!fb) {\n        err = mc_record_pack
 mv grid fails: crash | if (fb->entry.mv) {\n        err = mc_record_pack ==> {\n        err = mc_record_pack
 mv grid fails: crash | fb->entry.mv ? 7 : 5 ==> 7
 grids of output | entry->grid_cols = s->grid_cols; ==> entry->grid_cols = s->grid_rows;
