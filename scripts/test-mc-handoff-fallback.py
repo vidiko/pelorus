@@ -4,10 +4,9 @@
 """Run the mc to denoise motion handoff on the host with injected faults.
 
 ``pelorus_mc_vulkan`` hands its motion grids to a direct
-``pelorus_denoise_vulkan`` neighbour through a small ring (ADR-0260). The
-filters only compile inside an FFmpeg build. This test extracts the shipped
-ring header and the handoff path of both filters, from output configuration
-to uninit, compiles them against small FFmpeg shims and checks three contracts:
+``pelorus_denoise_vulkan`` neighbour through a small ring (ADR-0260). This test
+extracts the shipped ring header and the handoff path of both filters, from output
+configuration to uninit, compiles them against FFmpeg shims and checks three contracts:
 
 * Binding: denoise binds the grids that the pack pass filled for the same
   occurrence of the frame on the link, also when neighbours share one
@@ -98,8 +97,12 @@ static void crashed(int sig) {
     _Exit(1);
 }
 
-#define av_log(ctx, level, ...) \
-    ((void)(ctx), warnings += (level) == AV_LOG_WARNING)
+static int warning_cause(const char *text) {
+    return strstr(text, "Pack setup failed") ? 100 : strstr(text, "Grid allocation failed") ? 10 :
+           strstr(text, "handoff unavailable") ? 1 : 1000;
+}
+#define av_log(ctx, level, text, ...) \
+    ((void)(ctx), warnings += (level) == AV_LOG_WARNING ? warning_cause(text) : 0)
 
 static void *av_mallocz(size_t size) {
     live_objects++;
@@ -197,7 +200,8 @@ typedef int AVVkFrame, PelorusMotionSection, VkImageMemoryBarrier2;
 typedef int VkPipelineStageFlags2, VkAccessFlags2, VkBufferUsageFlags, VkMemoryPropertyFlagBits;
 typedef int DenoiseViews, PelVkPoolOpts;
 typedef struct AVVulkanDeviceQueueFamily { int idx; } AVVulkanDeviceQueueFamily;
-typedef struct AVHWDeviceContext { void *hwctx; } AVHWDeviceContext;
+static struct AVHWDeviceContext { void *hwctx; } graph_device;
+typedef struct AVHWDeviceContext AVHWDeviceContext;
 typedef struct AVHWFramesContext { AVBufferRef *device_ref; } AVHWFramesContext;
 typedef struct { void (*CmdDispatch)(int, uint32_t, uint32_t, uint32_t); } FFVulkanFunctions;
 typedef struct FFVulkanContext {
@@ -246,7 +250,7 @@ static void ff_vk_shader_free(FFVulkanContext *s, FFVulkanShader *shd) {
 
 /* Only the grids are freed here, through the allocator that mc made for them. */
 static void ff_vk_free_buf(FFVulkanContext *s, FFVkBuffer *buf) {
-    check("grid freed with its device", s->device_ref && s->device, 1);
+    check("grid freed with its device", s->device_ref && s->device == &graph_device, 1);
 }
 
 static void host_free(void *opaque, uint8_t *data) {
@@ -421,7 +425,6 @@ static struct {
     AVFilterLink in, mid, out;
     AVFilterLink *mc_out[1], *dn_in[1], *dn_out[1];
     AVHWFramesContext frames;
-    AVHWDeviceContext device;
 } g;
 static AVVkFrame surfaces[QUEUE_MAX];
 static const AVFilter mc_filter = {"pelorus_mc_vulkan"};
@@ -432,15 +435,12 @@ static void graph_open(const char *name, int lookahead, int mc) {
     live_objects = live_pack_shaders = warnings = grid_fail_at = 0;
     fault = NO_FAULT;
     queue_head = queue_tail = queue_eof = out_status = nb_out = nb_got = 0;
-    g.frames.device_ref = av_buffer_create((uint8_t *)&g.device, 0, NULL, NULL, 0);
+    g.frames.device_ref = av_buffer_create((uint8_t *)&graph_device, 0, NULL, NULL, 0);
+    g.mc = (PelorusMcVulkanContext){.shd_pack.is_pack = 1, .bsize = 16};
     g.mc.vkctx.frames = &g.frames;
     g.mc.vkctx.vkfn.CmdDispatch = cmd_dispatch;
-    g.mc.shd_pack.is_pack = 1;
-    g.mc.bsize = 16;
-    g.dn.initialized = 1;
-    g.dn.mc = mc;
-    g.dn.n_prev = 2;
-    g.dn.lookahead = lookahead;
+    g.dn = (PelorusDenoiseVulkanContext){
+        .initialized = 1, .mc = mc, .n_prev = 2, .lookahead = lookahead};
     g.mc_out[0] = g.dn_in[0] = &g.mid;
     g.dn_out[0] = &g.out;
     g.mc_ctx = (AVFilterContext){&g.mc, NULL, g.mc_out, &mc_filter};
@@ -502,22 +502,22 @@ static const struct Stream {
     enum Fault fault;
     int grid_fail_at;
     unsigned bare; /* expected: a bit per output without grids */
-    int warnings;  /* expected: one per cause from mc, one from denoise */
+    int warnings;  /* expected: 100 per pack setup, 10 per grid allocation, 1 per denoise */
 } streams[] = {
     {"distinct frames", 1, 0, 4, NO_FAULT, 0, 0, 0},
     {"repeated frame, one by one", 1, 1, 4, NO_FAULT, 0, 0, 0},
     {"repeated frame, queued", 0, 1, 4, NO_FAULT, 0, 0, 0},
     {"full ring drops the oldest", 0, 1, PEL_MC_HANDOFF_DEPTH + 4, NO_FAULT, 0, 0xF, 1},
-    {"mv grid fails", 0, 1, 4, NO_FAULT, 1, 0x1, 2},
-    {"confidence grid fails", 0, 1, 4, NO_FAULT, 2, 0x1, 2},
-    {"later grid fails", 1, 0, 4, NO_FAULT, 3, 0x2, 2},
-    {"every grid fails", 0, 0, 4, NO_FAULT, -1, 0xF, 2},
+    {"mv grid fails", 0, 1, 4, NO_FAULT, 1, 0x1, 11},
+    {"confidence grid fails", 0, 1, 4, NO_FAULT, 2, 0x1, 11},
+    {"later grid fails", 1, 0, 4, NO_FAULT, 3, 0x2, 11},
+    {"every grid fails", 0, 0, 4, NO_FAULT, -1, 0xF, 11},
     {"mc option off", 0, 0, 4, MC_OPTION_OFF, 0, 0xF, 0},
-    {"pack pool fails", 0, 0, 4, PACK_POOL, 0, 0xF, 2},
-    {"pack load fails", 0, 0, 4, PACK_LOAD, 0, 0xF, 2},
-    {"pack push constants fail", 0, 0, 4, PACK_PUSH, 0, 0xF, 2},
-    {"pack link fails", 0, 0, 4, PACK_LINK, 0, 0xF, 2},
-    {"pack register fails", 0, 0, 4, PACK_REGISTER, 0, 0xF, 2},
+    {"pack pool fails", 0, 0, 4, PACK_POOL, 0, 0xF, 101},
+    {"pack load fails", 0, 0, 4, PACK_LOAD, 0, 0xF, 101},
+    {"pack push constants fail", 0, 0, 4, PACK_PUSH, 0, 0xF, 101},
+    {"pack link fails", 0, 0, 4, PACK_LINK, 0, 0xF, 101},
+    {"pack register fails", 0, 0, 4, PACK_REGISTER, 0, 0xF, 101},
 };
 
 static void test_stream(const struct Stream *t, int lookahead) {
@@ -603,7 +603,6 @@ confidence grid fails: crash | pel_mc_entry_release(entry);\n    if (!s->warned 
 every grid fails: warnings | s->warned_pack_alloc = 1; ==>
 full ring drops the oldest: allocations left | pel_mc_entry_release(&h->entries[slot]); ==>
 crash | pel_mc_buffer_free, opaque, 0) ==> pel_mc_buffer_free, NULL, 0)
-stranded entry: allocations left | i < PEL_MC_HANDOFF_DEPTH; i++ ==> i < 0; i++
 stranded entry: allocations left | i < PEL_MC_HANDOFF_DEPTH; i++ ==> i < h->count; i++
 stranded entry: discarded grids freed | pel_mc_entry_release(entry);\n    }\n ==> }\n
 pack load fails: pack shaders left | memset(&s->shd_pack, 0, sizeof(s->shd_pack)); ==>
@@ -615,6 +614,7 @@ pack groups | (push[0] + shd->lg_size[0] - 1) / shd->lg_size[0] ==> push[0] / sh
 pack constants | s->grid_rows, s->bsize}; ==> s->grid_rows, 0};
 mc option off: handoff still on | if (s->mc && !strcmp ==> if (!strcmp
 mc option off: pack shaders loaded | if (s->handoff.registered)\n        mc_init_handoff ==> mc_init_handoff
+mv grid fails: warnings | "Grid allocation failed ==> "Pack setup failed
 warnings | s->mv_fallbacks++ == 0 ==> s->mv_fallbacks++ < 99
 """
 
