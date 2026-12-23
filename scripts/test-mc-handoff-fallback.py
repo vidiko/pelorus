@@ -7,7 +7,7 @@
 ``pelorus_denoise_vulkan`` neighbour through a small ring (ADR-0260). The
 filters only compile inside an FFmpeg build. This test extracts the shipped
 ring header and the handoff path of both filters, from output configuration
-to uninit, compiles them against small FFmpeg shims and checks two contracts:
+to uninit, compiles them against small FFmpeg shims and checks three contracts:
 
 * Binding: denoise binds the grids that the pack pass filled for the same
   occurrence of the frame on the link, also when neighbours share one
@@ -15,12 +15,11 @@ to uninit, compiles them against small FFmpeg shims and checks two contracts:
 * Fallback: a failure of the optional pack pass (setup or grid allocation)
   never fails or drops a frame. Denoise gets no grids for it, and the
   sequence numbers of later frames stay aligned. It warns once for all misses.
+* Ring: a full ring drops its oldest grids, and nothing allocated is left over.
 
-A full ring drops its oldest grids, and nothing that was allocated is left over.
-
-Not covered: the init of denoise, barriers, exec dependencies, descriptors,
-shaders, submit faults, frames that mc must fail, links or grids to refuse, a
-ring entry whose surface or pts differs, the meta option, the side data path.
+Only block size 16 runs. Not covered: the init of denoise, barriers, exec dependencies,
+descriptors, shaders, submit faults, frames that mc must fail, links or grids to refuse,
+a ring entry whose surface or pts differs, the meta option, the side data path.
 
 The extracted code compiles with ``-Wall -Wextra -Werror``. ``--self-test``
 plants defects and requires the check named next to each one to reject it.
@@ -323,7 +322,7 @@ static void cmd_dispatch(int buf, uint32_t x, uint32_t y, uint32_t z) {
     if (!recording.shd->is_pack)
         return;
     check("pack groups", x * 100 + y * 10 + z, recording.shd->lg_size[0] == 4 ? 121 : 221);
-    check("pack grid size", recording.push[0] * 100 + recording.push[1] * 10, 420);
+    check("pack constants", (recording.push[0] * 10 + recording.push[1]) * 100 + recording.push[2], 4216);
     for (int i = 0; i < 2; i++) {
         check("grid holds every block", (long)bound[3 + i]->size, 4 * 2 * sizeof(uint32_t));
         bound[3 + i]->content = i ? CONF_GRID : MV_GRID;
@@ -613,6 +612,7 @@ allocations left | av_buffer_unref(&allocator->device_ref);\n    av_free(allocat
 stranded entry: allocations left | av_frame_free(&s->held); /* ==> /*
 pack groups | (push[0] + shd->lg_size[0] - 1) / shd->lg_size[0] ==> push[0] / shd->lg_size[0] + 1
 pack groups | (push[0] + shd->lg_size[0] - 1) / shd->lg_size[0] ==> push[0] / shd->lg_size[0]
+pack constants | s->grid_rows, s->bsize}; ==> s->grid_rows, 0};
 mc option off: handoff still on | if (s->mc && !strcmp ==> if (!strcmp
 mc option off: pack shaders loaded | if (s->handoff.registered)\n        mc_init_handoff ==> mc_init_handoff
 warnings | s->mv_fallbacks++ == 0 ==> s->mv_fallbacks++ < 99
