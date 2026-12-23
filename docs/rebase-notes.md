@@ -17,7 +17,7 @@ retired).
 - **Behaviour**: mc packs both grids after the predictors only for a registered consumer. With mc `meta=0` the direct chain skips motion readback. Another input, a queue family mismatch or a ring miss selects the side-data path with one warning per denoise instance.
 - **Rebase-sensitive**: keep the input-name check before the private-context cast and the `PelorusMcPrefix` offset `static_assert` in 0007. Both execs must depend on the same frame for timeline ordering. The handoff pool must retain its own context and device reference until the last buffer is freed (`ffmpeg-patches/AGENTS.md` invariant 17).
 - **Interop**: unchanged (`PEL_SEC_MOTION` and `PEL_SEC_MOTION_CONF`, ABI 1.6).
-- **Checks**: run `mc-pack-arith` and `shader-pelorus_mc_pack-compile`, compare frames with `ffmpeg-patches/test/mc-denoise-handoff-ab.py` and soak `mc_handoff` and `mc_fallback` on lavapipe ([research 0109](research/0109-mc-gpu-predictors.md)).
+- **Checks**: run `mc-pack-arith`, `mc-handoff-fallback` and `shader-pelorus_mc_pack-compile`, compare frames with `ffmpeg-patches/test/mc-denoise-handoff-ab.py` and soak `mc_handoff` and `mc_fallback` on lavapipe ([research 0109](research/0109-mc-gpu-predictors.md)).
 
 ## Unreleased — mc predictors on the GPU (ADR-0260; regenerates 0007, 0014, 0015, 0017, 0018)
 

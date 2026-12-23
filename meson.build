@@ -1186,6 +1186,16 @@ test('mc-denoise-handoff-ab-self-test',
      workdir: meson.project_source_root(),
      suite: 'fast')
 
+# GPU motion handoff on the host (#691) with injected pack and allocation
+# faults; --self-test plants one defect per rule and rebuilds for each.
+test('mc-handoff-fallback',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'test-mc-handoff-fallback.py',
+            '--self-test', '--cc'] + meson.get_compiler('c').cmd_array(),
+     workdir: meson.project_source_root(),
+     timeout: 2280,
+     suite: 'fast')
+
 # The hardware rows of vulkan-format-matrix.sh decode the analyze maps with
 # analyze-maps-check.py; --self-test plants one defect per reader rule and
 # requires each to be rejected.
