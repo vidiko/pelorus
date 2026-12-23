@@ -36,8 +36,8 @@ CASES = [Case(n, b) for n in (1, 2, 3, 8, 24) for b in (8, 16)]
 CASES.extend(Case(24, lookahead=look) for look in (0, 1))
 
 
-def argv_for(device: int, case: Case, depth: int) -> list[str]:
-    """Collect motion blobs and framemd5 rows in the same process."""
+def argv_for(device: int, case: Case, depth: int, level: str) -> list[str]:
+    """Collect motion blobs and framemd5 rows at log level `level`."""
     filters = f"pelorus_mc_vulkan=meta=1:async_depth={depth}"
     if case.bsize is not None:
         filters += f":bsize={case.bsize}"
@@ -46,8 +46,30 @@ def argv_for(device: int, case: Case, depth: int) -> list[str]:
     chain = f"format=yuv420p,hwupload,{filters},showinfo,hwdownload,format=yuv420p"
     return [
         "-nostats",
-        *handoff.framemd5_args(device, "1280x720", case.frames, chain),
+        *handoff.framemd5_args(device, "1280x720", case.frames, chain, level),
     ]
+
+
+def merge_runs(blobs: Run, counters: Run) -> Run:
+    """The run whose log holds the blobs, plus the counter lines of the other.
+
+    The filters print their counters at the verbose level, where FFmpeg's
+    reader thread also reports the end of the input. That message can land
+    inside a payload, which blobs_from_log then refuses, so the blobs come from
+    a second run at the info level with the same output."""
+    if blobs.output != counters.output:
+        raise ValueError("the info and verbose runs differ in their framemd5 rows")
+    lines = [line for line in counters.log.splitlines() if "host_waits=" in line]
+    return Run(blobs.output, "\n".join([blobs.log.rstrip("\n"), *lines, ""]))
+
+
+def measure(binary: Path, device: int, case: Case, depth: int) -> Run:
+    """Run one depth at both log levels and merge what each run provides."""
+    blobs, counters = (
+        handoff.run_filter(predictor, binary, argv_for(device, case, depth, level))
+        for level in ("info", "verbose")
+    )
+    return merge_runs(blobs, counters)
 
 
 def compare(base: Run, candidate: Run, case: Case, depth: int) -> None:
@@ -74,13 +96,29 @@ def compare(base: Run, candidate: Run, case: Case, depth: int) -> None:
 
 def run_case(binary: Path, device: int, case: Case) -> None:
     """Reuse the depth-one reference for every candidate in this case."""
-    base = handoff.run_filter(predictor, binary, argv_for(device, case, 1))
+    base = measure(binary, device, case, 1)
     for depth in (2, 3, 4) if case.lookahead is None else (4,):
-        candidate = handoff.run_filter(predictor, binary, argv_for(device, case, depth))
+        candidate = measure(binary, device, case, depth)
         try:
             compare(base, candidate, case, depth)
         except ValueError as exc:
             raise ValueError(f"depth {depth}: {exc}") from exc
+
+
+def self_test_merge(output: str, blob_log: str, counter_log: str) -> None:
+    """Blobs survive a payload torn in the verbose log; unequal rows do not merge."""
+    reader = "EOF while reading input\n[in#0/lavfi @ 0x2] Terminating thread\n"
+    torn = blob_log.replace("7365", reader + "[Parsed_showinfo_3 @ 0x1] 7365", 1)
+    if torn == blob_log:
+        raise ValueError("the torn log equals the whole one")
+    merged = merge_runs(Run(output, blob_log), Run(output, torn + counter_log))
+    if merged != Run(output, blob_log + counter_log):
+        raise ValueError("merged log is not the info log plus the counters")
+    try:
+        merge_runs(Run(output, blob_log), Run(output + "\n", counter_log))
+    except ValueError:
+        return
+    raise ValueError("merged runs with different framemd5 rows")
 
 
 def self_test() -> None:
@@ -114,6 +152,7 @@ def self_test() -> None:
         ("gpu_mv_handoffs=1", Run(output, log.replace("handoffs=2", "handoffs=1"))),
         ("missing or duplicate denoise", Run(output, log.replace(dn, ""))),
     )
+    self_test_merge(output, predictor.canned_log(blobs), mc + dn)
     missed = []
     for reason, planted in plants:
         try:

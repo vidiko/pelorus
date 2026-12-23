@@ -276,7 +276,8 @@ def refuse_budget_forms(words):
 
 def budget_flags(command):
     """(extra_hw_frames or None, hardware decode), read from the shell words of
-    `command` up to its first operator, as ffmpeg receives them."""
+    `command` up to its first operator, as ffmpeg receives them. Flags whose
+    value cannot be read are refused in the whole command."""
     operator = shell_forms(command)[1]
     try:
         refuse_budget_forms(shlex.split(command))

@@ -55,7 +55,9 @@ def argv_for(
     return ["-nostats", *framemd5_args(device, size, frames, filters)]
 
 
-def framemd5_args(device: int, size: str, frames: int, filters: str) -> list[str]:
+def framemd5_args(
+    device: int, size: str, frames: int, filters: str, level: str = "verbose"
+) -> list[str]:
     """Use a bounded moving source and preserve output timestamps.
 
     Callers add -nostats, so check-showinfo-nostats.py sees it beside showinfo.
@@ -65,7 +67,7 @@ def framemd5_args(device: int, size: str, frames: int, filters: str) -> list[str
         "-hide_banner",
         "-nostdin",
         "-v",
-        "verbose",
+        level,
         "-init_hw_device",
         f"vulkan=pelorus_vk:{device}",
         "-filter_hw_device",
