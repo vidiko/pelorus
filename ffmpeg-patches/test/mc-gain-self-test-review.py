@@ -9,7 +9,6 @@ from functools import partial
 import importlib
 import io
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -20,6 +19,7 @@ from unittest.mock import patch
 _tests = importlib.import_module("mc-gain-self-test")
 expect, stub_fixture = _tests.expect, _tests.stub_fixture
 STUB_FFMPEG = _tests.STUB_FFMPEG
+stub_copy, tree_stub = _tests.stub_copy, _tests.tree_stub
 # Windows may refuse unprivileged link creation, so only there may a link case skip.
 LINK_SKIP = os.name == "nt"
 ALIAS_KINDS = (("same", False), ("symlink", LINK_SKIP), ("hardlink", LINK_SKIP))
@@ -258,9 +258,9 @@ def driver_parse_case(runner: ModuleType) -> tuple[int, str]:
 def driver_case(
     runner: ModuleType, record: dict, folder: Path, mode: str
 ) -> tuple[int, str]:
-    """Measure matching or unknown drivers and skip stale drivers before arms."""
+    """Measure under any driver and note a known one that differs from the record."""
     entry = record["devices"][0]
-    scenario, env = stub_fixture(runner, folder, [entry], entry["ratio_subgroup"])
+    scenario, env = stub_fixture(runner, folder, [entry], entry["ratio"])
     driver = {
         "matching": entry["driver"],
         "stale": "changed driver",
@@ -269,24 +269,22 @@ def driver_case(
     with patch.object(
         runner, "driver_map", return_value={(entry["name"], entry["device_id"]): driver}
     ):
-        code, message = runner.check(STUB_FFMPEG, record, 5, env)
+        code, message = runner.check(STUB_FFMPEG, tree_stub(folder), record, 5, env)
     calls = scenario.with_suffix(".calls").read_text().splitlines()
-    stale = mode == "stale"
-    fragment = (
-        "stale record: driver changed driver differs from recorded" if stale else "PASS"
-    )
-    timed = not calls if stale else len(calls) == 18
-    return expect(code == (77 if stale else 0) and fragment in message and timed, mode)
+    note = f"driver changed driver differs from recorded {entry['driver']}"
+    noted = (note in message) == (mode == "stale")
+    return expect(code == 0 and "PASS" in message and noted and len(calls) == 12, mode)
 
 
 def empty_main_case(runner: ModuleType) -> tuple[int, str]:
     """Return a CLI failure when record generation emits no device entries."""
     errors = io.StringIO()
-    argv = ["mc-gain-smoke.py", "--make-record", "--tree-ffmpeg", str(STUB_FFMPEG)]
+    tree = runner.ROOT / "meson.build"
+    argv = ["mc-gain-smoke.py", "--make-record", "--tree-ffmpeg", str(tree)]
     with (
         patch.object(sys, "argv", argv),
         patch.dict(os.environ, FFMPEG_BIN=str(STUB_FFMPEG)),
-        patch.object(runner, "resolve_ffmpeg_bin", return_value=STUB_FFMPEG),
+        patch.object(runner, "resolve_ffmpeg_bin", side_effect=Path),
         patch.object(runner, "make_record", return_value=0),
         redirect_stderr(errors),
     ):
@@ -309,9 +307,10 @@ def record_main_case(
     path.write_text(json.dumps(stale), encoding="utf-8")
     scenario, env = stub_fixture(runner, folder, [stale["devices"][0]], 3)
     env["FFMPEG_BIN"] = str(STUB_FFMPEG)
+    env["TREE_FFMPEG_BIN"] = str(tree_stub(folder))
     argv = ["mc-gain-smoke.py", "--record", str(path), "--runs", "5"]
     if mode != "check":
-        argv += ["--make-record", "--tree-ffmpeg", str(STUB_FFMPEG)]
+        argv += ["--make-record", "--tree-ffmpeg", env["TREE_FFMPEG_BIN"]]
     output, errors = io.StringIO(), io.StringIO()
     with (
         patch.object(sys, "argv", argv),
@@ -331,48 +330,145 @@ def record_main_case(
         code == 1
         and fragment in errors.getvalue()
         and not output.getvalue()
-        and len(calls) == (30 if mode == "make" else 0),
+        and len(calls) == (12 if mode == "make" else 0),
         f"{mode}: rc={code}, stderr={errors.getvalue()!r}, calls={len(calls)}",
     )
 
 
-def separation_case(runner: ModuleType, mode: str) -> tuple[int, str]:
-    """Pin covariance signs, equality, and each prefix's own net denominator."""
-    if mode == "all-terms":
-        samples = {
-            "passthrough": _tests.sample_triplet(10, 0.1),
-            "sub8": _tests.sample_triplet(13, 0.2),
-            "sub32": _tests.sample_triplet(12, 0.3),
-            "tree8": _tests.sample_triplet(20, 0.4),
-            "tree32": _tests.sample_triplet(15, 0.5),
-        }
-        gap, se_gap = runner.separation(samples)
-        # (0.2/2)² = 0.01; (1.5·0.3/2)² = 0.050625;
-        # (0.4/5)² = 0.0064; (2·0.5/5)² = 0.04;
-        # ((2-1)/5 - (1.5-1)/2)²·0.1² = 0.000025.
-        return expect(
-            math.isclose(gap, 0.5, rel_tol=1e-12)
-            and math.isclose(se_gap, math.sqrt(0.10705), rel_tol=1e-12)
-            and not runner.separated(samples),
-            f"{mode}: gap={gap}, se_gap={se_gap}, accepted={runner.separated(samples)}",
-        )
-    rows = {
-        "shared-passthrough-edge": (0.5, 2.0, 0.5, 1, 1, 0.75, False),
-        "shared-passthrough": (0.5, 2.5, 0.5, 2, 2, 0.5, True),
-        "same-side": (3.0, 5.0, 0.4, 1, 1, 0.8, True),
-        "net32-per-prefix": (3.0, 5.0, 0.5, 1, 2, 0.0, True),
+def main_run(
+    runner: ModuleType,
+    record: dict,
+    folder: Path,
+    spec: dict,
+) -> tuple[int, str, str, list[str]]:
+    """Run real check or record mode through main() with two role-named stubs."""
+    entry = dict(record["devices"][0], ratio=spec.get("ratio", 0.641))
+    path = folder / "paired-record.json"
+    path.write_text(json.dumps(dict(record, devices=[entry])), encoding="utf-8")
+    names = spec.get("names", [entry])
+    probe = {"load": spec.get("load", [1])}
+    probe["times"] = {
+        "sub": spec.get("sub", [entry["ratio"]]),
+        "tree": spec.get("tree_times", [1.0]),
     }
-    sub, tree, sep, ns, nt, expected, accepted = rows[mode]
-    samples = _tests.separation_samples(
-        sub, 0, tree, 0, sep=sep, net_sub=ns, net_tree=nt
+    scenario, env = stub_fixture(runner, folder, names, 1, probe=probe)
+    sub = stub_copy(folder, "sub-ffmpeg.py")
+    trees = {
+        "other": str(tree_stub(folder)),
+        "shipped": str(sub),
+        "identical": str(stub_copy(folder, "tree-identical.py")),
+        "missing": str(folder / "no-such-ffmpeg"),
+        "unset": "",
+    }
+    tree = trees[spec.get("tree", "other")]
+    env.update(FFMPEG_BIN=str(sub), TREE_FFMPEG_BIN=tree)
+    argv = ["mc-gain-smoke.py", "--record", str(path), "--runs", "5"]
+    if spec.get("make"):
+        argv += ["--make-record", "--tree-ffmpeg", tree]
+    drivers = {(entry["name"], entry["device_id"]): spec.get("driver", entry["driver"])}
+    output, errors = io.StringIO(), io.StringIO()
+    with (
+        patch.object(sys, "argv", argv),
+        patch.dict(os.environ, env, clear=True),
+        patch.object(runner, "driver_map", return_value=drivers),
+        redirect_stdout(output),
+        redirect_stderr(errors),
+    ):
+        code = runner.main()
+    calls = scenario.with_suffix(".calls").read_text().splitlines()
+    return code, output.getvalue(), errors.getvalue(), [c.split()[0] for c in calls]
+
+
+def paired_case(
+    runner: ModuleType, record: dict, folder: Path, spec: dict
+) -> tuple[int, str]:
+    """Compare exit code, output fragments and arm call count with the spec."""
+    code, output, errors, calls = main_run(runner, record, folder, spec)
+    text = output + errors
+    found = all(fragment in text for fragment in spec["text"])
+    good = code == spec["rc"] and found and len(calls) == spec["calls"]
+    return expect(good, f"rc={code} calls={len(calls)} {text!r}")
+
+
+def paired_order_case(
+    runner: ModuleType, record: dict, folder: Path
+) -> tuple[int, str]:
+    """Require one call per build in each round, in alternating order."""
+    calls = main_run(runner, record, folder, {})[3]
+    pairs = [calls[i : i + 2] for i in range(0, len(calls), 2)]
+    first, second = ["tree", "sub"], ["sub", "tree"]
+    return expect(pairs == [first, second] * 3, f"order alternates: {calls}")
+
+
+def paired_load_case(
+    runner: ModuleType, record: dict, folder: Path, ratio: float, sub: float
+) -> tuple[int, str]:
+    """Require a load factor common to each round to leave the output unchanged."""
+    spec = {"ratio": ratio, "sub": [sub]}
+    quiet = main_run(runner, record, folder, spec)[:2]
+    spec["load"] = [1, 3, 1.7, 2.5, 1.2, 4]
+    loaded = main_run(runner, record, folder, spec)[:2]
+    return expect(quiet == loaded, f"load leaves verdict: {quiet} {loaded}")
+
+
+def paired_emit_case(
+    runner: ModuleType, record: dict, folder: Path
+) -> tuple[int, str]:
+    """Emit one three-decimal entry line that the shared validator accepts."""
+    spec = {"make": True, "sub": [0.6414]}
+    code, output, errors, _ = main_run(runner, record, folder, spec)
+    entry = json.loads(output)
+    runner.fields(entry, runner.entry_schema("devices"))
+    runner.validate_entry(entry, "devices")
+    good = code == 0 and not errors and '"ratio": 0.641}' in output
+    return expect(good and entry["runs"] == 5, f"emit rc={code} {output!r}")
+
+
+def paired_specs(record: dict) -> list[tuple[str, dict]]:
+    """Name each real check or record run with its expected result."""
+    unguarded = record["unguarded"]
+    no_device = "SKIP: no guarded device: no Vulkan device"
+    tree_skip = "SKIP: TREE_FFMPEG_BIN unset or not found\n"
+    same = "same build as FFMPEG_BIN"
+    spread = [0.2, 0.2, 0.5, 0.8, 1.1, 1.4]
+    rows = (
+        ("same-path", 1, 0, (same,), {"tree": "shipped"}),
+        ("identical-content", 1, 0, (same,), {"tree": "identical"}),
+        ("planted-loss", 1, 12, ("FAIL", "R=1,"), {"sub": [1.0]}),
+        ("half-gain-lost", 1, 12, ("FAIL", "limit=0.8205"), {"sub": [0.821]}),
+        ("below-half-lost", 0, 12, ("PASS", "limit=0.8205"), {"sub": [0.82]}),
+        ("at-limit", 0, 12, ("PASS", "limit=0.75"), {"ratio": 0.5, "sub": [0.75]}),
+        ("above-limit", 1, 12, ("FAIL",), {"ratio": 0.5, "sub": [0.750001]}),
+        ("radv-gain", 0, 12, ("PASS", "recorded=0.883", "rounds=5"), {"ratio": 0.883}),
+        ("tree-unset", 77, 0, (tree_skip,), {"tree": "unset"}),
+        ("tree-missing", 77, 0, (tree_skip,), {"tree": "missing"}),
+        ("no-device-no-tree", 77, 0, (no_device,), {"tree": "unset", "names": []}),
+        ("unguarded-no-tree", 77, 0, ("(#602)",), {"tree": "unset", "names": unguarded}),
+        ("driver-mismatch", 0, 12, ("NOTE:", "driver new", "PASS"), {"driver": "new"}),
+        ("record-unseparated", 1, 12, ("no gain on",), {"make": True, "sub": spread}),
+        ("record-rounds-to-one", 1, 12, ("no gain on",), {"make": True, "sub": [0.9996]}),
+        ("record-same-build", 1, 0, (same,), {"make": True, "tree": "identical"}),
     )
-    gap, se_gap = runner.separation(samples)
-    return expect(
-        gap == tree - sub
-        and math.isclose(se_gap, expected, rel_tol=1e-12)
-        and runner.separated(samples) == accepted,
-        f"{mode}: gap={gap}, se_gap={se_gap}, accepted={runner.separated(samples)}",
-    )
+    return [
+        (name, dict(spec, rc=rc, calls=calls, text=text))
+        for name, rc, calls, text, spec in rows
+    ]
+
+
+def paired_cases(runner: ModuleType, record: dict, folder: Path) -> list[tuple]:
+    """Collect the paired comparison cases, each through main()."""
+    cases = []
+    for name, spec in paired_specs(record):
+        call = partial(paired_case, runner, record, folder, spec)
+        cases.append(("paired-" + name, call, 0, "rc="))
+    call = partial(paired_order_case, runner, record, folder)
+    cases.append(("paired-order", call, 0, "order alternates"))
+    for name, sub in (("pass", 0.641), ("fail", 1.0)):
+        call = partial(paired_load_case, runner, record, folder, 0.641, sub)
+        cases.append(("paired-load-" + name, call, 0, "load leaves verdict"))
+    call = partial(paired_emit_case, runner, record, folder)
+    cases.append(("paired-record-emit", call, 0, "emit"))
+    return cases
 
 
 def budget_margin_case(runner: ModuleType) -> tuple[int, str]:
@@ -390,7 +486,7 @@ def budget_margin_case(runner: ModuleType) -> tuple[int, str]:
 def budget_case(runner: ModuleType, record: dict, mode: str) -> tuple[int, str]:
     """Pin exhausted boundaries and distinguish clamped from stage timeouts."""
     device = runner.Device(0, "canned", "0xabcd")
-    arms = runner.measurement_arms(STUB_FFMPEG, record["workload"])
+    arms = runner.measurement_arms(STUB_FFMPEG, STUB_FFMPEG)
     remaining = {
         "exhausted": -1.0,
         "boundary": 0.0,
@@ -420,17 +516,19 @@ def budget_case(runner: ModuleType, record: dict, mode: str) -> tuple[int, str]:
     prefix = (
         f"mc-gain budget {runner.RUN_BUDGET_S} s exhausted after {elapsed:.3f} s at "
     )
-    expected = prefix + "device 0 canned 0xabcd arm sub32"
+    expected = prefix + "device 0 canned 0xabcd arm tree"
     timeouts = [] if remaining <= 0 else [min(runner.RUN_TIMEOUT_S, remaining)]
     if mode == "unclamped-timeout":
-        expected = f"sub32: failed or missing bench line: {output}"
+        expected = f"tree: failed or missing bench line: {output}"
     return expect(
         message == expected and calls == timeouts,
         f"{mode}: {message!r}, timeouts={calls}",
     )
 
 
-def budget_check_case(runner: ModuleType, record: dict, mode: str) -> tuple[int, str]:
+def budget_check_case(
+    runner: ModuleType, record: dict, folder: Path, mode: str
+) -> tuple[int, str]:
     """Pin check's explicit deadlines and its default budget through every stage."""
     clock = [1000.0]
     calls: list[list[str]] = []
@@ -446,6 +544,7 @@ def budget_check_case(runner: ModuleType, record: dict, mode: str) -> tuple[int,
         return runner.RunResult(1, "Unable to find device with index 1!", "")
 
     default = mode == "check-default-budget"
+    tree = tree_stub(folder)
     kwargs = {} if default else {"deadline": 999.0}
     drivers = None if mode == "check-metadata" else {}
     with (
@@ -455,14 +554,14 @@ def budget_check_case(runner: ModuleType, record: dict, mode: str) -> tuple[int,
     ):
         message = ""
         try:
-            runner.check(STUB_FFMPEG, record, 5, drivers=drivers, **kwargs)
+            runner.check(STUB_FFMPEG, tree, record, 5, drivers=drivers, **kwargs)
         except ValueError as exc:
             message = str(exc)
     context = {
         "check-metadata": "driver metadata vulkaninfo",
         "check-enumeration": "device 0 enumeration",
         "check-default-budget": (
-            f"device 0 {entry['name']} {entry['device_id'].lower()} arm sub32"
+            f"device 0 {entry['name']} {entry['device_id'].lower()} arm tree"
         ),
     }[mode]
     expected = (
@@ -531,23 +630,14 @@ def review_cases(runner: ModuleType, record: dict, folder: Path) -> list[tuple]:
         call = partial(record_main_case, runner, record, folder, mode)
         cases.append(("record-main-" + mode, call, 0, mode))
     cases += link_skip_cases(runner, folder)
-    for mode in (
-        "shared-passthrough-edge",
-        "shared-passthrough",
-        "same-side",
-        "net32-per-prefix",
-        "all-terms",
-    ):
-        cases.append(
-            ("separation-" + mode, partial(separation_case, runner, mode), 0, mode)
-        )
+    cases += paired_cases(runner, record, folder)
     call = partial(budget_margin_case, runner)
     cases.append(("budget-below-meson-timeout", call, 0, "budget below Meson timeout"))
     for mode in ("exhausted", "clamps-timeout", "boundary", "unclamped-timeout"):
         call = partial(budget_case, runner, record, mode)
         cases.append(("budget-" + mode, call, 0, mode))
     for mode in ("check-metadata", "check-enumeration", "check-default-budget"):
-        call = partial(budget_check_case, runner, record, mode)
+        call = partial(budget_check_case, runner, record, folder, mode)
         cases.append(("budget-" + mode, call, 0, mode))
     cases.append(
         ("budget-main", partial(budget_main_case, runner), 0, "budget main returns 1")

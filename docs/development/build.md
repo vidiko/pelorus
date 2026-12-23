@@ -340,7 +340,8 @@ and the replay then fails unless `NVENC_SMOKE_SKIP` (SEI smoke),
 `DOC_RECIPES_SKIP` (documented zero-copy recipes,
 [ADR-0240](../adr/0240-doc-recipes-run-verbatim.md)) and
 `MC_GAIN_SKIP` (mc subgroup gain check,
-[ADR-0256](../adr/0256-mc-sad-gain-wall-time-threshold.md))
+[ADR-0256](../adr/0256-mc-sad-gain-wall-time-threshold.md),
+[ADR-0264](../adr/0264-mc-gain-paired-comparison.md))
 name the reason each smoke prints, so a GPU host whose driver or device went
 missing cannot pass by accident
 ([ADR-0189](../adr/0189-named-nvenc-smoke-skip.md)). On a machine without an
@@ -357,17 +358,27 @@ NVENC_SMOKE_SKIP="Cannot load libcuda.so.1" \
   FFMPEG_REPO=/absolute/path/to/ffmpeg ./test/build-and-run.sh
 ```
 
-The Meson `mc-gain` test runs serially (`meson.build`) to keep other GPU tests
-from distorting its wall-time arms. Its runner requires explicit device-list
-end markers and errors at the eight-index cap. A known driver mismatch returns
-`SKIP: inconclusive` before measurement; the normal `no guarded device` allowance
-does not cover it. Re-record with `--make-record --tree-ffmpeg BIN` after a driver
-or workload change. Replace matching device entries with the emitted lines;
-after a workload change, replace the whole `devices` list because old entries
-are bound to the old workload. Entries include `workload_sha256` and require
-bsize=8/32; the command validates rounded JSON lines and fails if none are emitted
-([ADR-0256](../adr/0256-mc-sad-gain-wall-time-threshold.md),
-`ffmpeg-patches/test/mc-gain-smoke.py --self-test`).
+The mc gain check times two builds of the same stack in the same rounds: the
+shipped one and one whose `pelorus_mc` shader reduces through the barrier tree
+([ADR-0264](../adr/0264-mc-gain-paired-comparison.md)). The replay builds the
+second binary itself, then links the shipped one again and requires it to be
+byte-identical. To run the check by hand, set `FFMPEG_BIN` to the shipped binary
+and `TREE_FFMPEG_BIN` to the tree binary. Generate the tree shader with
+`ffmpeg-patches/test/mc-gain-smoke.py --tree-shader IN OUT`, put it in place of
+`libavfilter/vulkan/pelorus_mc.comp.glsl` in a patched FFmpeg tree and run
+`make ffmpeg` there. On a host with a recorded device, an unset
+`TREE_FFMPEG_BIN` exits 77 with its own reason, which the
+`no guarded device` allowance does not cover. Two identical files are an error.
+
+A driver that differs from the record prints a note, and the check still
+measures. Re-record with `--make-record --tree-ffmpeg BIN` after a workload
+change or a deliberate change of the reduction's speed. Replace matching device
+entries with the emitted lines; after a workload change, replace the whole
+`devices` list, because every entry carries its `workload_sha256`. The command
+validates each emitted line and fails if none are emitted. The Meson `mc-gain`
+test runs serially (`meson.build`) to keep other GPU tests off the device.
+`ffmpeg-patches/test/mc-gain-smoke.py --self-test` covers these rules without a
+GPU.
 
 ### Windows replay (MSYS2 UCRT64)
 

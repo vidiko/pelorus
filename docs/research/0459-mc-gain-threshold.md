@@ -87,3 +87,50 @@ Check mode owns one monotonic `RUN_BUDGET_S = 540` deadline for driver metadata,
 - Measurements dated 2026-11-12 from the commands above and FFmpeg n9.0.2 log strings; baseline `origin/master` `5f2adde`.
 - `ffmpeg-patches/files/vulkan/pelorus_mc.comp.glsl`, `scripts/check-mc-sad-reduction.py` (#548), `ffmpeg-patches/test/mc-gain-smoke.py --self-test`.
 - [Bench results v0.19](../development/bench-results.md), [ADR-0189](../adr/0189-named-nvenc-smoke-skip.md), [ADR-0256](../adr/0256-mc-sad-gain-wall-time-threshold.md).
+
+## 2026-12-23: paired comparison with a barrier-tree build
+
+**Decision:** [ADR-0264](../adr/0264-mc-gain-paired-comparison.md), issue #693. This section describes the check in the tree; the sections above describe the method of 2026-11-12 (ADR-0256).
+
+### Method
+
+The shipped build and a barrier-tree build of the same stack are timed in the same rounds. Each guarded device runs one discarded warm-up per binary, then 15 rounds (bounded to 5–50). A round runs `pelorus_mc_vulkan=bsize=8` once with each binary, in alternating order, on 64 frames of `testsrc2=size=1280x720:rate=30`. The statistic is the median over the rounds of `rtime(subgroup) / rtime(tree)`, with `se = 1.2533 × 1.4826 × MAD / sqrt(n)` of the per-round ratios. A device passes at or below `(1 + ratio) / 2`.
+
+### Measurements
+
+Taken on 2026-12-23 at a host load of mostly 21 to 33, with 48 rounds per device and two runs of each binary per round (96 pairs), on the FFmpeg `n9.1` build of the stack. These numbers are those of the ADR-0264 tables.
+
+| Device | Median ratio | Range of single pairs | Tree against tree | Limit |
+| --- | --- | --- | --- | --- |
+| NVIDIA GeForce RTX 4090 | 0.641 | 0.557 to 0.869 | 0.882 to 1.134 | 0.82 |
+| AMD Ryzen 9 9950X3D iGPU (RADV) | 0.883 | 0.841 to 0.935 | 0.955 to 1.047 | 0.94 |
+
+False results at these limits, from 100,000 resampled checks per setting:
+
+| Device | Rounds | Subgroup build fails | Tree build passes |
+| --- | --- | --- | --- |
+| NVIDIA GeForce RTX 4090 | 5 | 9 | 0 |
+| NVIDIA GeForce RTX 4090 | 9 | 0 | 0 |
+| NVIDIA GeForce RTX 4090 | 15 | 0 | 0 |
+| AMD Ryzen 9 9950X3D iGPU (RADV) | 5, 9 and 15 | 0 | 0 |
+
+Resampling assumes independent rounds, so these counts do not cover a load pattern that the 48 rounds did not contain.
+
+### Commands
+
+`ffmpeg-patches/test/build-and-run.sh` builds both binaries and runs the check. By hand, with a second patched FFmpeg tree for the tree build:
+
+```bash
+python3 -I ffmpeg-patches/test/mc-gain-smoke.py --tree-shader \
+  ffmpeg-patches/files/vulkan/pelorus_mc.comp.glsl \
+  /absolute/path/to/ffmpeg-tree/libavfilter/vulkan/pelorus_mc.comp.glsl
+make -C /absolute/path/to/ffmpeg-tree ffmpeg
+FFMPEG_BIN=/absolute/path/to/subgroup/ffmpeg \
+  TREE_FFMPEG_BIN=/absolute/path/to/ffmpeg-tree/ffmpeg \
+  python3 -I ffmpeg-patches/test/mc-gain-smoke.py
+FFMPEG_BIN=/absolute/path/to/subgroup/ffmpeg \
+  python3 -I ffmpeg-patches/test/mc-gain-smoke.py --make-record \
+  --tree-ffmpeg /absolute/path/to/ffmpeg-tree/ffmpeg
+```
+
+`--make-record` emits one entry per device with a three-decimal `ratio`. It refuses a gain within two standard errors of 1 and a ratio that rounds to 1 or more, and returns 1 when no entry remains. `mc-gain-smoke.py --self-test` covers the limit, the pairing and these refusals with a stub FFmpeg.

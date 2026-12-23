@@ -1146,8 +1146,9 @@ if build_machine.system() != 'windows'
        suite: 'fast')
 endif
 
-# The mc subgroup gain uses a per-device wall-time ratio record (ADR-0256).
-# Self-tests use a stub; the hardware smoke skips when FFMPEG_BIN is unset.
+# The mc subgroup gain is timed against a barrier-tree build, with one recorded
+# ratio per device (ADR-0256, ADR-0264). Self-tests use a stub; the hardware
+# smoke skips when FFMPEG_BIN or, on a recorded device, TREE_FFMPEG_BIN is unset.
 test('mc-gain-self-test',
      python_prog,
      args: ['-I', meson.project_source_root() / 'ffmpeg-patches' / 'test' / 'mc-gain-smoke.py',

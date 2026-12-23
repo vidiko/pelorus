@@ -43,7 +43,7 @@
 #   MC_GAIN_SKIP  fixed text the mc subgroup gain smoke's SKIP line must
 #                contain for its skip (exit 77) to pass, e.g.
 #                "no guarded device"; unset, a skip fails the
-#                replay (optional, ADR-0189, ADR-0256)
+#                replay (optional, ADR-0189, ADR-0256, ADR-0264)
 #   KEYFRAME_SMOKE_SKIP  fixed text the Vulkan forced-keyframe smoke's SKIP
 #                line must contain for its skip (exit 77) to pass, e.g.
 #                "no Vulkan device with HEVC video"; unset, a skip fails the
@@ -88,6 +88,7 @@ PRIVATE_PREFIX=""
 FFMPEG_PREFIX=""
 LOG_DIR=""
 SERIES_ROOT=""
+MC_TREE_DIR=""
 OWNED_WORKTREE=""
 CALLER_WORKTREE=0
 
@@ -132,7 +133,8 @@ cleanup() {
     fi
 
     for owned_dir in \
-        "$PELORUS_BUILD" "$PRIVATE_PREFIX" "$FFMPEG_PREFIX" "$LOG_DIR" "$SERIES_ROOT"; do
+        "$PELORUS_BUILD" "$PRIVATE_PREFIX" "$FFMPEG_PREFIX" "$LOG_DIR" "$SERIES_ROOT" \
+        "$MC_TREE_DIR"; do
         if [[ -n "$RUN_ROOT" && "$owned_dir" == "$RUN_ROOT/"* ]]; then
             if ! rm -rf -- "$owned_dir"; then
                 echo "WARNING: could not remove owned path: $owned_dir" >&2
@@ -198,6 +200,7 @@ PRIVATE_PREFIX="$RUN_ROOT/prefix"
 FFMPEG_PREFIX="$RUN_ROOT/ffmpeg-prefix"
 LOG_DIR="$RUN_ROOT/logs"
 SERIES_ROOT="$RUN_ROOT/ffmpeg-series"
+MC_TREE_DIR="$RUN_ROOT/mc-tree"
 mkdir "$LOG_DIR"
 if (( ! CALLER_WORKTREE )); then
     WORKTREE="$RUN_ROOT/ffmpeg"
@@ -335,6 +338,11 @@ configure_ffmpeg() (
         echo "enabling libdav1d $(pkg-config --modversion dav1d)"
         configure_extra+=(--enable-libdav1d)
     fi
+    # GNU ld stamps the link time into a PE image; a zero stamp keeps a relink
+    # byte-identical, which the mc gain tree build requires (ADR-0264).
+    if (( IS_WINDOWS )); then
+        configure_extra+=('--extra-ldflags=-Wl,--no-insert-timestamp')
+    fi
     exec ./configure \
         --prefix="$FFMPEG_PREFIX" \
         --libdir="$FFMPEG_PREFIX/lib" \
@@ -374,6 +382,32 @@ verify_static_avfilter_consumer() {
 
     build_static_consumer "$HERE/static-libavfilter-consumer.c" "$consumer"
     "$consumer"
+}
+
+# build_mc_tree_ffmpeg: links ffmpeg with the barrier-tree mc shader into
+# $MC_TREE_DIR, then restores the shipped shader and links again. Returns 0 with
+# $FFMPEG_EXE byte-identical to the binary it replaced, 1 on any failure.
+build_mc_tree_ffmpeg() {
+    local shader="$WORKTREE/libavfilter/vulkan/pelorus_mc.comp.glsl"
+    local exe="${FFMPEG_EXE##*/}"
+    local saved_shader="$MC_TREE_DIR/pelorus_mc.comp.glsl"
+    local shipped="$MC_TREE_DIR/shipped-$exe"
+
+    mkdir "$MC_TREE_DIR" || return 1
+    cp -- "$FFMPEG_EXE" "$shipped" || return 1
+    cp -- "$shader" "$saved_shader" || return 1
+    "$HERE/mc-gain-smoke.py" --tree-shader "$saved_shader" "$shader" || return 1
+    run_logged "link ffmpeg with the mc barrier tree" "$LOG_DIR/ffmpeg-mc-tree.log" \
+        make -C "$WORKTREE" -j"$JOBS" "$exe" || return 1
+    mv -- "$FFMPEG_EXE" "$MC_TREE_DIR/$exe" || return 1
+    # A plain copy gives the shader a new mtime, so make rebuilds from it.
+    cp -- "$saved_shader" "$shader" || return 1
+    run_logged "relink the shipped ffmpeg" "$LOG_DIR/ffmpeg-mc-restore.log" \
+        make -C "$WORKTREE" -j"$JOBS" "$exe" || return 1
+    if ! cmp -- "$FFMPEG_EXE" "$shipped"; then
+        echo "ERROR: relinked ffmpeg differs from the shipped binary" >&2
+        return 1
+    fi
 }
 
 run_logged "apply the shared series and the Pelorus stack" \
@@ -591,16 +625,20 @@ if ! "$HERE/named-skip.sh" "doc zero-copy recipes smoke" "$doc_recipes_status" \
     exit 1
 fi
 
-# GPU smoke: mc subgroup gain on recorded devices (ADR-0256).
+# GPU smoke: mc subgroup gain on recorded devices, timed against a barrier-tree
+# build of the same stack (ADR-0256, ADR-0264).
 # Only a named reason permits exit 77 (ADR-0189).
+build_mc_tree_ffmpeg
 echo "== mc subgroup gain =="
 mc_gain_status=0
-FFMPEG_BIN="$FFMPEG_EXE" "$HERE/mc-gain-smoke.py" 2>&1 | tee "$LOG_DIR/mc-gain.log" ||
+FFMPEG_BIN="$FFMPEG_EXE" TREE_FFMPEG_BIN="$MC_TREE_DIR/${FFMPEG_EXE##*/}" \
+    "$HERE/mc-gain-smoke.py" 2>&1 | tee "$LOG_DIR/mc-gain.log" ||
     mc_gain_status=$? # pipefail: the smoke's status, tee exits 0
 if ! "$HERE/named-skip.sh" "mc subgroup gain smoke" "$mc_gain_status" \
     "$LOG_DIR/mc-gain.log" "${MC_GAIN_SKIP:-}"; then
     echo "ERROR: this run removes its logs, so rerun test/mc-gain-smoke.py" \
-        "with FFMPEG_BIN; on a host with no guarded device set MC_GAIN_SKIP" \
+        "with FFMPEG_BIN and TREE_FFMPEG_BIN; on a host with no guarded device" \
+        "set MC_GAIN_SKIP" \
         "to the reason it prints" >&2
     exit 1
 fi

@@ -113,17 +113,20 @@ grain-free reconstruction, strips FGC SEI, rejects missing filters):
 skip named by `GRAIN_SCORE_SMOKE_SKIP` (ADR-0207).
 Grain score AV1 smoke `test/grain-score-av1-smoke.sh` (#368: AV1
 via libdav1d, ADR-0212): skip named by `GRAIN_SCORE_AV1_SMOKE_SKIP`.
-Mc gain smoke `test/mc-gain-smoke.py` (#459: wall-time ratio R = bsize 8
-net / bsize 32 net vs per-device `test/mc-gain-record.json`; R above
-subgroup/tree midpoint = fail; inside 2 SE, below stale bound or driver
-differs from record = exit 77 `SKIP: inconclusive`; unrecorded device =
-`SKIP: no guarded device`
-line, exit 77 only when no device guarded; no `FFMPEG_BIN` = exit 77;
-stub-FFmpeg decision self-test `test/mc-gain-self-test.py`): skip named
-by `MC_GAIN_SKIP` (ADR-0256). Driver or workload change -> regenerate
-record lines with `--make-record --tree-ffmpeg`; never hand-edit
-ratios. Shader change -> run smoke against existing record first; fail
-= lost gain: fix shader, never re-record to pass.
+Mc gain smoke `test/mc-gain-smoke.py` (#459, #693: median over rounds of
+bsize=8 `rtime` shipped build / barrier-tree build, `FFMPEG_BIN` /
+`TREE_FFMPEG_BIN`, vs per-device `test/mc-gain-record.json`; above
+`(1 + ratio) / 2` = fail; driver differs from record = note, still measures;
+unrecorded device = `SKIP: no guarded device` line, exit 77 only when no
+device guarded; no `FFMPEG_BIN`, or guarded device without `TREE_FFMPEG_BIN`
+= exit 77; identical binaries = exit 1; stub-FFmpeg decision self-test
+`test/mc-gain-self-test.py`): skip named by `MC_GAIN_SKIP` (ADR-0256,
+ADR-0264). `build-and-run.sh` builds the tree binary, restores the shipped
+shader, relinks and requires a byte-identical shipped binary. Driver change ->
+nothing to re-record; workload change -> regenerate record lines with
+`--make-record --tree-ffmpeg`; never hand-edit ratios. Shader change -> run
+smoke against existing record first; fail = lost gain: fix shader, never
+re-record to pass.
 
 ## Invariant 12: Patch 0023, QSV `udu_sei` budget
 

@@ -4,22 +4,24 @@
 """Guard the mc subgroup SAD gain on devices with a measured record.
 
 The structural SAD check protects the reduction's shape, while this smoke
-checks its wall time against the former barrier tree (ADR-0256).
-It subtracts a passthrough median from each mc median, then divides the
-reduction-bound bsize=8 time by the fetch-bound bsize=32 time.
-A device passes at or below the midpoint of its recorded subgroup and tree ratios.
-A two-standard-error band or an implausibly low ratio is inconclusive.
+checks its wall time against a barrier-tree build of the same stack (ADR-0264).
+Each round times bsize=8 once with the shipped binary (FFMPEG_BIN) and once
+with the tree binary (TREE_FFMPEG_BIN), in alternating order.
+The result is the median of the per-round subgroup / tree wall-time ratios.
+A device passes at or below the midpoint of 1 and its recorded ratio.
 Only devices matched by their FFmpeg name and PCI identifier are guarded.
-Exit 77 names absent or inconclusive coverage; skips need a reason (ADR-0189).
+Exit 77 names absent coverage; skips need a reason (ADR-0189).
 The self-test uses canned data and a Python FFmpeg stub without a GPU.
-Record and tree-shader modes reproduce the comparison with two builds.
-Driver changes require a new record; this is not the broader GPU perf epic.
+Record and tree-shader modes reproduce the record from the two builds.
+A driver that differs from the record is noted and measured, because the
+tree side is measured in the same run.
 """
 
 from __future__ import annotations
 
 import argparse
 from datetime import date
+import filecmp
 import hashlib
 import importlib
 import json
@@ -45,6 +47,7 @@ validate_shader_source = _shader.validate_shader_source
 PROBE_TIMEOUT_S, RUN_TIMEOUT_S = 60, 120
 RUN_BUDGET_S = 540
 MAX_DEVICES = 8
+TREE_SKIP = "SKIP: TREE_FFMPEG_BIN unset or not found"
 NO_DEVICE_MARKERS = (
     "No devices found: VK_SUCCESS!",
     "Instance creation failure: VK_ERROR_INCOMPATIBLE_DRIVER",
@@ -98,8 +101,7 @@ def entry_schema(kind: str) -> dict[str, type]:
         measured=str,
         runs=int,
         workload_sha256=str,
-        ratio_subgroup=float,
-        ratio_tree=float,
+        ratio=float,
     )
     schema.update(extra if kind == "devices" else dict(reason=str))
     return schema
@@ -110,8 +112,8 @@ def validate_record(record: dict, *, require_workload_match: bool) -> dict:
     fields(
         record, dict(schema_version=int, workload=dict, devices=list, unguarded=list)
     )
-    if record["schema_version"] != 1:
-        raise ValueError("schema_version must be 1")
+    if record["schema_version"] != 2:
+        raise ValueError("schema_version must be 2")
     validate_workload(record["workload"])
     seen: set[tuple[str, str]] = set()
     for kind in ("devices", "unguarded"):
@@ -138,16 +140,13 @@ def validate_record(record: dict, *, require_workload_match: bool) -> dict:
 
 
 def validate_workload(w: dict) -> None:
-    """Require a positive source workload with the exact net8/net32 block sizes."""
+    """Require a positive source workload with the reduction-bound block size."""
     schema = dict(source=str, size=str)
-    schema.update(
-        dict.fromkeys(("rate", "frames", "reduction_bsize", "fetch_bsize"), int)
-    )
+    schema.update(dict.fromkeys(("rate", "frames", "reduction_bsize"), int))
     fields(w, schema)
     if w["source"] != "testsrc2" or not re.fullmatch(r"[1-9]\d*x[1-9]\d*", w["size"]):
         raise ValueError("invalid workload source or size")
-    small, big = w["reduction_bsize"], w["fetch_bsize"]
-    if not (w["rate"] > 0 and w["frames"] > 0 and small == 8 and big == 32):
+    if not (w["rate"] > 0 and w["frames"] > 0 and w["reduction_bsize"] == 8):
         raise ValueError("invalid workload bounds")
 
 
@@ -163,9 +162,8 @@ def validate_entry(entry: dict, kind: str) -> None:
         if not re.search(r"#\d+", entry["reason"]):
             raise ValueError("unguarded reason must name #N")
         return
-    sub, tree = entry["ratio_subgroup"], entry["ratio_tree"]
-    if not (math.isfinite(sub) and math.isfinite(tree) and 0 < sub < tree):
-        raise ValueError("ratio_tree must exceed positive ratio_subgroup")
+    if not (math.isfinite(entry["ratio"]) and 0 < entry["ratio"] < 1):
+        raise ValueError("ratio must lie between 0 and 1")
     if entry["runs"] < 5 or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", entry["measured"]):
         raise ValueError("invalid runs or measured date")
     date.fromisoformat(entry["measured"])
@@ -244,10 +242,12 @@ def enumerate_devices(
     )
 
 
-def chain(bsize: int | None) -> str:
-    """Build the upload, optional mc, and download chain."""
-    mc = f",pelorus_mc_vulkan=bsize={bsize}" if bsize is not None else ""
-    return f"format=yuv420p,hwupload{mc},hwdownload,format=yuv420p"
+def chain(bsize: int) -> str:
+    """Build the upload, mc, and download chain."""
+    return (
+        f"format=yuv420p,hwupload,pelorus_mc_vulkan=bsize={bsize},"
+        "hwdownload,format=yuv420p"
+    )
 
 
 def bench_time(result: RunResult, arm: str, device: Device) -> float:
@@ -260,7 +260,7 @@ def bench_time(result: RunResult, arm: str, device: Device) -> float:
     if result.returncode or match is None:
         raise ValueError(f"{arm}: failed or missing bench line: {result.stdout[-400:]}")
     value = float(match[1])
-    if not math.isfinite(value):
+    if not (math.isfinite(value) and value > 0):
         raise ValueError(f"{arm}: invalid bench time: {result.stdout[-400:]}")
     return value
 
@@ -273,18 +273,18 @@ def measure(
     env: dict | None = None,
     deadline: float | None = None,
 ) -> dict:
-    """Discard one warm-up per arm and alternate arm order in bounded rounds."""
+    """Discard one warm-up per binary and alternate their order in bounded rounds."""
     samples: dict[str, list[float]] = {arm[0]: [] for arm in arms}
     for round_index in range(-1, runs):
         order = arms if round_index % 2 == 0 else arms[::-1]
-        for label, binary, bsize in order:
+        for label, binary in order:
             source = f"testsrc2=size={w['size']}:rate={w['rate']}"
             args = (
                 "-hide_banner -nostdin -benchmark -v verbose "
                 f"-init_hw_device vulkan=vk:{dev.index} "
                 f"-filter_hw_device vk -f lavfi -i {source} -frames:v {w['frames']}"
             ).split()
-            args += ["-vf", chain(bsize), "-f", "null", "-"]
+            args += ["-vf", chain(w["reduction_bsize"]), "-f", "null", "-"]
             value = bench_time(
                 run_stage(
                     ffmpeg_argv(binary) + args,
@@ -308,109 +308,110 @@ def stats(values: list[float]) -> tuple[float, float, float]:
     return median, sigma, 1.2533 * sigma / math.sqrt(len(values))
 
 
-def ratio_terms(samples: dict, prefix: str) -> tuple[float, float, float, float, float]:
-    """Share the medians, positive net times, and errors used by both deltas."""
-    medp, _, sep = stats(samples["passthrough"])
-    med8, _, se8 = stats(samples[prefix + "8"])
-    med32, _, se32 = stats(samples[prefix + "32"])
-    net8, net32 = med8 - medp, med32 - medp
-    if net8 <= 0 or net32 <= 0:
-        raise ValueError("non-positive net time")
-    return net8 / net32, net32, se8, se32, sep
+def paired_ratio(samples: dict) -> tuple[float, float]:
+    """Return the median per-round subgroup / tree ratio and its standard error."""
+    ratios = [sub / tree for sub, tree in zip(samples["sub"], samples["tree"])]
+    median, _, se = stats(ratios)
+    return median, se
 
 
-def ratio(samples: dict, prefix: str = "sub") -> tuple[float, float]:
-    """Propagate se_R with shared passthrough derivative (R-1)/net32."""
-    r, net32, se8, se32, sep = ratio_terms(samples, prefix)
-    se = math.sqrt(se8**2 + r**2 * se32**2 + (r - 1) ** 2 * sep**2) / net32
-    return r, se
-
-
-def decide(r: float, se: float, entry: dict) -> tuple[int, str]:
-    """Classify stale and noisy results before applying the recorded midpoint."""
-    sub, tree = entry["ratio_subgroup"], entry["ratio_tree"]
-    mid, gap = (sub + tree) / 2, tree - sub
-    name = f"{entry['name']} {entry['device_id']}"
-    if r < sub - gap:
-        message = (
-            f"SKIP: inconclusive: {name}: stale record: ratio {r:.6g} "
-            "below the recorded range; driver or workload changed, "
-            "re-record with --make-record"
-        )
-        return 77, message
-    if abs(r - mid) < 2 * se:
-        message = f"SKIP: inconclusive: {name}: noisy: R={r:.6g}, se_R={se:.6g}, mid={mid:.6g}"
-        return 77, message
-    if r <= mid:
-        return 0, f"PASS: {name}: R={r:.6g} +- {se:.6g}, mid={mid:.6g}"
+def judge(samples: dict, entry: dict) -> tuple[int, str]:
+    """Return 0 at or below the midpoint of 1 and the recorded ratio, else 1."""
+    median, se = paired_ratio(samples)
+    limit = (1 + entry["ratio"]) / 2
+    detail = (
+        f"{entry['name']} {entry['device_id']}: R={median:.6g}, se={se:.6g}, "
+        f"limit={limit:.6g}, recorded={entry['ratio']}, rounds={len(samples['sub'])}"
+    )
+    if median <= limit:
+        return 0, f"PASS: {detail}"
     message = (
-        f"FAIL: {name}: R={r:.6g} +- {se:.6g}, mid={mid:.6g}; "
-        f"record subgroup={sub}, tree={tree}, driver={entry['driver']}, "
-        f"date={entry['measured']}; ADR-0256: block_sad lost its subgroup gain, "
-        "or the driver changed (rerun on an idle device; "
-        "re-record after a driver change)"
+        f"FAIL: {detail}; record driver={entry['driver']}, "
+        f"date={entry['measured']}; ADR-0264: block_sad lost at least half of "
+        "its recorded subgroup gain"
     )
     return 1, message
 
 
-def judge(samples: dict, entry: dict) -> tuple[int, str]:
-    """Classify a guarded device, including non-positive net measurements."""
-    try:
-        return decide(*ratio(samples), entry)
-    except ValueError as exc:
-        return 77, f"SKIP: inconclusive: {entry['name']} {entry['device_id']}: {exc}"
-
-
 def summarize(results: list[tuple[int, str]]) -> tuple[int, str]:
-    """Let failures dominate and print inconclusive skips last for named-skip."""
+    """Let failures dominate, then passes; only unguarded devices give 77."""
     codes = [code for code, _ in results]
-    code = 1 if 1 in codes else (0 if 0 in codes and 77 not in codes else 77)
-    ordered = [text for rc, text in results if rc != 77] + [
-        text for rc, text in results if rc == 77
-    ]
-    return code, "\n".join(ordered)
+    code = 1 if 1 in codes else (0 if 0 in codes else 77)
+    return code, "\n".join(text for _, text in results)
+
+
+def refuse_same_build(binary: Path, tree: Path) -> None:
+    """Refuse a tree binary that is the shipped binary under either test."""
+    if os.path.samefile(binary, tree) or filecmp.cmp(binary, tree, shallow=False):
+        raise ValueError(
+            f"error: TREE_FFMPEG_BIN is the same build as FFMPEG_BIN: {tree}; "
+            "a build compared with itself proves nothing"
+        )
+
+
+def measurement_arms(binary: Path, tree: Path) -> tuple:
+    """Label the two builds for check and record modes."""
+    return (("sub", binary), ("tree", tree))
+
+
+def driver_note(device: Device, entry: dict, current: str) -> str:
+    """Return a note line naming both drivers when a known driver differs."""
+    if current in ("unknown", entry["driver"]):
+        return ""
+    return (
+        f"NOTE: {device.name} {device.device_id}: driver {current} differs from "
+        f"recorded {entry['driver']}; measuring against the tree build\n"
+    )
+
+
+def check_device(
+    device: Device,
+    rec: dict,
+    arms: tuple,
+    runs: int,
+    env: dict | None,
+    drivers: dict[tuple[str, str], str],
+    deadline: float,
+) -> tuple[int, str]:
+    """Return 78 for an unguarded device, otherwise its measured verdict."""
+    entry = matching_entry(rec["devices"], device)
+    if entry is None:
+        missing = matching_entry(rec["unguarded"], device)
+        reason = missing["reason"] if missing else "no record"
+        message = (
+            f"SKIP: no guarded device: {device.name} {device.device_id}: {reason}"
+        )
+        return 78, message
+    note = driver_note(device, entry, drivers.get(device[1:], "unknown"))
+    samples = measure(device, rec["workload"], arms, runs, env, deadline)
+    code, message = judge(samples, entry)
+    return code, note + message
 
 
 def check(
     binary: Path,
+    tree: Path | None,
     rec: dict,
     runs: int,
     env: dict | None = None,
     drivers: dict[tuple[str, str], str] | None = None,
     deadline: float | None = None,
 ) -> tuple[int, str]:
-    """Measure guarded devices only after checking known driver metadata."""
+    """Enumerate first, so only a host with a guarded device needs a tree build."""
     if deadline is None:
         deadline = time.monotonic() + RUN_BUDGET_S
     if drivers is None:
         drivers = driver_map(deadline)
-    results = []
-    for device in enumerate_devices(binary, env, deadline):
-        entry = matching_entry(rec["devices"], device)
-        if entry is None:
-            missing = matching_entry(rec["unguarded"], device)
-            reason = missing["reason"] if missing else "no record"
-            results.append(
-                (
-                    78,
-                    f"SKIP: no guarded device: {device.name} {device.device_id}: {reason}",
-                )
-            )
-            continue
-        current = drivers.get(device[1:], "unknown")
-        if current != "unknown" and current != entry["driver"]:
-            results.append(
-                (
-                    77,
-                    f"SKIP: inconclusive: {device.name} {device.device_id}: stale record: "
-                    f"driver {current} differs from recorded {entry['driver']}; "
-                    "re-record with --make-record",
-                )
-            )
-            continue
-        w = rec["workload"]
-        arms = measurement_arms(binary, w)
-        results.append(judge(measure(device, w, arms, runs, env, deadline), entry))
+    devices = enumerate_devices(binary, env, deadline)
+    if tree is not None:
+        refuse_same_build(binary, tree)
+    elif any(matching_entry(rec["devices"], device) for device in devices):
+        return 77, TREE_SKIP
+    arms = measurement_arms(binary, tree)
+    results = [
+        check_device(device, rec, arms, runs, env, drivers, deadline)
+        for device in devices
+    ]
     return summarize(results or [(78, "SKIP: no guarded device: no Vulkan device")])
 
 
@@ -418,17 +419,6 @@ def matching_entry(entries: list[dict], device: Device) -> dict | None:
     """Match the FFmpeg name and case-normalized PCI identifier together."""
     return next(
         (e for e in entries if (e["name"], e["device_id"].lower()) == device[1:]), None
-    )
-
-
-def measurement_arms(binary: Path, w: dict, prefix: str = "sub") -> tuple:
-    """Share the same passthrough and bsize arms between check and record modes."""
-    sizes = (None, w["reduction_bsize"], w["fetch_bsize"])
-    return tuple(
-        (
-            (label, binary, size)
-            for label, size in zip(("passthrough", prefix + "8", prefix + "32"), sizes)
-        )
     )
 
 
@@ -463,56 +453,38 @@ def parse_drivers(text: str) -> dict[tuple[str, str], str]:
     return drivers
 
 
-def separation(samples: dict) -> tuple[float, float]:
-    """Propagate the ratio gap with its shared passthrough covariance."""
-    rs, ns, e8s, e32s, sep = ratio_terms(samples, "sub")
-    rt, nt, e8t, e32t, _ = ratio_terms(samples, "tree")
-    variance = (
-        (e8s / ns) ** 2
-        + (rs * e32s / ns) ** 2
-        + (e8t / nt) ** 2
-        + (rt * e32t / nt) ** 2
-        + ((rt - 1) / nt - (rs - 1) / ns) ** 2 * sep**2
+def record_line(
+    device: Device, driver: str, workload: dict, runs: int, ratio: float
+) -> str | None:
+    """Return the validated JSON entry line with a three-decimal ratio, or None."""
+    entry = dict(
+        name=device.name,
+        device_id=device.device_id,
+        driver=driver,
+        measured=time.strftime("%Y-%m-%d"),
+        runs=runs,
+        workload_sha256=workload_fingerprint(workload),
     )
-    return rt - rs, math.sqrt(variance)
-
-
-def separated(samples: dict) -> bool:
-    """Require the gain to exceed twice the standard error of the gap."""
-    gap, se_gap = separation(samples)
-    return gap > 2 * se_gap
+    line = f'{json.dumps(entry)[:-1]}, "ratio": {ratio:.3f}}}'
+    try:
+        printed = json.loads(line)
+        fields(printed, entry_schema("devices"))
+        validate_entry(printed, "devices")
+    except ValueError:
+        return None
+    return line
 
 
 def make_record(binary: Path, tree: Path, workload: dict, runs: int) -> int:
-    """Count emitted entries whose separated ratios validate after rounding."""
+    """Count emitted entries whose gain is separated from 1 and still below it."""
     drivers = driver_map()
     emitted = 0
     for device in enumerate_devices(binary):
-        arms = (
-            measurement_arms(binary, workload)
-            + measurement_arms(tree, workload, "tree")[1:]
-        )
-        samples = measure(device, workload, arms, runs)
-        sub, _ = ratio(samples)
-        old, _ = ratio(samples, "tree")
-        entry = dict(
-            name=device.name,
-            device_id=device.device_id,
-            driver=drivers.get(device[1:], "unknown"),
-            measured=time.strftime("%Y-%m-%d"),
-            runs=runs,
-            workload_sha256=workload_fingerprint(workload),
-        )
-        metadata = json.dumps(entry)[:-1]
-        line = f'{metadata}, "ratio_subgroup": {sub:.3f}, "ratio_tree": {old:.3f}}}'
-        valid = True
-        try:
-            printed = json.loads(line)
-            fields(printed, entry_schema("devices"))
-            validate_entry(printed, "devices")
-        except ValueError:
-            valid = False
-        if not separated(samples) or not valid:
+        samples = measure(device, workload, measurement_arms(binary, tree), runs)
+        ratio, se = paired_ratio(samples)
+        driver = drivers.get(device[1:], "unknown")
+        line = record_line(device, driver, workload, runs, ratio)
+        if line is None or not 1 - ratio > 2 * se:
             message = (
                 f"no gain on {device.name} {device.device_id}: "
                 "add an unguarded entry naming an issue"
@@ -557,6 +529,7 @@ def record_mode(binary: Path, tree_value: str, workload: dict, runs: int) -> int
     tree = resolve_ffmpeg_bin(tree_value)
     if tree is None:
         raise ValueError("tree FFmpeg not found")
+    refuse_same_build(binary, tree)
     if not make_record(binary, tree, workload, runs):
         print("no device entries emitted", file=sys.stderr)
         return 1
@@ -595,7 +568,9 @@ def main() -> int:
             return 77
         if args.make_record:
             return record_mode(binary, args.tree_ffmpeg, record["workload"], args.runs)
-        code, message = check(binary, record, args.runs)
+        tree_value = os.environ.get("TREE_FFMPEG_BIN", "")
+        tree = resolve_ffmpeg_bin(tree_value) if tree_value else None
+        code, message = check(binary, tree, record, args.runs)
         print(message)
         return code
     except (OSError, ValueError) as exc:

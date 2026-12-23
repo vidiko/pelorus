@@ -847,17 +847,16 @@ win. **Measured, the picture is narrower than that headline:**
 
 The gain is guarded by the mechanism (#548) and, on recorded devices, by wall
 time: `ffmpeg-patches/test/mc-gain-smoke.py`
-([ADR-0256](../adr/0256-mc-sad-gain-wall-time-threshold.md)). The static check
+([ADR-0264](../adr/0264-mc-gain-paired-comparison.md)). The static check
 `scripts/check-mc-sad-reduction.py` refuses a `block_sad` without exactly one
 `subgroupAdd`, with more than two `barrier()` calls or with a stride-halving loop,
 and requires `OpGroupNonUniformFAdd` in the compiled SPIR-V. The wall-time check
-compares the passthrough-subtracted bsize=8 / bsize=32 ratio with the recorded
-subgroup/tree midpoint. Each entry's `workload_sha256` binds those ratios to
-the record workload; the runner requires exactly bsize=8/32, and a known driver
-mismatch is inconclusive before timing. The runner's `--self-test` verifies
-shared-passthrough uncertainty, explicit enumeration end markers and cap errors,
-and validation of rounded `--make-record` output; no emitted entry returns 1.
-The Meson `mc-gain` test runs serially to protect GPU wall times (`meson.build`).
+runs `bsize=8` with the shipped build and with a barrier-tree build in each
+round, and takes the median of the per-round subgroup / tree ratios. A device
+passes at or below `(1 + ratio) / 2`, where `ratio` is its recorded value, so
+losing half of the recorded gain fails. A driver that differs from the record is
+noted and measured. The Meson `mc-gain` test runs serially to protect GPU wall
+times (`meson.build`).
 Arc A380 (ANV) inverts the gain and remains unguarded
 under #602. CI has no GPU runner, so the 0.765 → 0.727 s figure stays a dated
 RTX 4090 record.

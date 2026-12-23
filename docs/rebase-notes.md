@@ -10,6 +10,15 @@ describes the stack as it was when the entry was written: patch counts,
 first entry below (22 patches on the shared FFmpeg fix series, number 0021
 retired).
 
+## 2026-12-23 — mc gain check against a barrier-tree build (ADR-0264; no patch regenerates)
+
+- **Base**: unchanged.
+- **Patches**: none.
+- **Behaviour**: `ffmpeg-patches/test/build-and-run.sh` swaps the generated tree shader into `libavfilter/vulkan/pelorus_mc.comp.glsl`, links `ffmpeg`, moves that binary into its scratch directory, restores the shader and links again. `mc-gain-smoke.py` times both binaries. On Windows the replay configures FFmpeg with `-Wl,--no-insert-timestamp`.
+- **Rebase-sensitive**: the replay requires the relinked `ffmpeg` to equal the first link byte for byte, so an FFmpeg base that stamps build time into the binary fails there. The tree generator depends on the text of `block_sad` in `pelorus_mc.comp.glsl`.
+- **Interop**: none.
+- **Checks**: run `python3 -I ffmpeg-patches/test/mc-gain-smoke.py --self-test` and the full replay on a host with a recorded device ([ADR-0264](adr/0264-mc-gain-paired-comparison.md)).
+
 ## 2026-12-16 — mc to denoise GPU handoff (ADR-0260, 3B-2, regenerates 0003, 0007, 0014, 0015, 0017, 0018)
 
 - **Base**: unchanged (`n9.0.2`, shared series `v0.5.0`).
