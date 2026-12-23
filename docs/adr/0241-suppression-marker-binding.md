@@ -47,7 +47,7 @@ Formatter suppression comments are also refused in tracked Python: `fmt: skip/of
 - `ffmpeg-patches/test/doc-recipes-smoke.py:79` gains the missing reason.
 - A new marker in a C, shell or YAML file still fails until the check learns that language.
 - Mutation evidence: eight mutants of the check (no start-line binding, optional `nosemgrep` reason, bare `nosemgrep` accepted, short id accepted, optional `nosec` reason, mid-comment word accepted, string literals counted, UTF-8 with replacement instead of the declared encoding) each fail the self-test; nine more (`.pyi` read as non-Python, non-UTF-8 non-Python file skipped, odd trailing byte kept, unreadable file unhandled, and each of the five readings dropped: drop UTF-8, drop LE offset 0, drop LE offset 1, drop BE offset 0, drop BE offset 1) fail it after the review follow-up, and a marker pattern that matches every comment fails on the clean UTF-16 and CJK files the self-test also plants.
-- JavaScript mutation evidence (2026-12-23): eight mutants (no binding, blank line accepted, comment line accepted, second marker word accepted, rule id and reason unchecked, ` -- ` refused, comment opener optional, JavaScript rule applied to every file) each fail the self-test.
+- JavaScript mutation evidence (2026-12-23): eleven mutants (block-comment state ignored, `/*/` read as closed, a leading `*` read as a comment, no binding, blank line accepted, comment line accepted, second marker word accepted, rule id and reason unchecked, ` -- ` refused, comment opener optional, JavaScript rule applied to every file) each fail the self-test.
 
 ## References
 

@@ -78,7 +78,7 @@ JS_SUFFIXES = frozenset({".js", ".cjs", ".mjs", ".jsx", ".ts", ".cts", ".mts", "
 JS_MARKER = re.compile(r"//[ \t]*(nosemgrep:[^\r\n]*)")
 # The reason separator of the engine-owned JavaScript files is a double hyphen.
 JS_REASON = re.compile(r"([ \t])--([ \t]+\S)")
-JS_COMMENT_START = ("//", "/*", "*")
+JS_COMMENT_START = ("//", "/*")
 LOCAL_RULE_ID = re.compile(r"^\s*-\s*id:\s*([A-Za-z0-9_.-]+)\s*$", re.MULTILINE)
 # A registry id has the form <language>.<category>...<rule>: at least two dots.
 REGISTRY_MIN_DOTS = 2
@@ -236,6 +236,11 @@ def js_marker_findings(text: str, start: int, local_ids: frozenset[str]) -> list
     Semgrep honours a marker behind the code and on the line before it. A
     marker before a blank line, a comment or the end of the file binds nothing.
     """
+    # Inside a block comment no "*/" follows its opener. Text such as "/*" in a
+    # string can cause a false refusal here, never a false pass.
+    opener = text.rfind("/*", 0, start)
+    if opener >= 0 and text.rfind("*/", 0, start) < opener + 2:
+        return ["JavaScript marker is inside a block comment"]
     match = JS_MARKER.match(text, start)
     if match is None:
         return ["JavaScript marker must open a // comment as 'nosemgrep: <rule id>'"]

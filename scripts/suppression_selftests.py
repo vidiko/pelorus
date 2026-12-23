@@ -92,6 +92,8 @@ def javascript_self_test(findings: Callable[[str, str], list[str]]) -> list[str]
         ("before code", f"// {rule} -- why\ncall();\n"),
         ("behind code", f"call(); // {rule} - why\n"),
         ("CRLF", f"// {rule} -- why\r\ncall();\r\n"),
+        ("before a generator method", f"class C {{\n// {rule} - why\n*g() {{}}\n}}\n"),
+        ("after a block comment", f"/* text */\n// {rule} - why\ncall();\n"),
         ("GitLab id", "// nosemgrep: javascript_a_rule-b -- why\ncall();\n"),
     )
     plants = (
@@ -100,6 +102,8 @@ def javascript_self_test(findings: Callable[[str, str], list[str]]) -> list[str]
         ("short id", "call(); // nosemgrep: rule -- why\n", "no full rule id"),
         ("prose first", f"call(); // see {rule} -- why\n", "must open"),
         ("block comment", f"/* {rule} -- why */ call();\n", "must open"),
+        ("in a block comment", f"/*\n// {rule} - why\ncall();\n*/\n", "is inside"),
+        ("after a bare opener", f"/*/\n// {rule} - why\ncall();\n*/\n", "is inside"),
         ("nosem alias", "call(); // nosem: javascript.lang.a.b -- why\n", "must open"),
         ("second marker", f"call(); // {rule} - why nosemgrep\n", "more than one"),
         ("before a blank line", f"// {rule} -- why\n\ncall();\n", "code line"),
