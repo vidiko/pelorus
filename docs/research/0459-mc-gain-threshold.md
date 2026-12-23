@@ -116,6 +116,17 @@ False results at these limits, from 100,000 resampled checks per setting:
 
 Resampling assumes independent rounds, so these counts do not cover a load pattern that the 48 rounds did not contain.
 
+### Acceptance runs
+
+Five checks per device with the finished script and 15 rounds each, on 2026-12-23. The one-minute host load at the start of each was between 20 and 33. The drivers were NVIDIA 620.85.02 and radv Mesa 26.3.3-arch3.1. For the planted loss, a tree build took the place of the shipped build. The limits are those of the ratios 0.641 and 0.883 above.
+
+| Device | Limit | Shipped build | Planted loss | False failures | False passes |
+| --- | --- | --- | --- | --- | --- |
+| NVIDIA GeForce RTX 4090 | 0.8205 | 0.640 to 0.667 | 0.995 to 1.022 | 0 of 5 | 0 of 5 |
+| AMD Ryzen 9 9950X3D iGPU (RADV) | 0.9415 | 0.883 to 0.886 | 1.000 to 1.002 | 0 of 5 | 0 of 5 |
+
+The `--make-record` run that followed gave the recorded ratios 0.656 and 0.882, so the limits in use are 0.828 and 0.941. All values in the table fall on the same side of these limits. The planted loss removes the whole gain; a partial loss near the midpoint was not measured.
+
 ### Commands
 
 `ffmpeg-patches/test/build-and-run.sh` builds both binaries and runs the check. By hand, with a second patched FFmpeg tree for the tree build:

@@ -166,10 +166,10 @@ sibling keep vmafx's number (e.g. 0100, 0108) for an easy cross-walk.
 | [0251](0251-changelog-render-owed-on-pull-requests.md) | Pull requests fail while the default branch owes a changelog render for more than 20 h | Accepted |
 | [0252](0252-scheduled-changelog-render-pull-request.md) | A scheduled workflow opens the changelog render pull request as a signed bot commit | Accepted; amended by [0259](0259-render-schedule-best-effort.md) |
 | [0255](0255-mapped-memory-host-reads.md) | Copy mapped device memory before element-wise host reads | Accepted |
-| [0256](0256-mc-sad-gain-wall-time-threshold.md) | Guard the mc subgroup SAD gain with an in-binary wall-time ratio | Accepted |
+| [0256](0256-mc-sad-gain-wall-time-threshold.md) | Guard the mc subgroup SAD gain with an in-binary wall-time ratio | Accepted; measurement method and record superseded by [0264](0264-mc-gain-paired-comparison.md) |
 | [0257](0257-transcript-stdin-fixtures.md) | Transcript cases may feed one fixture file to the tool's stdin | Accepted |
 | [0258](0258-changed-code-lint-gate.md) | Lint changed code in the pre-push gate: cppcheck finding delta and ruff format on changed lines | Accepted |
 | [0259](0259-render-schedule-best-effort.md) | Keep the hourly changelog render schedule under best-effort platform delivery | Accepted |
 | [0260](0260-mc-gpu-predictors.md) | Compute the mc predictors on the GPU and hand motion to denoise | Accepted |
 | [0263](0263-zero-copy-device-input-legs.md) | Check hardware decode at the input to the zero-copy chain | Accepted |
-| [0264](0264-mc-gain-paired-comparison.md) | Compare the mc subgroup build with a barrier-tree build in every replay | Proposed |
+| [0264](0264-mc-gain-paired-comparison.md) | Compare the mc subgroup build with a barrier-tree build in every replay | Accepted |

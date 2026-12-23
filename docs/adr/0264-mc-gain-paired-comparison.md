@@ -1,8 +1,8 @@
 <!-- markdownlint-disable MD013 MD060 -->
 # ADR-0264: Compare the mc subgroup build with a barrier-tree build in every replay
 
-- **Status**: Proposed
-- **Implementation**: pending (#693)
+- **Status**: Accepted
+- **Implementation**: this pull request
 - **Date**: 2026-12-23
 - **Deciders**: Lusoris
 - **Tags**: vulkan, performance, testing
@@ -48,7 +48,7 @@ False results at these limits, from 100,000 resampled checks per setting:
 | NVIDIA GeForce RTX 4090 | 15 | 0 | 0 |
 | AMD Ryzen 9 9950X3D iGPU (RADV) | 5, 9 and 15 | 0 | 0 |
 
-Resampling assumes independent rounds, so these counts do not cover a load pattern that the 48 rounds did not contain. The acceptance runs on the finished implementation are recorded in the [measurement digest](../research/0459-mc-gain-threshold.md).
+Resampling assumes independent rounds, so these counts do not cover a load pattern that the 48 rounds did not contain. On the finished implementation, five checks per device passed the shipped build every time (0 of 10 false failures) and failed the tree build in its place every time (0 of 10 false passes). The recorded ratios come from a separate `--make-record` run after those checks, 0.656 and 0.882, which give limits of 0.828 and 0.941. The [measurement digest](../research/0459-mc-gain-threshold.md) lists all runs.
 
 ## Alternatives considered
 
@@ -68,6 +68,6 @@ Resampling assumes independent rounds, so these counts do not cover a load patte
 ## References
 
 - Issue #693, issue #459, issue #602.
-- [ADR-0256](0256-mc-sad-gain-wall-time-threshold.md), whose measurement method this ADR replaces once accepted.
+- [ADR-0256](0256-mc-sad-gain-wall-time-threshold.md), whose measurement method this ADR replaces.
 - [ADR-0189](0189-named-nvenc-smoke-skip.md), named smoke skips.
 - [Research digest: mc subgroup gain threshold](../research/0459-mc-gain-threshold.md).

@@ -11,20 +11,20 @@
     {
       "name": "NVIDIA GeForce RTX 4090",
       "device_id": "0x2684",
-      "driver": "NVIDIA 620.70.06",
+      "driver": "NVIDIA 620.85.02",
       "measured": "2026-12-23",
       "runs": 15,
       "workload_sha256": "c0a4b4952efb3d25",
-      "ratio": 0.641
+      "ratio": 0.656
     },
     {
       "name": "AMD Ryzen 9 9950X3D 16-Core Processor (RADV RAPHAEL_MENDOCINO)",
       "device_id": "0x13c0",
-      "driver": "radv Mesa 26.2.6-arch3.1",
+      "driver": "radv Mesa 26.3.3-arch3.1",
       "measured": "2026-12-23",
       "runs": 15,
       "workload_sha256": "c0a4b4952efb3d25",
-      "ratio": 0.883
+      "ratio": 0.882
     }
   ],
   "unguarded": [
