@@ -225,9 +225,9 @@ def shell_forms(command):
 
 
 def refuse_shell_forms(command, name):
-    """Refuse a command that is not plain shell words, and one whose command
-    operator has the filter or a budget flag after it, since bash runs that
-    part as a separate command."""
+    """Refuse a command that is not plain shell words, and one that uses the
+    filter and has it or a budget flag after its command operator, since bash
+    runs that part as a separate command."""
     refused, operator = shell_forms(command)
     if refused:
         raise GateError(
@@ -236,19 +236,31 @@ def refuse_shell_forms(command, name):
         )
     tail = command[operator:] if operator is not None else ""
     plain_tail = re.sub(r"[\s\\'\"]", "", tail)
-    if name in plain_tail or any(flag in plain_tail for flag in BUDGET_FLAGS):
+    in_command = name in re.sub(r"[\s\\'\"]", "", command)
+    if name in plain_tail or (
+        in_command and any(flag in plain_tail for flag in BUDGET_FLAGS)
+    ):
         raise GateError(
             "a command operator splits a %s command; give one command" % name
         )
 
 
-def refuse_budget_forms(words):
-    """Refuse options in ``words`` whose value or filters the gate cannot read:
-    values and graphs from a file, a stream specifier on a budget flag, and an
-    -extra_hw_frames that is repeated or not a plain decimal number."""
+def refuse_file_options(words, budget):
+    """Refuse the budget flags in ``words`` that read their value from a file
+    when ``budget`` is true, and every other option that does when it is false:
+    the file can hold a filtergraph the gate does not see."""
     for word in words:
-        if FILE_OPTION_RE.fullmatch(word):
+        is_budget = word.replace("-/", "-", 1).startswith(BUDGET_FLAGS)
+        if FILE_OPTION_RE.fullmatch(word) and is_budget == budget:
             raise GateError("%s reads a file; write the value in the recipe" % word)
+
+
+def refuse_budget_forms(words):
+    """Refuse budget flags in ``words`` whose value the gate cannot read: one
+    from a file, one with a stream specifier, and an -extra_hw_frames that is
+    repeated or not a plain decimal number."""
+    refuse_file_options(words, budget=True)
+    for word in words:
         if word.startswith(tuple(flag + ":" for flag in BUDGET_FLAGS)):
             raise GateError("%s: write the flag without a stream specifier" % word)
     values = [
@@ -336,6 +348,11 @@ def instance_options(name, value):
             key, val = item.split("=", 1)
             if len(key.split()) != 1:
                 raise GateError("%s: cannot read the option name %r" % (name, key))
+            if key.strip().startswith("/"):
+                raise GateError(
+                    "%s: %s reads a file; write the value in the recipe"
+                    % (name, key.strip())
+                )
             opts[key.strip()] = val
         elif item.strip():
             raise GateError(
@@ -406,6 +423,31 @@ def required_frames(command, consts):
     return need
 
 
+def check_budget(path, recipe, lines, consts):
+    """Findings of the extra-hw-frames rule for one ``recipe`` of split_blocks.
+    Budget flags are read only when a filter in the command keeps frames."""
+    first, command, nos = recipe
+    need = required_frames(command, consts)
+    refuse_file_options(shlex.split(command), budget=False)
+    if not need:
+        return []
+    extra, hw_dec = budget_flags(command)
+    if extra is None and hw_dec:
+        message = (
+            "hardware decode with filters that keep %d frame(s) and no -extra_hw_frames"
+            % need
+        )
+        return [(path, first, "extra-hw-frames", message)]
+    if extra is not None and extra < need:
+        message = "-extra_hw_frames %s is below the %d frame(s) the filters keep" % (
+            extra,
+            need,
+        )
+        line = find_line(nos, lines, "-extra_hw_frames")
+        return [(path, line, "extra-hw-frames", message)]
+    return []
+
+
 def check_recipes(path, text, consts, off):
     findings = []
     lines = text.splitlines()
@@ -428,22 +470,8 @@ def check_recipes(path, text, consts, off):
                 findings.append((path, dl_line, "unknown-encoder",
                                  "encoder %s is neither hardware nor software in the gate's lists"
                                  % ", ".join(e for e in encoders if classify(e) == "unknown")))
-            need = required_frames(command, consts)
-            extra, hw_dec = budget_flags(command)
-            if need and (hw_dec or extra is not None) and "extra-hw-frames" not in off:
-                if extra is None:
-                    findings.append((path, first, "extra-hw-frames",
-                                     "hardware decode with filters that keep %d frame(s) and no -extra_hw_frames" % need))
-                elif extra < need:
-                    findings.append(
-                        (
-                            path,
-                            find_line(nos, lines, "-extra_hw_frames"),
-                            "extra-hw-frames",
-                            "-extra_hw_frames %s is below the %d frame(s) the filters keep"
-                            % (extra, need),
-                        )
-                    )
+            if "extra-hw-frames" not in off:
+                findings += check_budget(path, (first, command, nos), lines, consts)
     return findings
 
 
@@ -1013,6 +1041,12 @@ def self_test_unreadable_options():
         "pelorus_mc_vul kan=async_depth=4",
         "metadata=key=a\\\\[b,pelorus_mc_vulkan=async_depth=4[out]",
         "pelorus_mc_vulkan=async_ depth=4",
+        # FFmpeg reads the value of a /option from a file.
+        "pelorus_mc_vulkan=/async_depth=depth.txt",
+        "pelorus_mc_vulkan@m=async_depth=1:/meta=meta.txt",
+        "pelorus_mc_vulkan= /bsize=bsize.txt",
+        "pelorus_denoise_vulkan=/prev=prev.txt",
+        "pelorus_denoise_vulkan=prev=1:/lookahead=look.txt",
         "pelorus_mc_vulkan=async_depth=4\" '",
     ):
         try:
@@ -1109,7 +1143,8 @@ def shell_form_cases():
         ('ffmpeg -vf "%s;x" o.mkv' % mc, 4),
         ('ffmpeg -vf "%s" a.mkv; ffmpeg -extra_hw_frames 9 b.mkv' % mc, "refused"),
         ('ffmpeg -i a.mkv o.mkv && ffmpeg -vf "%s" o.mkv' % mc, "refused"),
-        ("ffmpeg -i a.mkv o.mkv | ffmpeg -hwaccel vulkan -i - o.mkv", "refused"),
+        ("ffmpeg -vf %s o.mkv | ffmpeg -hwaccel vulkan -i - o.mkv" % mc, "refused"),
+        ("ffmpeg -i a.mkv o.mkv | ffmpeg -hwaccel vulkan -i - o.mkv", 0),
     )
 
 
@@ -1142,11 +1177,6 @@ def budget_form_cases():
         ("ffmpeg -extra_hw_frames 9 -extra_hw_frames:v 0 %s" % mc, "refused"),
         ("ffmpeg -hwaccel:v vulkan %s" % mc, "refused"),
         ("ffmpeg -/hwaccel h.txt %s" % mc, "refused"),
-        ("ffmpeg -hwaccel vulkan -/vf f.txt o.mkv", "refused"),
-        ("ffmpeg -hwaccel vulkan -/filter_complex f.txt o.mkv", "refused"),
-        ("ffmpeg -hwaccel vulkan -filter_complex_script f.txt o.mkv", "refused"),
-        ("ffmpeg -hwaccel vulkan -filter_script:v f.txt o.mkv", "refused"),
-        ("ffmpeg -i a.mkv o.mkv; ffmpeg -/vf f.txt o.mkv", "refused"),
         ("ffmpeg -hwaccel vulkan -extra_hw_frames 4 %s" % mc, (4, True)),
         ("ffmpeg -hwaccel none %s" % mc, (None, False)),
         (
@@ -1167,6 +1197,48 @@ def self_test_budget_forms():
         if got != want:
             failures += 1
             print("self-test FAIL: %s: want %s, got %s" % (command, want, got))
+    return failures + self_test_budget_scope()
+
+
+def budget_scope_cases():
+    """(command, rules found or "refused") with the extra-hw-frames rule on. A
+    budget flag the gate cannot read stops it only next to a filter that keeps
+    frames; a graph in a file can hide such a filter, so it always does."""
+    mc = "-vf pelorus_mc_vulkan=async_depth=4 o.mkv"
+    return (
+        ("ffmpeg -hwaccel:v vulkan -i a.mkv o.mkv", []),
+        ("ffmpeg -extra_hw_frames:v 2 -i a.mkv o.mkv", []),
+        ("ffmpeg -extra_hw_frames 1+1 -i a.mkv o.mkv", []),
+        ("ffmpeg -extra_hw_frames 1 -i a -extra_hw_frames 2 -i b o.mkv", []),
+        ("ffmpeg -/hwaccel h.txt -i a.mkv o.mkv", []),
+        ("ffmpeg -hwaccel:v vulkan %s" % mc, "refused"),
+        ("ffmpeg -/hwaccel h.txt %s" % mc, "refused"),
+        ("ffmpeg -hwaccel vulkan %s" % mc, ["extra-hw-frames"]),
+        ("ffmpeg -hwaccel vulkan -/vf f.txt o.mkv", "refused"),
+        ("ffmpeg -hwaccel vulkan -/filter_complex f.txt o.mkv", "refused"),
+        ("ffmpeg -hwaccel vulkan -filter_complex_script f.txt o.mkv", "refused"),
+        ("ffmpeg -hwaccel vulkan -filter_script:v f.txt o.mkv", "refused"),
+        ("ffmpeg -i a.mkv o.mkv; ffmpeg -/vf f.txt o.mkv", "refused"),
+    )
+
+
+def self_test_budget_scope():
+    """The budget refusals stop the scan only where the rule applies: next to a
+    frame-keeping or hidden filter, and never when the rule is disabled."""
+    failures = 0
+    for command, want in budget_scope_cases():
+        for off, expected in (((), want), (("extra-hw-frames",), [])):
+            try:
+                found = check_recipes("t.md", fence(command), SELF_CONSTS, off)
+                got = [rule for _, _, rule, _ in found]
+            except GateError:
+                got = "refused"
+            if got != expected:
+                failures += 1
+                print(
+                    "self-test FAIL: %s with %s off: want %s, got %s"
+                    % (command, off, expected, got)
+                )
     return failures
 
 

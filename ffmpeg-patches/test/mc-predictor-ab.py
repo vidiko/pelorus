@@ -113,6 +113,18 @@ def compare(base: list[bytes], cand: list[bytes], frames: int) -> str | None:
     return None
 
 
+def frame_blobs(log: str, frames: int) -> list[bytes]:
+    """The Pelorus blobs of `log` in frame order; ValueError unless showinfo
+    printed exactly one after each of the frame lines 0 to `frames` - 1."""
+    owners: list[int | None] = []
+    blobs = blobs_from_log(log, owners=owners)
+    if owners != list(range(frames)):
+        raise ValueError(
+            f"Pelorus blobs on frames {owners}, expected one on each of {frames}"
+        )
+    return blobs
+
+
 def run_case(
     binaries: tuple[Path, Path], device: int, case: tuple[str, str, str], frames: int
 ) -> str | None:
@@ -127,7 +139,10 @@ def run_case(
         )
         if res.returncode != 0:
             return f"{label} run failed (exit {res.returncode}): {res.stdout[-400:]}"
-        blobs.append(blobs_from_log(res.stdout))
+        try:
+            blobs.append(frame_blobs(res.stdout, frames))
+        except ValueError as exc:
+            return f"{label} run: {exc}"
     return compare(blobs[0], blobs[1], frames)
 
 
@@ -137,13 +152,20 @@ def toy_blob(head: bytes) -> bytes:
     return head.ljust(12, b"\0") + (16).to_bytes(4, "little")
 
 
+def frame_line(number: int) -> str:
+    """The line showinfo prints for a frame before that frame's side data."""
+    return f"[Parsed_showinfo_3 @ 0x1] n:{number:4} pts:{number:7} pts_time:{number}"
+
+
 def canned_log(blobs: list[bytes], foreign: bool = False, orphan: bool = False) -> str:
-    """A showinfo-shaped log holding `blobs`, optionally with noise lines;
-    each payload ends with the empty line showinfo prints after side data."""
+    """A showinfo-shaped log holding one of `blobs` per frame, optionally with
+    noise lines; each payload ends with the empty line showinfo prints after
+    side data."""
     lines = []
     if orphan:
         lines.append("[Parsed_showinfo_3 @ 0x1] User Data=00ff")
-    for blob in blobs:
+    for number, blob in enumerate(blobs):
+        lines.append(frame_line(number))
         if foreign:
             lines.append(
                 "[Parsed_showinfo_3 @ 0x1] UUID=00000000-0000-0000-0000-000000000000"

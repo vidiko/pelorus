@@ -64,8 +64,8 @@ def compare(base: Run, candidate: Run, case: Case, depth: int) -> None:
             field = "pts" if before.split(",")[2] != after.split(",")[2] else "framemd5"
             raise ValueError(f"frame {index} {field} differs: {before} vs {after}")
     reason = predictor.compare(
-        predictor.blobs_from_log(base.log),
-        predictor.blobs_from_log(candidate.log),
+        predictor.frame_blobs(base.log, case.frames),
+        predictor.frame_blobs(candidate.log, case.frames),
         case.frames,
     )
     if reason:
@@ -97,7 +97,12 @@ def self_test() -> None:
     compare(base, good, case, 2)
     compare(base, good, case, 4)
     compare(base, good, Case(2, 8), 2)
+    second = predictor.frame_line(1) + "\n"
+    moved = log.replace(second, "").replace(mc, second + mc)
+    owners = "Pelorus blobs on frames [0, 0], expected one on each of 2"
     plants = (
+        (owners, Run(output, moved)),
+        (owners, Run(output, log.replace(second, ""))),
         ("frame 0 differs", Run(output, predictor.canned_log(blobs[::-1]) + mc + dn)),
         ("1 hashes", Run(rows[0], log)),
         ("pts", Run(output.replace("0, 1, 1,", "0, 1, 7,"), log)),

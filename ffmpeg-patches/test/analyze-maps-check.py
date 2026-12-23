@@ -80,6 +80,8 @@ def uncobs(enc):
 # av_log's context prefix: "[<filter> @ <address>] " (group 1, the key of a
 # pending UUID), with an optional level tag.
 LOG_CONTEXT_RE = re.compile(r"(\[[^\[\]]+ @ (?:0x)?[0-9a-fA-F]+\] )(?:\[[a-z]+\] )?")
+# The line showinfo prints for each frame, before the frame's side data.
+FRAME_LINE_RE = re.compile(r"n: *([0-9]+) pts:")
 
 
 def payload_hex(lines, index, form):
@@ -107,12 +109,14 @@ def payload_hex(lines, index, form):
         or len(digits) != 2 * struct.unpack("<I", bytes.fromhex(digits[24:32]))[0]
     ):
         return None
-    after = (line for line in lines[index + 1 :] if line.startswith(prefix))
+    after = (
+        lines[i] for i in range(index + 1, len(lines)) if lines[i].startswith(prefix)
+    )
     end = next(after, None)
     return digits if end is not None and end[len(prefix) :].strip() == "" else None
 
 
-def blobs_from_log(text, forms=None, refused=None):
+def blobs_from_log(text, forms=None, refused=None, owners=None):
     """Pelorus blob images (header onward) in the order showinfo printed them.
     A carrier payload is decoded; `forms`, when a list, receives "blob" or
     "carrier" per image. A payload belongs to the UUID line of its own log
@@ -120,13 +124,22 @@ def blobs_from_log(text, forms=None, refused=None):
     for it; each "User Data=" line ends its context's pending UUID.
     `refused`, when a list, receives the 1-based line number of each payload
     under a Pelorus or carrier UUID that `payload_hex` refused; payloads of
-    foreign UUIDs are skipped without a record. At most MAX_BLOBS images are
-    kept; with `refused` the rest of the log is still checked."""
-    blobs, pending = [], {}
+    foreign UUIDs are skipped without a record. A "User Data=" line without a
+    log context is refused while any such UUID waits for its payload.
+    `owners`, when a list, receives per image the frame number of its context's
+    last showinfo frame line, or None before the first one. At most MAX_BLOBS
+    images are kept; with `refused` the rest of the log is still checked."""
+    blobs, pending, frame = [], {}, {}
     lines = text.splitlines()
     for index, line in enumerate(lines):
         context = LOG_CONTEXT_RE.match(line)
         if context is None:
+            if refused is not None and "User Data=" in line and any(pending.values()):
+                refused.append(index + 1)
+            continue
+        number = FRAME_LINE_RE.match(line, context.end())
+        if number:
+            frame[context.group(1)] = int(number.group(1))
             continue
         if "UUID=" in line:
             known = PELORUS_UUID in line or CARRIER_UUID in line
@@ -144,6 +157,8 @@ def blobs_from_log(text, forms=None, refused=None):
             blobs.append(uncobs(data) if form == "carrier" else data)
             if forms is not None:
                 forms.append(form)
+            if owners is not None:
+                owners.append(frame.get(context.group(1)))
         if refused is None and len(blobs) >= MAX_BLOBS:
             break
     return blobs
@@ -446,6 +461,11 @@ def cli_refusal_self_test(good):
     foreign_log = as_log(good).replace(
         PELORUS_UUID, "00000000-0000-0000-0000-000000000000"
     )
+    # Another thread's line break in front of "User Data=" takes its context away.
+    bare_log = as_log(good).replace(
+        "[Parsed_showinfo_5 @ 0x1] User Data=",
+        "[Parsed_showinfo_5 @ 0x1] foreign message\nUser Data=",
+    )
     failures = []
     with tempfile.TemporaryDirectory() as tmp:
         logs = {}
@@ -456,6 +476,8 @@ def cli_refusal_self_test(good):
             ("foreign", foreign_log + as_log(good)),
             ("full", as_log(good) * (MAX_BLOBS + 1)),
             ("refused-after-limit", as_log(good) * MAX_BLOBS + refused_log),
+            ("no-context", as_log(good) + bare_log),
+            ("no-context-foreign", as_log(good) + "User Data=00ff\n"),
         ):
             logs[name] = Path(tmp) / (name + ".log")
             logs[name].write_text(text, encoding="utf-8")
@@ -466,6 +488,8 @@ def cli_refusal_self_test(good):
             ("foreign", 0),
             ("full", 0),
             ("refused-after-limit", 1),
+            ("no-context", 1),
+            ("no-context-foreign", 0),
         ):
             log = str(logs[name])
             for argv in (
