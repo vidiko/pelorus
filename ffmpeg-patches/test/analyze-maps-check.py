@@ -120,7 +120,8 @@ def blobs_from_log(text, forms=None, refused=None):
     for it; each "User Data=" line ends its context's pending UUID.
     `refused`, when a list, receives the 1-based line number of each payload
     under a Pelorus or carrier UUID that `payload_hex` refused; payloads of
-    foreign UUIDs are skipped without a record."""
+    foreign UUIDs are skipped without a record. At most MAX_BLOBS images are
+    kept; with `refused` the rest of the log is still checked."""
     blobs, pending = [], {}
     lines = text.splitlines()
     for index, line in enumerate(lines):
@@ -138,13 +139,13 @@ def blobs_from_log(text, forms=None, refused=None):
         digits = payload_hex(lines, index, form) if form else None
         if form and digits is None and refused is not None:
             refused.append(index + 1)
-        if digits is not None:
+        if digits is not None and len(blobs) < MAX_BLOBS:
             data = bytes.fromhex(digits)
             blobs.append(uncobs(data) if form == "carrier" else data)
             if forms is not None:
                 forms.append(form)
-            if len(blobs) >= MAX_BLOBS:
-                break
+        if refused is None and len(blobs) >= MAX_BLOBS:
+            break
     return blobs
 
 
@@ -439,7 +440,8 @@ def cli_self_test():
 
 def cli_refusal_self_test(good):
     """A log with one valid and one refused Pelorus payload fails every
-    subcommand, whichever comes first; a foreign UUID's payload does not."""
+    subcommand, whichever comes first and also behind the MAX_BLOBS limit; a
+    foreign UUID's payload does not."""
     refused_log = as_log(good).replace(good.hex() + "\n", good.hex()[:-2] + "\n")
     foreign_log = as_log(good).replace(
         PELORUS_UUID, "00000000-0000-0000-0000-000000000000"
@@ -452,6 +454,8 @@ def cli_refusal_self_test(good):
             ("mixed", as_log(good) + refused_log),
             ("refused-first", refused_log + as_log(good)),
             ("foreign", foreign_log + as_log(good)),
+            ("full", as_log(good) * (MAX_BLOBS + 1)),
+            ("refused-after-limit", as_log(good) * MAX_BLOBS + refused_log),
         ):
             logs[name] = Path(tmp) / (name + ".log")
             logs[name].write_text(text, encoding="utf-8")
@@ -460,6 +464,8 @@ def cli_refusal_self_test(good):
             ("mixed", 1),
             ("refused-first", 1),
             ("foreign", 0),
+            ("full", 0),
+            ("refused-after-limit", 1),
         ):
             log = str(logs[name])
             for argv in (
