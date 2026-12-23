@@ -103,13 +103,19 @@ Tool version and tool digest, schema version, `execution_class` and
 image), OS, architecture, CPU count, Python version, per device name, driver,
 Vulkan API version, vendor id and device type, per stage status, reason,
 duration, exit code and the last 4000 characters of its output. The steering,
-side-data and zero-copy stages add `legs`: one entry per encoder with its codec,
-`pass`, `fail` or `not_run`, and a reason for anything but `pass`. In
-`zero_copy_chain`, legs cover native Vulkan (`h264_vulkan`), software encoding,
-and vendor legs (`h264_nvenc`, `h264_vaapi-intel`, `h264_qsv-intel`, `h264_vaapi-amd`).
-Missing devices or absent encoders emit explicit `not_run` records with stated
-prefixes (`no_device:`, `encoder_absent:`). Planted copies in the chain turn
-the leg `fail`. The `vmafx` hardware frame scoring leg is blocked on #160.
+side-data and zero-copy stages add one entry to `legs` per tested path. Each
+entry records the codec, status (`pass`, `fail` or `not_run`) and a reason for
+anything but `pass`. In `zero_copy_chain`, the `encoder` field identifies the
+leg so paths using the same encoder remain distinct.
+The stage covers native Vulkan (`h264_vulkan`), software encoding
+and raw NV12 input (`h264_nvenc`, `h264_vaapi-intel`, `h264_qsv-intel`, `h264_vaapi-amd`).
+The device-input legs (`h264_vaapi-intel-vaapi-in`, `h264_vaapi-amd-vaapi-in`,
+`h264_nvenc-cuda-in`) encode their own input streams before checking the
+decoder, filter graph and encoder together ([ADR-0263](../adr/0263-zero-copy-device-input-legs.md)).
+The first missing prerequisite determines the `not_run` prefix in order of
+device (`no_device:`), encoder (`encoder_absent:`) and hardware decode method
+(`hwaccel_absent:`). A host round trip or missing decoder evidence fails the
+device-input leg. The `vmafx` hardware frame scoring leg is blocked on #160.
 
 ### What it excludes
 

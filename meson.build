@@ -685,6 +685,25 @@ test('python-dual-import-self-test',
      timeout: 90,
      suite: 'fast')
 
+# Functions returning a value must make None explicit (CodeQL py/mixed-returns,
+# pull request 659). Only the tree scan needs git on PATH.
+if build_machine.system() != 'windows'
+  test('python-mixed-returns',
+       python_prog,
+       args: ['-I', meson.project_source_root() / 'scripts' / 'check-python-mixed-returns.py'],
+       workdir: meson.project_source_root(),
+       timeout: 90,
+       suite: 'fast')
+endif
+
+test('python-mixed-returns-self-test',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'check-python-mixed-returns.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     timeout: 90,
+     suite: 'fast')
+
 # No call may name keyword K and also forward its function's **kw unless K is
 # removed from kw first: a caller passing K gets a TypeError (pull request 579,
 # _run_git in scripts/tracked_python.py). The tree scan lists files with git,
@@ -1173,6 +1192,15 @@ test('mc-readback-ab-self-test',
      args: ['-I', meson.project_source_root() / 'ffmpeg-patches' / 'test' / 'mc-readback-ab.py',
             '--self-test'],
      workdir: meson.project_source_root(),
+     suite: 'fast')
+
+# GPU motion handoff on the host (#691): 42 harness builds x 150 s deadline + margin.
+test('mc-handoff-fallback',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'test-mc-handoff-fallback.py',
+            '--self-test', '--cc'] + meson.get_compiler('c').cmd_array(),
+     workdir: meson.project_source_root(),
+     timeout: 6420,
      suite: 'fast')
 
 # The hardware rows of vulkan-format-matrix.sh decode the analyze maps with
