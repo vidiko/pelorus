@@ -200,7 +200,7 @@ typedef int AVVkFrame, PelorusMotionSection, VkImageMemoryBarrier2;
 typedef int VkPipelineStageFlags2, VkAccessFlags2, VkBufferUsageFlags, VkMemoryPropertyFlagBits;
 typedef int DenoiseViews, PelVkPoolOpts;
 typedef struct AVVulkanDeviceQueueFamily { int idx; } AVVulkanDeviceQueueFamily;
-static struct AVHWDeviceContext { void *hwctx; } graph_device;
+static struct AVHWDeviceContext { void *hwctx; } graph_device = {&live_objects};
 typedef struct AVHWDeviceContext AVHWDeviceContext;
 typedef struct AVHWFramesContext { AVBufferRef *device_ref; } AVHWFramesContext;
 typedef struct { void (*CmdDispatch)(int, uint32_t, uint32_t, uint32_t); } FFVulkanFunctions;
@@ -251,6 +251,7 @@ static void ff_vk_shader_free(FFVulkanContext *s, FFVulkanShader *shd) {
 /* Only the grids are freed here, through the allocator that mc made for them. */
 static void ff_vk_free_buf(FFVulkanContext *s, FFVkBuffer *buf) {
     check("grid freed with its device", s->device_ref && s->device == &graph_device, 1);
+    live_objects--;
 }
 
 static void host_free(void *opaque, uint8_t *data) {
@@ -270,6 +271,8 @@ static int pooled_buffer(FFVulkanContext *ctx, AVBufferPool **pool, AVBufferRef 
 
     if (ctx->device && (grid_fail_at < 0 || (grid_fail_at && !--grid_fail_at)))
         return AVERROR(ENOMEM);
+    live_objects += ctx->device != NULL; /* the VkBuffer of a grid */
+    check("grid allocator set up", !ctx->device || (ctx->vkfn.CmdDispatch && ctx->hwctx && ctx->mprops), 1);
     if (!*pool)
         *pool = av_buffer_pool_init2(sizeof(FFVkBuffer), NULL, host_alloc, NULL);
     *buf = (*pool)->alloc((*pool)->opaque, (*pool)->size);
@@ -295,11 +298,6 @@ static int exec_add_deps(FFVkExecContext *e, AVBufferRef **deps, int count, int 
     return 0;
 }
 
-static int exec_bind(const FFVulkanContext *s, FFVkExecContext *e, int binding, FFVkBuffer *buf) {
-    e->bound[binding] = buf;
-    return 0;
-}
-
 static struct { FFVkExecContext *exec; FFVulkanShader *shd; uint32_t push[3]; } recording;
 #define ff_vk_exec_get(s, pool) (&(pool)->context)
 #define ff_vk_exec_start(s, e) exec_drop(s, e)
@@ -312,7 +310,7 @@ static struct { FFVkExecContext *exec; FFVulkanShader *shd; uint32_t push[3]; } 
 #define ff_vk_shader_update_push_const(s, e, shd, stage, offset, size, src) \
     memcpy(recording.push, src, FFMIN(size, sizeof(recording.push)))
 #define ff_vk_shader_update_desc_buffer(s, e, shd, set, binding, elem, buf, ...) \
-    exec_bind(s, e, binding, buf)
+    ((void)(s), (e)->bound[binding] = (buf), 0)
 #define ff_vk_shader_update_img_array(...) (void)0
 
 /* The GPU: only the pack pass has an effect, it fills the grids at 3 and 4. */
@@ -436,7 +434,7 @@ static void graph_open(const char *name, int lookahead, int mc) {
     fault = NO_FAULT;
     queue_head = queue_tail = queue_eof = out_status = nb_out = nb_got = 0;
     g.frames.device_ref = av_buffer_create((uint8_t *)&graph_device, 0, NULL, NULL, 0);
-    g.mc = (PelorusMcVulkanContext){.shd_pack.is_pack = 1, .bsize = 16};
+    g.mc = (PelorusMcVulkanContext){.vkctx.mprops = 1, .shd_pack.is_pack = 1, .bsize = 16};
     g.mc.vkctx.frames = &g.frames;
     g.mc.vkctx.vkfn.CmdDispatch = cmd_dispatch;
     g.dn = (PelorusDenoiseVulkanContext){
@@ -579,8 +577,8 @@ PLANTED_WARNING = "\nstatic int planted_warning(void) { int unused_local; return
 MUTATIONS = r"""
 full ring drops the oldest: grids of output | if (entry->seq == seq && entry->frame ==> if (entry->frame
     if (entry->seq > seq)\n            break; ==>
-later grid fails: grids of output 1 | s->opts.grid_cols = 0;\n    if (s->mc && ==> if (s->mc &&
 pack load fails: mc status | mc_init_handoff(ctx); ==> RET(mc_init_pack_shader(s));
+later grid fails: grids of output 1 | s->opts.grid_cols = 0;\n    if (s->mc && ==> if (s->mc &&
 mv grid fails: grids of output | if (entry->seq > seq)\n            break; ==>
 stranded entry: taken grids | if (entry->seq == seq && entry->frame ==> if (entry->frame
 frames counted | s->handoff.out_seq++; ==> (void)s;
@@ -606,6 +604,8 @@ crash | pel_mc_buffer_free, opaque, 0) ==> pel_mc_buffer_free, NULL, 0)
 stranded entry: allocations left | i < PEL_MC_HANDOFF_DEPTH; i++ ==> i < h->count; i++
 stranded entry: discarded grids freed | pel_mc_entry_release(entry);\n    }\n ==> }\n
 pack load fails: pack shaders left | memset(&s->shd_pack, 0, sizeof(s->shd_pack)); ==>
+allocations left | ff_vk_free_buf(opaque, (FFVkBuffer *)data); ==> (void)opaque;
+grid allocator set up | allocator->vkfn = src->vkfn; ==>
 grid freed with its device | h->allocator = allocator; ==> h->allocator = allocator;\n    av_buffer_unref(&allocator->device_ref);
 allocations left | av_buffer_unref(&allocator->device_ref);\n    av_free(allocator); ==> av_buffer_unref(&allocator->device_ref);
 stranded entry: allocations left | av_frame_free(&s->held); /* ==> /*
