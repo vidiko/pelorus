@@ -195,6 +195,9 @@ BUDGET_FLAGS = ("-hwaccel", "-extra_hw_frames")
 # FFmpeg reads the value of -/option, and the graph of -filter_script and
 # -filter_complex_script, from a file the gate does not open.
 FILE_OPTION_RE = re.compile(r"-/.+|-[a-z_]+_script(:.*)?")
+# File options whose value is known to hold no filtergraph. This is an allow-list,
+# so an option that is not in it is refused.
+PLAIN_FILE_OPTION_RE = re.compile(r"-/metadata(:.*)?")
 
 
 def shell_forms(command):
@@ -225,7 +228,8 @@ def shell_forms(command):
 
 
 def refuse_shell_forms(command, name):
-    """Refuse a command that is not plain shell words, and one that uses the
+    """Refuse a command that is not plain shell words, even one that names no
+    filter, since an expansion can hold one, and a command that uses the
     filter and has it or a budget flag after its command operator, since bash
     runs that part as a separate command."""
     refused, operator = shell_forms(command)
@@ -247,10 +251,13 @@ def refuse_shell_forms(command, name):
 
 def refuse_file_options(words, budget):
     """Refuse the budget flags in ``words`` that read their value from a file
-    when ``budget`` is true, and every other option that does when it is false:
-    the file can hold a filtergraph the gate does not see."""
+    when ``budget`` is true, and every other option that does when it is false,
+    except those of PLAIN_FILE_OPTION_RE: the file can hold a filtergraph the
+    gate does not see."""
     for word in words:
         is_budget = word.replace("-/", "-", 1).startswith(BUDGET_FLAGS)
+        if PLAIN_FILE_OPTION_RE.fullmatch(word):
+            continue
         if FILE_OPTION_RE.fullmatch(word) and is_budget == budget:
             raise GateError("%s reads a file; write the value in the recipe" % word)
 
@@ -1204,7 +1211,8 @@ def self_test_budget_forms():
 def budget_scope_cases():
     """(command, rules found or "refused") with the extra-hw-frames rule on. A
     budget flag the gate cannot read stops it only next to a filter that keeps
-    frames; a graph in a file can hide such a filter, so it always does."""
+    frames; a graph in a file or an expansion can hide such a filter, so they
+    always do, and a file that holds metadata never does."""
     mc = "-vf pelorus_mc_vulkan=async_depth=4 o.mkv"
     return (
         ("ffmpeg -hwaccel:v vulkan -i a.mkv o.mkv", []),
@@ -1212,6 +1220,11 @@ def budget_scope_cases():
         ("ffmpeg -extra_hw_frames 1+1 -i a.mkv o.mkv", []),
         ("ffmpeg -extra_hw_frames 1 -i a -extra_hw_frames 2 -i b o.mkv", []),
         ("ffmpeg -/hwaccel h.txt -i a.mkv o.mkv", []),
+        ("ffmpeg -i a.mkv -/metadata title.txt o.mkv", []),
+        ("ffmpeg -i a.mkv -/metadata:s:v:0 title.txt o.mkv", []),
+        ("ffmpeg -extra_hw_frames 4 -/metadata title.txt %s" % mc, []),
+        ("ffmpeg -i a.mkv -/metadata_x f.txt o.mkv", "refused"),
+        ('ffmpeg -i a.mkv "$opts" o.mkv', "refused"),
         ("ffmpeg -hwaccel:v vulkan %s" % mc, "refused"),
         ("ffmpeg -/hwaccel h.txt %s" % mc, "refused"),
         ("ffmpeg -hwaccel vulkan %s" % mc, ["extra-hw-frames"]),

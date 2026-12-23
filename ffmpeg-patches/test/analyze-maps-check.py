@@ -116,6 +116,14 @@ def payload_hex(lines, index, form):
     return digits if end is not None and end[len(prefix) :].strip() == "" else None
 
 
+def drop_pending(pending, key, refused):
+    """Forget the UUID that context `key` waits with. When it is a Pelorus or
+    carrier UUID, its payload never came: record its line in `refused`."""
+    form, number = pending.pop(key, None) or (None, 0)
+    if form and refused is not None:
+        refused.append(number)
+
+
 def blobs_from_log(text, forms=None, refused=None, owners=None):
     """Pelorus blob images (header onward) in the order showinfo printed them.
     A carrier payload is decoded; `forms`, when a list, receives "blob" or
@@ -125,7 +133,9 @@ def blobs_from_log(text, forms=None, refused=None, owners=None):
     `refused`, when a list, receives the 1-based line number of each payload
     under a Pelorus or carrier UUID that `payload_hex` refused; payloads of
     foreign UUIDs are skipped without a record. A "User Data=" line without a
-    log context is refused while any such UUID waits for its payload.
+    log context is refused while any such UUID waits for its payload. It also
+    receives the line number of each such UUID whose context prints another
+    UUID, its next frame line or nothing more before the payload.
     `owners`, when a list, receives per image the frame number of its context's
     last showinfo frame line, or None before the first one. At most MAX_BLOBS
     images are kept; with `refused` the rest of the log is still checked."""
@@ -139,16 +149,18 @@ def blobs_from_log(text, forms=None, refused=None, owners=None):
             continue
         number = FRAME_LINE_RE.match(line, context.end())
         if number:
+            drop_pending(pending, context.group(1), refused)
             frame[context.group(1)] = int(number.group(1))
             continue
         if "UUID=" in line:
             known = PELORUS_UUID in line or CARRIER_UUID in line
             form = "blob" if PELORUS_UUID in line else "carrier"
-            pending[context.group(1)] = form if known else None
+            drop_pending(pending, context.group(1), refused)
+            pending[context.group(1)] = (form, index + 1) if known else None
             continue
         if "User Data=" not in line:
             continue
-        form = pending.pop(context.group(1), None)
+        form, _ = pending.pop(context.group(1), None) or (None, 0)
         digits = payload_hex(lines, index, form) if form else None
         if form and digits is None and refused is not None:
             refused.append(index + 1)
@@ -161,6 +173,8 @@ def blobs_from_log(text, forms=None, refused=None, owners=None):
                 owners.append(frame.get(context.group(1)))
         if refused is None and len(blobs) >= MAX_BLOBS:
             break
+    for key in list(pending):
+        drop_pending(pending, key, refused)
     return blobs
 
 
@@ -721,6 +735,42 @@ def payload_framing_failures(good):
     return failures
 
 
+def self_test_missing_payload(good):
+    """A Pelorus UUID whose payload never comes is recorded by its line number;
+    a foreign one is not, and contexts that interleave do not end each other."""
+    ctx, other = "[Parsed_showinfo_5 @ 0x1] ", "[Parsed_showinfo_6 @ 0x2] "
+    uuid = "%sUUID=%s\n" % (ctx, PELORUS_UUID)
+    foreign = ctx + "UUID=00000000-0000-0000-0000-000000000000\n"
+    whole = as_log(good)
+    payload = "".join(whole.splitlines(True)[1:])
+    frame = ctx + "n:   1 pts:      1 pts_time:1\n"
+    failures = []
+    for label, log, want in (
+        ("at the end of the log", whole + uuid, [4]),
+        ("before the next UUID", uuid + whole, [1]),
+        ("before a foreign UUID", uuid + foreign, [1]),
+        ("before the next frame", uuid + frame + payload, [1]),
+        ("carrier", uuid.replace(PELORUS_UUID, CARRIER_UUID), [1]),
+        ("foreign", foreign + frame + whole + foreign, []),
+        (
+            "two interleaved contexts",
+            uuid
+            + (other + frame[len(ctx) :])
+            + uuid.replace(ctx, other)
+            + payload
+            + payload.replace(ctx, other),
+            [],
+        ),
+    ):
+        refused = []
+        blobs_from_log(log, refused=refused)
+        if refused != want:
+            failures.append(
+                "missing payload, %s: want lines %s, got %s" % (label, want, refused)
+            )
+    return failures
+
+
 def self_test_split_payload(good):
     """A payload split by another thread's message is refused; one followed by a
     message after its last byte is read whole."""
@@ -743,6 +793,7 @@ def self_test():
     ok = decode(blobs_from_log(as_log(good))[0])
     failures = []
     failures.extend(self_test_split_payload(good))
+    failures.extend(self_test_missing_payload(good))
     if map_problems(ok, (3, 2)):
         failures.append("valid blob rejected: %s" % map_problems(ok, (3, 2)))
 

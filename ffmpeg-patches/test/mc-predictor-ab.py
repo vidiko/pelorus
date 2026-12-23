@@ -115,9 +115,13 @@ def compare(base: list[bytes], cand: list[bytes], frames: int) -> str | None:
 
 def frame_blobs(log: str, frames: int) -> list[bytes]:
     """The Pelorus blobs of `log` in frame order; ValueError unless showinfo
-    printed exactly one after each of the frame lines 0 to `frames` - 1."""
+    printed exactly one after each of the frame lines 0 to `frames` - 1, or when
+    the log reader refused a Pelorus payload."""
     owners: list[int | None] = []
-    blobs = blobs_from_log(log, owners=owners)
+    refused: list[int] = []
+    blobs = blobs_from_log(log, refused=refused, owners=owners)
+    if refused:
+        raise ValueError(f"Pelorus payload refused at log lines {refused}")
     if owners != list(range(frames)):
         raise ValueError(
             f"Pelorus blobs on frames {owners}, expected one on each of {frames}"
