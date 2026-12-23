@@ -182,6 +182,15 @@ def canned_log(blobs: list[bytes], foreign: bool = False, orphan: bool = False) 
     return "\n".join(lines) + "\n"
 
 
+def refusal_of(log: str, frames: int) -> str:
+    """Why frame_blobs() rejects `log`, or an empty string."""
+    try:
+        frame_blobs(log, frames)
+    except ValueError as exc:
+        return str(exc).split(" at log")[0]
+    return ""
+
+
 def self_test() -> int:
     """Canned logs only: no GPU, no FFmpeg."""
     frames = [toy_blob(bytes([i, 1, 2, 3, 4, 5])) for i in range(3)]
@@ -208,6 +217,15 @@ def self_test() -> int:
             "orphan user data ignored",
             blobs_from_log(canned_log(frames, orphan=True)),
             frames,
+        ),
+        ("clean log accepted", refusal_of(canned_log(frames), 3), ""),
+        (
+            "uuid without payload",
+            refusal_of(
+                canned_log(frames) + f"[Parsed_showinfo_3 @ 0x1] UUID={PELORUS_UUID}\n",
+                3,
+            ),
+            "Pelorus payload refused",
         ),
         ("six cases", len(CASES), 6),
         (

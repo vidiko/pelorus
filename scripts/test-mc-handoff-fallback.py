@@ -6,17 +6,20 @@
 ``pelorus_mc_vulkan`` hands its motion grids to a direct
 ``pelorus_denoise_vulkan`` neighbour through a small ring (ADR-0260). This test
 extracts the shipped ring header and the handoff path of both filters, from output
-configuration to uninit, compiles them against FFmpeg shims and checks three contracts:
+configuration to uninit, compiles them against FFmpeg shims and checks four contracts:
 
 * Binding: denoise binds the grids that the pack pass filled for the same occurrence of the
   frame on the link, also when neighbours share AVVkFrame and pts, with or without lookahead.
 * Fallback: a failed pack pass (setup or grid allocation) never fails or drops a frame. Denoise
   gets no grids for it, later sequence numbers stay aligned, and it warns once for all misses.
 * Ring: a full ring drops its oldest grids; closing the graph frees all, also queued grids.
+* Refusal: an input that mc refuses costs none of the frames submitted before it, and its
+  error arrives at the next output request (ADR-0262).
 
-Only bsize 16 and meta 0 run. Not covered: the init of denoise, barriers, exec dependencies,
-descriptors, shaders, submit faults, frames that mc must fail, links or grids to refuse,
-a ring entry whose surface or pts differs, the side data path.
+Only bsize 16 runs, with meta 0 except for the refusal. Not covered: the init of denoise,
+barriers, exec dependencies, descriptors, shaders, submit faults, a readback fault while held
+frames go out, an output closed by its consumer, links or grids to refuse, a ring entry whose
+surface or pts differs, the content of the side data.
 
 The extracted code compiles with ``-Wall -Wextra -Werror``. ``--self-test``
 plants defects and requires the check named next to each one to reject it.
@@ -345,6 +348,7 @@ static AVVulkanDeviceQueueFamily family = {3};
 
 static int ff_filter_frame(AVFilterLink *link, AVFrame *frame) {
     if (link->dst) {
+        out_wanted = 0;
         queue[queue_tail++] = frame;
     } else {
         av_frame_free(&frame);
@@ -584,6 +588,7 @@ static void test_refused_input(const char *name, int depth) {
         check("mc status", produce(i, 0), 0);
     check("frames sent before", queue_tail, held ? 0 : 3);
     fault = INPUT_REFUSED;
+    out_wanted = 1; /* the output already waits; the held frames answer that request */
     check("refusal returned", produce(3, 0), held ? 0 : AVERROR(EIO));
     check("frames sent", queue_tail, 3);
     for (int i = 0; i < queue_tail; i++)
