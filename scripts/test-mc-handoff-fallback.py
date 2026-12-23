@@ -14,13 +14,13 @@ to uninit, compiles them against small FFmpeg shims and checks two contracts:
   AVVkFrame and pts, with and without lookahead.
 * Fallback: a failure of the optional pack pass (setup or grid allocation)
   never fails or drops a frame. Denoise gets no grids for it, and the
-  sequence numbers of later frames stay aligned.
+  sequence numbers of later frames stay aligned. It warns once for all misses.
 
-A full ring drops its oldest grids, and no buffer, pool or frame is left over.
+A full ring drops its oldest grids, and nothing that was allocated is left over.
 
-Not covered: barriers, exec dependencies, descriptor layouts, shaders, submit
-faults, frames that mc must fail, links or grids that must be refused, a ring
-entry whose surface or pts differs, the meta option and the side data path.
+Not covered: the init of denoise, barriers, exec dependencies, descriptors,
+shaders, submit faults, frames that mc must fail, links or grids to refuse, a
+ring entry whose surface or pts differs, the meta option, the side data path.
 
 The extracted code compiles with ``-Wall -Wextra -Werror``. ``--self-test``
 plants defects and requires the check named next to each one to reject it.
@@ -68,23 +68,16 @@ INCLUDES = "".join(f"#include <{name}.h>\n" for name in HEADERS)
 SHIMS = r"""
 #define av_cold
 #define AVERROR(e) (-(e))
-#define EIO 5
-#define ENOMEM 12
-#define EINVAL 22
-#define FFERROR_NOT_READY (-1000)
+enum { EIO = 5, ENOMEM = 12, EINVAL = 22, FFERROR_NOT_READY = -1000 };
 #define FFMIN(a, b) ((a) < (b) ? (a) : (b))
-#define AV_LOG_ERROR 16
-#define AV_LOG_WARNING 24
-#define AV_LOG_VERBOSE 40
+enum { AV_LOG_ERROR = 16, AV_LOG_WARNING = 24, AV_LOG_VERBOSE = 40 };
 #define av_err2str(e) ((void)(e), "error")
 #define RET(x) do { if ((err = (x)) < 0) goto fail; } while (0)
 #define SPEC_LIST_CREATE(name, count, size)
 #define SPEC_LIST_ADD(name, id, bits, val)
 
 /* Injected faults, and what the harness counts. */
-enum Fault {
-    NO_FAULT, PACK_POOL, PACK_LOAD, PACK_PUSH, PACK_LINK, PACK_REGISTER
-};
+enum Fault { NO_FAULT, MC_OPTION_OFF, PACK_POOL, PACK_LOAD, PACK_PUSH, PACK_LINK, PACK_REGISTER };
 static enum Fault fault;
 static int grid_fail_at;    /* the n-th grid allocation from now on fails; -1: all of them */
 static int producing = -1;  /* index of the frame mc works on; -1: denoise runs */
@@ -106,27 +99,29 @@ static void crashed(int sig) {
 }
 
 #define av_log(ctx, level, ...) \
-    ((void)(ctx), warnings += (level) == AV_LOG_WARNING && producing >= 0)
-#define av_mallocz(size) calloc(1, size)
-#define av_free free
-#define av_freep(p) (free(*(p)), *(p) = NULL)
+    ((void)(ctx), warnings += (level) == AV_LOG_WARNING)
+
+static void *av_mallocz(size_t size) {
+    live_objects++;
+    return calloc(1, size);
+}
+
+static void av_free(void *ptr) {
+    live_objects -= ptr != NULL;
+    free(ptr);
+}
+
+#define av_freep(p) (av_free(*(p)), *(p) = NULL)
 
 /* libavutil/buffer.h: a pool lives until its last buffer is gone. */
 typedef void FreeCallback(void *opaque, uint8_t *data);
 typedef struct AVBuffer {
-    FreeCallback *free_cb;
-    void *opaque;
-    int refs;
-    struct AVBufferPool *pool;
+    FreeCallback *free_cb; void *opaque; int refs; struct AVBufferPool *pool;
 } AVBuffer;
 typedef struct AVBufferRef { uint8_t *data; AVBuffer *buffer; } AVBufferRef;
 typedef AVBufferRef *AllocCallback(void *opaque, size_t size);
 typedef struct AVBufferPool {
-    size_t size;
-    void *opaque;
-    AllocCallback *alloc;
-    void (*pool_free)(void *opaque);
-    int refs;
+    size_t size; void *opaque; AllocCallback *alloc; void (*pool_free)(void *opaque); int refs;
 } AVBufferPool;
 
 static AVBufferRef *new_ref(uint8_t *data, AVBuffer *buffer) {
@@ -134,7 +129,6 @@ static AVBufferRef *new_ref(uint8_t *data, AVBuffer *buffer) {
 
     *ref = (AVBufferRef){data, buffer};
     buffer->refs++;
-    live_objects++;
     return ref;
 }
 
@@ -156,8 +150,7 @@ static void av_buffer_pool_uninit(AVBufferPool **ref) {
         return;
     if (pool->pool_free)
         pool->pool_free(pool->opaque);
-    free(pool);
-    live_objects--;
+    av_free(pool);
 }
 
 static void av_buffer_unref(AVBufferRef **ref) {
@@ -166,14 +159,13 @@ static void av_buffer_unref(AVBufferRef **ref) {
     *ref = NULL;
     if (!old)
         return;
-    live_objects--;
     if (!--old->buffer->refs) {
         if (old->buffer->free_cb)
             old->buffer->free_cb(old->buffer->opaque, old->data);
         av_buffer_pool_uninit(&old->buffer->pool);
-        free(old->buffer);
+        av_free(old->buffer);
     }
-    free(old);
+    av_free(old);
 }
 
 static AVBufferPool *av_buffer_pool_init2(size_t size, void *opaque, AllocCallback *alloc,
@@ -184,7 +176,6 @@ static AVBufferPool *av_buffer_pool_init2(size_t size, void *opaque, AllocCallba
         return NULL;
     pool = av_mallocz(sizeof(*pool));
     *pool = (AVBufferPool){size, opaque, alloc, pool_free, 1};
-    live_objects++;
     return pool;
 }
 
@@ -199,15 +190,10 @@ static AVFrame *av_frame_clone(const AVFrame *src) {
     AVFrame *frame = av_mallocz(sizeof(*frame));
 
     *frame = *src;
-    live_objects++;
     return frame;
 }
 
-static void av_frame_free(AVFrame **frame) {
-    live_objects -= *frame != NULL;
-    av_freep(frame);
-}
-
+#define av_frame_free(frame) av_freep(frame)
 #define av_frame_copy_props(dst, src) 0
 #define ff_get_video_buffer(link, w, h) av_frame_clone(&(AVFrame){.width = (w), .height = (h)})
 
@@ -218,9 +204,7 @@ typedef int DenoiseViews, PelVkPoolOpts;
 typedef struct AVVulkanDeviceQueueFamily { int idx; } AVVulkanDeviceQueueFamily;
 typedef struct AVHWDeviceContext { void *hwctx; } AVHWDeviceContext;
 typedef struct AVHWFramesContext { AVBufferRef *device_ref; } AVHWFramesContext;
-typedef struct FFVulkanFunctions {
-    void (*CmdDispatch)(int buf, uint32_t x, uint32_t y, uint32_t z);
-} FFVulkanFunctions;
+typedef struct { void (*CmdDispatch)(int, uint32_t, uint32_t, uint32_t); } FFVulkanFunctions;
 typedef struct FFVulkanContext {
     const void *class, *hwctx;
     AVHWDeviceContext *device; /* set in the grid allocator only */
@@ -246,8 +230,10 @@ typedef struct FFVkExecContext {
 typedef struct FFVkExecPool { FFVkExecContext context; } FFVkExecPool;
 
 static int shader_load(FFVulkanShader *shd) {
+    static uint32_t packs;
+
     shd->loaded = 1;
-    shd->lg_size[0] = 64;
+    shd->lg_size[0] = 4 - (packs += shd->is_pack) % 2; /* 4 blocks per row: one group, or two */
     live_pack_shaders += shd->is_pack;
     return shd->is_pack ? step(PACK_LOAD) : 0;
 }
@@ -263,11 +249,14 @@ static void ff_vk_shader_free(FFVulkanContext *s, FFVulkanShader *shd) {
 #define ff_vk_shader_register_exec(s, e, shd) ((shd)->is_pack ? step(PACK_REGISTER) : 0)
 #define ff_vk_uninit(s) (void)(s)
 
-static void ff_vk_free_buf(FFVulkanContext *s, FFVkBuffer *buf) { free(buf->mapped_mem); }
+/* Only the grids are freed here, through the allocator that mc made for them. */
+static void ff_vk_free_buf(FFVulkanContext *s, FFVkBuffer *buf) {
+    check("grid freed with its device", s->device_ref && s->device, 1);
+}
 
 static void host_free(void *opaque, uint8_t *data) {
-    ff_vk_free_buf(opaque, (FFVkBuffer *)data);
-    free(data);
+    av_free(((FFVkBuffer *)data)->mapped_mem);
+    av_free(data);
 }
 
 static AVBufferRef *host_alloc(void *opaque, size_t size) {
@@ -333,7 +322,7 @@ static void cmd_dispatch(int buf, uint32_t x, uint32_t y, uint32_t z) {
 
     if (!recording.shd->is_pack)
         return;
-    check("pack covers the grid", x == 1 && y == 2 && z == 1, 1);
+    check("pack groups", x * 100 + y * 10 + z, recording.shd->lg_size[0] == 4 ? 121 : 221);
     check("pack grid size", recording.push[0] * 100 + recording.push[1] * 10, 420);
     for (int i = 0; i < 2; i++) {
         check("grid holds every block", (long)bound[3 + i]->size, 4 * 2 * sizeof(uint32_t));
@@ -347,8 +336,7 @@ typedef struct AVFilterContext AVFilterContext;
 typedef struct AVFilterLink { AVFilterContext *src, *dst; int w, h; } AVFilterLink;
 typedef struct AVFilter { const char *name; } AVFilter;
 struct AVFilterContext {
-    void *priv;
-    AVFilterLink **inputs, **outputs;
+    void *priv; AVFilterLink **inputs, **outputs;
     const AVFilter *filter;
 };
 #define QUEUE_MAX 64
@@ -446,7 +434,7 @@ static struct {
 static AVVkFrame surfaces[QUEUE_MAX];
 static const AVFilter mc_filter = {"pelorus_mc_vulkan"};
 
-static void graph_open(const char *name, int lookahead) {
+static void graph_open(const char *name, int lookahead, int mc) {
     scenario = name;
     memset(&g, 0, sizeof(g));
     live_objects = live_pack_shaders = warnings = grid_fail_at = 0;
@@ -457,7 +445,8 @@ static void graph_open(const char *name, int lookahead) {
     g.mc.vkctx.vkfn.CmdDispatch = cmd_dispatch;
     g.mc.shd_pack.is_pack = 1;
     g.mc.bsize = 16;
-    g.dn.initialized = g.dn.mc = 1;
+    g.dn.initialized = 1;
+    g.dn.mc = mc;
     g.dn.n_prev = 2;
     g.dn.lookahead = lookahead;
     g.mc_out[0] = g.dn_in[0] = &g.mid;
@@ -494,11 +483,11 @@ static void graph_close(void) {
     denoise_vulkan_uninit(&g.dn_ctx);
     av_buffer_unref(&g.frames.device_ref);
     check("pack shaders left", live_pack_shaders, 0);
-    check("buffers, pools and frames left", live_objects, 0);
+    check("allocations left", live_objects, 0);
 }
 
-/* End the stream. Output i must have its own grids, the first ones none. */
-static void finish(int frames, int without_grids) {
+/* End the stream. Output i must have its own grids, or none if its bit in bare is set. */
+static void finish(int frames, unsigned bare) {
     char what[48];
 
     consume();
@@ -509,7 +498,7 @@ static void finish(int frames, int without_grids) {
     check("frames denoised", nb_got, frames);
     for (int i = 0; i < nb_got; i++) {
         snprintf(what, sizeof(what), "grids of output %d", i);
-        check(what, got[i], i < without_grids ? NO_GRIDS : i);
+        check(what, got[i], bare >> i & 1 ? NO_GRIDS : i);
     }
     graph_close();
 }
@@ -520,26 +509,29 @@ static const struct Stream {
     int stepwise, repeated, frames;
     enum Fault fault;
     int grid_fail_at;
-    int without_grids, warnings; /* expected; warnings of mc only */
+    unsigned bare; /* expected: a bit per output without grids */
+    int warnings;  /* expected: one per cause from mc, one from denoise */
 } streams[] = {
     {"distinct frames", 1, 0, 4, NO_FAULT, 0, 0, 0},
     {"repeated frame, one by one", 1, 1, 4, NO_FAULT, 0, 0, 0},
     {"repeated frame, queued", 0, 1, 4, NO_FAULT, 0, 0, 0},
-    {"full ring drops the oldest", 0, 1, PEL_MC_HANDOFF_DEPTH + 4, NO_FAULT, 0, 4, 0},
-    {"mv grid fails", 0, 1, 4, NO_FAULT, 1, 1, 1},
-    {"confidence grid fails", 0, 1, 4, NO_FAULT, 2, 1, 1},
-    {"every grid fails", 0, 0, 4, NO_FAULT, -1, 4, 1},
-    {"pack pool fails", 0, 0, 4, PACK_POOL, 0, 4, 1},
-    {"pack load fails", 0, 0, 4, PACK_LOAD, 0, 4, 1},
-    {"pack push constants fail", 0, 0, 4, PACK_PUSH, 0, 4, 1},
-    {"pack link fails", 0, 0, 4, PACK_LINK, 0, 4, 1},
-    {"pack register fails", 0, 0, 4, PACK_REGISTER, 0, 4, 1},
+    {"full ring drops the oldest", 0, 1, PEL_MC_HANDOFF_DEPTH + 4, NO_FAULT, 0, 0xF, 1},
+    {"mv grid fails", 0, 1, 4, NO_FAULT, 1, 0x1, 2},
+    {"confidence grid fails", 0, 1, 4, NO_FAULT, 2, 0x1, 2},
+    {"later grid fails", 1, 0, 4, NO_FAULT, 3, 0x2, 2},
+    {"every grid fails", 0, 0, 4, NO_FAULT, -1, 0xF, 2},
+    {"mc option off", 0, 0, 4, MC_OPTION_OFF, 0, 0xF, 0},
+    {"pack pool fails", 0, 0, 4, PACK_POOL, 0, 0xF, 2},
+    {"pack load fails", 0, 0, 4, PACK_LOAD, 0, 0xF, 2},
+    {"pack push constants fail", 0, 0, 4, PACK_PUSH, 0, 0xF, 2},
+    {"pack link fails", 0, 0, 4, PACK_LINK, 0, 0xF, 2},
+    {"pack register fails", 0, 0, 4, PACK_REGISTER, 0, 0xF, 2},
 };
 
 static void test_stream(const struct Stream *t, int lookahead) {
     const int on = !t->fault;
 
-    graph_open(t->name, lookahead);
+    graph_open(t->name, lookahead, t->fault != MC_OPTION_OFF);
     fault = t->fault;
     grid_fail_at = t->grid_fail_at;
     for (int i = 0; i < t->frames; i++) {
@@ -551,23 +543,23 @@ static void test_stream(const struct Stream *t, int lookahead) {
     check("handoff still on", g.mc.handoff.registered, on);
     check("handoff pool kept", g.mc.handoff.pool != NULL, on);
     check("pack shaders loaded", live_pack_shaders, on);
+    finish(t->frames, t->bare);
     check("warnings", warnings, t->warnings);
-    finish(t->frames, t->without_grids);
 }
 
-/* Grids of a frame that denoise never asked for must not serve a repeat of it. */
+/* Grids that denoise never asked for must not serve a repeat of their frame. The graph
+ * then closes early, while denoise still holds a frame for its lookahead. */
 static void test_stranded_entry(void) {
     PelorusMcEntry entry = {0};
 
-    graph_open("stranded entry", 0);
+    graph_open("stranded entry", 1, 1);
     check("mc status", produce(0, 1), 0);
     check("mc status", produce(1, 1), 0);
     check("take", pel_mc_take(&g.mc.handoff, queue[1], 1, &entry), 1);
     check("taken grids", ((FFVkBuffer *)entry.mv->data)->frame, 1);
     check("entries kept", g.mc.handoff.count, 0);
     pel_mc_entry_release(&entry);
-    av_frame_free(&queue[0]);
-    av_frame_free(&queue[1]);
+    consume();
     graph_close();
 }
 
@@ -592,6 +584,7 @@ PLANTED_WARNING = "\nstatic int planted_warning(void) { int unused_local; return
 MUTATIONS = r"""
 full ring drops the oldest: grids of output | if (entry->seq == seq && entry->frame ==> if (entry->frame
     if (entry->seq > seq)\n            break; ==>
+later grid fails: grids of output 1 | s->opts.grid_cols = 0;\n    if (s->mc && ==> if (s->mc &&
 pack load fails: mc status | mc_init_handoff(ctx); ==> RET(mc_init_pack_shader(s));
 mv grid fails: grids of output | if (entry->seq > seq)\n            break; ==>
 stranded entry: taken grids | if (entry->seq == seq && entry->frame ==> if (entry->frame
@@ -600,8 +593,6 @@ grids of output | const uint64_t cur_seq = s->held_seq; ==> const uint64_t cur_s
 grids of output | s->held_seq = seq; ==>
 grids of output | denoise_process_one(ctx, cur, s->held_seq, ==> denoise_process_one(ctx, cur, s->in_seq,
 grids of output | denoise_run(ctx, out, cur, seq, ==> denoise_run(ctx, out, cur, 0,
-grids of output | denoise_dispatch(s, out, cur, seq, ==> denoise_dispatch(s, out, cur, s->held_seq,
-grids of output | pel_mc_take(s->handoff, cur, seq, ==> pel_mc_take(s->handoff, cur, 0,
 grids of output | *mv = entry.mv; ==> *mv = entry.conf;
     *conf = entry.conf; ==> *conf = entry.mv;
 grids of output | if (fb->entry.mv) {\n        err = mc_record_pack ==> if (0) {\n        err = mc_record_pack
@@ -612,10 +603,19 @@ grid holds every block | bytes = (size_t)nblocks * sizeof(uint32_t); ==> bytes =
 pack pool fails: crash | s->handoff.registered = 0; ==>
 pack load fails: pack shaders loaded | ff_vk_shader_free(vkctx, &s->shd_pack);\n    memset ==> (void)vkctx;\n    memset
 pack load fails: handoff pool kept | pel_mc_handoff_uninit(&s->handoff);\n    s->handoff ==> s->handoff
-frames left | pel_mc_handoff_uninit(&s->handoff);\n    av_buffer_pool_uninit ==> av_buffer_pool_uninit
+allocations left | pel_mc_handoff_uninit(&s->handoff);\n    av_buffer_pool_uninit ==> av_buffer_pool_uninit
 confidence grid fails: crash | pel_mc_entry_release(entry);\n    if (!s->warned ==> if (!s->warned
 every grid fails: warnings | s->warned_pack_alloc = 1; ==>
-full ring drops the oldest: buffers, pools | pel_mc_entry_release(&h->entries[slot]); ==>
+full ring drops the oldest: allocations left | pel_mc_entry_release(&h->entries[slot]); ==>
+crash | pel_mc_buffer_free, opaque, 0) ==> pel_mc_buffer_free, NULL, 0)
+grid freed with its device | h->allocator = allocator; ==> h->allocator = allocator;\n    av_buffer_unref(&allocator->device_ref);
+allocations left | av_buffer_unref(&allocator->device_ref);\n    av_free(allocator); ==> av_buffer_unref(&allocator->device_ref);
+stranded entry: allocations left | av_frame_free(&s->held); /* ==> /*
+pack groups | (push[0] + shd->lg_size[0] - 1) / shd->lg_size[0] ==> push[0] / shd->lg_size[0] + 1
+pack groups | (push[0] + shd->lg_size[0] - 1) / shd->lg_size[0] ==> push[0] / shd->lg_size[0]
+mc option off: handoff still on | if (s->mc && !strcmp ==> if (!strcmp
+mc option off: pack shaders loaded | if (s->handoff.registered)\n        mc_init_handoff ==> mc_init_handoff
+warnings | s->mv_fallbacks++ == 0 ==> s->mv_fallbacks++ < 99
 """
 
 

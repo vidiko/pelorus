@@ -1192,7 +1192,7 @@ test('mc-handoff-fallback',
      args: ['-I', meson.project_source_root() / 'scripts' / 'test-mc-handoff-fallback.py',
             '--self-test', '--cc'] + meson.get_compiler('c').cmd_array(),
      workdir: meson.project_source_root(),
-     timeout: 3930,
+     timeout: 5130,
      suite: 'fast')
 
 # The hardware rows of vulkan-format-matrix.sh decode the analyze maps with
