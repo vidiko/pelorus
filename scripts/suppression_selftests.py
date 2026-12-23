@@ -85,6 +85,41 @@ def nonpython_self_test(findings: Callable[[str, str], list[str]]) -> list[str]:
     return failures
 
 
+def javascript_self_test(findings: Callable[[str, str], list[str]]) -> list[str]:
+    """Accept bound JavaScript markers and refuse each planted defect."""
+    rule = "nosemgrep: javascript.lang.a.b"
+    valid = (
+        ("before code", f"// {rule} -- why\ncall();\n"),
+        ("behind code", f"call(); // {rule} - why\n"),
+        ("CRLF", f"// {rule} -- why\r\ncall();\r\n"),
+        ("GitLab id", "// nosemgrep: javascript_a_rule-b -- why\ncall();\n"),
+    )
+    plants = (
+        ("bare marker", "call(); // nosemgrep\n", "must open"),
+        ("no reason", f"call(); // {rule}\n", "nosemgrep needs"),
+        ("short id", "call(); // nosemgrep: rule -- why\n", "no full rule id"),
+        ("prose first", f"call(); // see {rule} -- why\n", "must open"),
+        ("block comment", f"/* {rule} -- why */ call();\n", "must open"),
+        ("nosem alias", "call(); // nosem: javascript.lang.a.b -- why\n", "must open"),
+        ("second marker", f"call(); // {rule} - why nosemgrep\n", "more than one"),
+        ("before a blank line", f"// {rule} -- why\n\ncall();\n", "code line"),
+        ("before a comment", f"// {rule} -- why\n// text\ncall();\n", "code line"),
+        ("at the end of the file", f"call();\n// {rule} -- why", "code line"),
+    )
+    failures = [
+        f"valid JavaScript marker '{label}' refused"
+        for label, source in valid
+        if findings("valid.mjs", source)
+    ]
+    for label, source, expect in plants:
+        got = findings("planted.ts", source)
+        if not got or not all(expect in finding for finding in got):
+            failures.append(f"JavaScript '{label}' not refused as '{expect}': {got}")
+        else:
+            print(f"refused as expected (JavaScript {label}): {got[0]}")
+    return failures
+
+
 def self_test_names(source: str) -> frozenset[str]:
     """Return the names of module-level functions ending in _self_test."""
     return frozenset(

@@ -51,10 +51,6 @@ exceptions:
     tool: trivy
     reason: "category D, capped at the engine maximum of 90 days: no workflow runs trivy yet; it needs a pinned vulnerability database, because trivy downloads its database at run time and two runs of one commit can disagree (ADR-0190)"
     expires: "2027-01-11"
-  - rule: HISS-19
-    path: libpelorus/src/qp_report_csv.c
-    reason: "category D, capped at the engine maximum of 90 days: second x265 CSV reader kept beside pel_tlm_parse_x265_csv because this file is VMAFx-mirrored (libpelorus/mirror-paths.txt:12, ADR-0197) and a shared helper would change the mirrored file; libpelorus/test/x265_csv_characterization_test.c pins both readers; revisit when VMAFx drops the host-C mirror (VMAFx/pelorus#496)"
-    expires: "2027-02-01"
 release:
   e2e:
     since: e79218aec5daf2bc096973c88c3c68c6834cbb80

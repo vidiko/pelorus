@@ -1,6 +1,6 @@
 <!-- markdownlint-capture -->
 <!-- markdownlint-disable MD013 -->
-# VMAFx/pelorus Agent Operating Harness
+# vidiko/pelorus Agent Operating Harness
 
 Run read-only: file edits, state mutations, commits prohibited. Mutating steps dropped; prohibitions kept.
 
@@ -8,7 +8,7 @@ Run read-only: file edits, state mutations, commits prohibited. Mutating steps d
 
 ## Core Directives & Invariants
 
-Adopted check = coverage state + catalog path; else audit scanner; else `unknown`. Gates = (none: no generated verification gate, no praetor `lefthook.yml`); edits not reflected.
+Adopted check = coverage state + catalog path; else audit scanner; else `unknown`. Gates = (repository-owned verification gate (unread) + repository-owned `lefthook.yml` (unread)); edits not reflected. Adopted-check cells credit generated gates only.
 
 | Invariant | Rule | Adopted check | On fail |
 | :--- | :--- | :--- | :--- |
