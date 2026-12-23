@@ -15,7 +15,8 @@ to uninit, compiles them against small FFmpeg shims and checks three contracts:
 * Fallback: a failure of the optional pack pass (setup or grid allocation)
   never fails or drops a frame. Denoise gets no grids for it, and the
   sequence numbers of later frames stay aligned. It warns once for all misses.
-* Ring: a full ring drops its oldest grids, and nothing allocated is left over.
+* Ring: a full ring drops its oldest grids, and closing
+  the graph leaves nothing allocated, even with grids still in it.
 
 Only block size 16 runs. Not covered: the init of denoise, barriers, exec dependencies,
 descriptors, shaders, submit faults, frames that mc must fail, links or grids to refuse,
@@ -178,12 +179,7 @@ static AVBufferPool *av_buffer_pool_init2(size_t size, void *opaque, AllocCallba
     return pool;
 }
 
-/* libavutil/frame.h */
-typedef struct AVFrame {
-    uint8_t *data[8];
-    int64_t pts;
-    int width, height;
-} AVFrame;
+typedef struct AVFrame { uint8_t *data[8]; int64_t pts; int width, height; } AVFrame; /* frame.h */
 
 static AVFrame *av_frame_clone(const AVFrame *src) {
     AVFrame *frame = av_mallocz(sizeof(*frame));
@@ -237,9 +233,9 @@ static int shader_load(FFVulkanShader *shd) {
     return shd->is_pack ? step(PACK_LOAD) : 0;
 }
 
+/* As in FFmpeg, the handles stay set. */
 static void ff_vk_shader_free(FFVulkanContext *s, FFVulkanShader *shd) {
     live_pack_shaders -= shd->is_pack && shd->loaded;
-    shd->loaded = 0;
 }
 
 #define ff_vk_shader_load(shd, ...) shader_load(shd)
@@ -334,10 +330,7 @@ static void cmd_dispatch(int buf, uint32_t x, uint32_t y, uint32_t z) {
 typedef struct AVFilterContext AVFilterContext;
 typedef struct AVFilterLink { AVFilterContext *src, *dst; int w, h; } AVFilterLink;
 typedef struct AVFilter { const char *name; } AVFilter;
-struct AVFilterContext {
-    void *priv; AVFilterLink **inputs, **outputs;
-    const AVFilter *filter;
-};
+struct AVFilterContext { void *priv; AVFilterLink **inputs, **outputs; const AVFilter *filter; };
 #define QUEUE_MAX 64
 static AVFrame *queue[QUEUE_MAX];
 static int queue_head, queue_tail, queue_eof, out_status, nb_out;
@@ -547,18 +540,21 @@ static void test_stream(const struct Stream *t, int lookahead) {
 }
 
 /* Grids that denoise never asked for must not serve a repeat of their frame. The graph
- * then closes early, while denoise still holds a frame for its lookahead. */
+ * then closes early: denoise still holds a frame, and the ring still holds grids. */
 static void test_stranded_entry(void) {
     PelorusMcEntry entry = {0};
 
     graph_open("stranded entry", 1, 1);
-    check("mc status", produce(0, 1), 0);
-    check("mc status", produce(1, 1), 0);
+    check("mc status", produce(0, 1) | produce(1, 1), 0);
     check("take", pel_mc_take(&g.mc.handoff, queue[1], 1, &entry), 1);
     check("taken grids", ((FFVkBuffer *)entry.mv->data)->frame, 1);
     check("entries kept", g.mc.handoff.count, 0);
+    check("discarded grids freed", g.mc.handoff.entries[0].mv == NULL, 1);
     pel_mc_entry_release(&entry);
     consume();
+    check("mc status", produce(2, 1) | produce(3, 1), 0);
+    for (; queue_head < queue_tail; queue_head++)
+        av_frame_free(&queue[queue_head]);
     graph_close();
 }
 
@@ -607,6 +603,10 @@ confidence grid fails: crash | pel_mc_entry_release(entry);\n    if (!s->warned 
 every grid fails: warnings | s->warned_pack_alloc = 1; ==>
 full ring drops the oldest: allocations left | pel_mc_entry_release(&h->entries[slot]); ==>
 crash | pel_mc_buffer_free, opaque, 0) ==> pel_mc_buffer_free, NULL, 0)
+stranded entry: allocations left | i < PEL_MC_HANDOFF_DEPTH; i++ ==> i < 0; i++
+stranded entry: allocations left | i < PEL_MC_HANDOFF_DEPTH; i++ ==> i < h->count; i++
+stranded entry: discarded grids freed | pel_mc_entry_release(entry);\n    }\n ==> }\n
+pack load fails: pack shaders left | memset(&s->shd_pack, 0, sizeof(s->shd_pack)); ==>
 grid freed with its device | h->allocator = allocator; ==> h->allocator = allocator;\n    av_buffer_unref(&allocator->device_ref);
 allocations left | av_buffer_unref(&allocator->device_ref);\n    av_free(allocator); ==> av_buffer_unref(&allocator->device_ref);
 stranded entry: allocations left | av_frame_free(&s->held); /* ==> /*
