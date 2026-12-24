@@ -65,7 +65,7 @@ EXCEPTIONS = (
 
 # Code blocks that may hold a < or > next to a frame-budget recipe: file, SHA-256
 # of the block's lines joined by newlines, expiry, reason. The exemption covers
-# that text only: once the block changes or goes, the gate stops (exit 2).
+# that text only: once the block or its file is gone, the gate stops (exit 2).
 BLOCK_EXEMPTIONS = (
     (
         "docs/adr/0191-nvenc-hop-derived-vulkan-device.md",
@@ -142,24 +142,35 @@ def is_ffmpeg_start(line):
     return bool(words) and words[0] == "ffmpeg"
 
 
+def indentation(line):
+    """The columns of whitespace before the text of ``line``."""
+    text = line.expandtabs(4)
+    return len(text) - len(text.lstrip())
+
+
 def closes_fence(line, opener):
     """Whether ``line`` closes the fence that ``opener``, a FENCE_RE match,
-    opened: the same character, at least as many of them, nothing after them,
-    and less than four columns deeper than the opener. An opener may have any
-    indentation, because a fence in a list is indented with its item."""
+    opened: True, False, or None when that depends on the list around the fence.
+    A closer has the same character, at least as many of them and nothing after
+    them. Markdown allows opener and closer up to three columns each past the
+    text of their container: the document at column 0 or a list item, whose text
+    starts at column 2 or later. A line with text left of that column ends the
+    list item and the fence with it. The gate does not read lists, so it asks
+    for each column that fits the opener and answers only if all agree."""
     mark = line.strip()
-    indent, depth = (
-        len(text.expandtabs(4)) - len(text.expandtabs(4).lstrip())
-        for text in (line, opener.string)
-    )
-    return (
-        len(mark) >= len(opener.group(2))
-        and set(mark) == {opener.group(2)[0]}
-        and indent < depth + 4
-    )
+    if not mark:
+        return False
+    marker = len(mark) >= len(opener.group(2)) and set(mark) == {opener.group(2)[0]}
+    indent, depth = indentation(line), indentation(opener.string)
+    answers = {
+        None if indent < column else marker and indent <= column + 3
+        for column in range(max(0, depth - 3), depth + 1)
+        if column != 1
+    }
+    return answers.pop() if len(answers) == 1 else None
 
 
-def fences(lines):
+def fences(path, lines):
     """Yield (index of the first line, index after the last) of each fence's text."""
     i = 0
     while i < len(lines):
@@ -168,16 +179,26 @@ def fences(lines):
             i += 1
             continue
         j = i + 1
-        while j < len(lines) and not closes_fence(lines[j], opener):
+        while j < len(lines):
+            closed = closes_fence(lines[j], opener)
+            if closed is None:
+                raise GateError(
+                    "%s:%d: it depends on the list around it whether this line ends"
+                    " the code block opened on line %d; indent the line at least as"
+                    " far as the opening fence, and the closing fence the same"
+                    % (path, j + 1, i + 1)
+                )
+            if closed:
+                break
             j += 1
         yield i + 1, j
         i = j + 1
 
 
-def split_blocks(text):
+def split_blocks(path, text):
     """Yield (comment_text, [(first_line_no, command_text, [line_nos])]) per fence."""
     lines = text.splitlines()
-    for start, end in fences(lines):
+    for start, end in fences(path, lines):
         yield parse_block(lines, start, end)
 
 
@@ -306,11 +327,16 @@ def refuse_shell_forms(command, name):
         )
 
 
+def expired(expiry, today):
+    """Whether an entry has run out: its expiry date is the last day it holds."""
+    return today > expiry
+
+
 def exempt_digests(path, today, table):
     """The digests ``table`` exempts in ``path``; an expired entry stops the gate."""
     entries = [entry for entry in table if entry[0] == path]
     for _, _, expiry, reason in entries:
-        if today > expiry:
+        if expired(expiry, today):
             raise GateError(
                 "%s: block exemption expired %s: %s" % (path, expiry, reason)
             )
@@ -328,7 +354,7 @@ def refuse_redirected_blocks(path, text, today=None, table=BLOCK_EXEMPTIONS):
     matches no block of its file is refused as well."""
     lines = text.splitlines()
     unused = exempt = exempt_digests(path, today or datetime.date.today(), table)
-    for start, end in fences(lines):
+    for start, end in fences(path, lines):
         digest = hashlib.sha256("\n".join(lines[start:end]).encode()).hexdigest()
         if digest in exempt:
             unused = unused - {digest}
@@ -583,7 +609,7 @@ def check_recipes(path, text, consts, off, today=None):
     lines = text.splitlines()
     if "extra-hw-frames" not in off:
         refuse_redirected_blocks(path, text, today)
-    for comments, commands in split_blocks(text):
+    for comments, commands in split_blocks(path, text):
         for first, command, nos in commands:
             encoders = ENCODER_RE.findall(command)
             kinds = {classify(e) for e in encoders}
@@ -715,7 +741,7 @@ def apply_exceptions(findings, today, exceptions=None):
     out = []
     for path, line, rule, msg in findings:
         match = [e for e in table if e[0] == path and e[1] == rule]
-        if match and today <= match[0][2]:
+        if match and not expired(match[0][2], today):
             continue
         if match:
             msg += " (exception expired %s: %s)" % (match[0][2].isoformat(), match[0][3])
@@ -723,11 +749,24 @@ def apply_exceptions(findings, today, exceptions=None):
     return out
 
 
+def refuse_unscanned_entries(scanned, tables=(EXCEPTIONS, BLOCK_EXEMPTIONS)):
+    """Refuse an entry for a document the gate does not scan: nothing else
+    would ever report that its file was removed or renamed."""
+    gone = sorted({entry[0] for table in tables for entry in table} - set(scanned))
+    if gone:
+        raise GateError(
+            "%s: not a scanned document; remove its entry from EXCEPTIONS or"
+            " BLOCK_EXEMPTIONS" % ", ".join(gone)
+        )
+
+
 def run(root, off, today=None):
     consts = load_constants(root)
     today = today or datetime.date.today()
     findings = []
-    for path in doc_files(root):
+    paths = doc_files(root)
+    refuse_unscanned_entries([str(path.relative_to(root)) for path in paths])
+    for path in paths:
         rel = str(path.relative_to(root))
         text = path.read_text(encoding="utf-8")
         findings += check_recipes(rel, text, consts, off, today)
@@ -1043,6 +1082,8 @@ def self_test():
     failures += self_test_unreadable_options()
     failures += self_test_strip_comment()
     failures += self_test_fences()
+    failures += self_test_unclear_fences()
+    failures += self_test_entry_tables()
     failures += self_test_block_exemptions()
     if failures:
         print("check-doc-recipes self-test: %d failure(s)" % failures)
@@ -1060,11 +1101,14 @@ def self_test_exceptions():
     if [(f[0], f[2]) for f in live] != [("b.md", "hw-hwdownload"), ("a.md", "sw-label")]:
         failures += 1
         print("self-test FAIL: an exception must cover one file and one rule only: %s" % live)
+    if apply_exceptions(finding, table[0][2], table) != live:
+        failures += 1
+        print("self-test FAIL: an exception must hold on its expiry date")
     dead = apply_exceptions(finding, datetime.date(2027, 1, 2), table)
     if len(dead) != 3 or "expired" not in dead[0][3]:
         failures += 1
         print("self-test FAIL: an expired exception still suppresses: %s" % dead)
-    if any(e[2] <= datetime.date.today() for e in EXCEPTIONS):
+    if any(expired(e[2], datetime.date.today()) for e in EXCEPTIONS):
         failures += 1
         print("self-test FAIL: a declared exception has expired; renew or remove it")
     return failures
@@ -1093,6 +1137,16 @@ def self_test_constants():
         }:
             failures += 1
             print("self-test FAIL: constants parsed as %s" % got)
+        try:
+            run(root, ())
+            got = ""
+        except GateError as exc:
+            got = str(exc)
+        # The tree holds none of the documents the declared entries name.
+        for entry in EXCEPTIONS + BLOCK_EXEMPTIONS:
+            if entry[0] not in got:
+                failures += 1
+                print("self-test FAIL: missing %s was not refused" % entry[0])
         failures += self_test_broken_sources(root)
     return failures + self_test_disable_arg()
 
@@ -1471,12 +1525,85 @@ def fence_cases():
             ("- a", "", "    " + tick + "bash", "    " + bad, "    " + tick),
             [4],
         ),
-        ("list fence, closer less deep", ("- a", "    " + tick, bad, " " + tick), [3]),
+        ("closer left of a one-column opener", (" " + tick, bad, tick), [2]),
+        (
+            "no closer three columns deeper than one",
+            (" " + tick, "    " + tick, bad, tick),
+            [3],
+        ),
+        (
+            "closer in any list",
+            ("- a", "    " + tick, "    " + bad, "     " + tick),
+            [3],
+        ),
+        ("closer one column deeper", ("  " + tick, "  " + bad, "   " + tick), [2]),
+        (
+            "no closer seven columns in",
+            ("   " + tick, " " * 7 + tick, "   " + bad, "   " + tick),
+            [3],
+        ),
         ("closer three columns deeper", (tick, bad, "   " + tick), [2]),
         ("no closer four columns deeper", (tick, "    " + tick, bad, tick), [3]),
         ("no closer behind a tab", (tick, "\t" + tick, bad, tick), [3]),
         ("inline code is no fence", (tick + "x" + tick, bad), []),
     )
+
+
+def unclear_fence_cases():
+    """(name, opener indentation, second line): whether that line ends the fence
+    depends on the list item around it."""
+    tick = "`" * 3
+    return (
+        ("closer four columns in", 3, "    " + tick),
+        ("closer three columns deeper", 4, " " * 7 + tick),
+        ("closer left of the opener", 4, " " + tick),
+        ("closer left of every list", 6, tick),
+        ("text left of a list item", 2, "x"),
+        ("text one column left", 4, "   x"),
+    )
+
+
+def self_test_unclear_fences():
+    """A line that ends a fence only in some lists stops the gate, with the
+    budget rule on or off, and the message names it."""
+    failures = 0
+    for name, opener, line in unclear_fence_cases():
+        text = "\n".join((" " * opener + "```", "", line, " " * opener + "```"))
+        for off in ((), ("extra-hw-frames",)):
+            try:
+                check_recipes("t.md", text, SELF_CONSTS, off)
+                got = "accepted"
+            except GateError as exc:
+                got = str(exc)
+            if not got.startswith("t.md:3: ") or "line 1;" not in got:
+                failures += 1
+                print("self-test FAIL: %s, %s off: got %r" % (name, off, got))
+    return failures
+
+
+def self_test_entry_tables():
+    """An entry holds through its expiry date, and its document must be scanned."""
+    failures = 0
+    day = datetime.date(2027, 1, 1)
+    for today, want in ((day, False), (datetime.date(2027, 1, 2), True)):
+        if expired(day, today) != want:
+            failures += 1
+            print("self-test FAIL: entry until %s read on %s" % (day, today))
+    tables = ((("a.md", "rule", day, "r"),), (("b.md", "digest", day, "r"),))
+    for scanned, want in (
+        (("a.md", "b.md"), ""),
+        (("a.md",), "b.md:"),
+        (("b.md",), "a.md:"),
+    ):
+        try:
+            refuse_unscanned_entries(scanned, tables)
+            got = ""
+        except GateError as exc:
+            got = str(exc)
+        if not got.startswith(want) or bool(got) != bool(want):
+            failures += 1
+            print("self-test FAIL: scanned %s: got %r" % (scanned, got))
+    return failures
 
 
 def self_test_fences():
@@ -1486,8 +1613,11 @@ def self_test_fences():
     failures = 0
     for name, before, want in fence_cases():
         text = "\n".join((*before, bad, fence(bad)))
-        found = check_recipes("t.md", text, SELF_CONSTS, ())
-        got = [line for _, line, _, _ in found]
+        try:
+            found = check_recipes("t.md", text, SELF_CONSTS, ())
+            got = [line for _, line, _, _ in found]
+        except GateError as exc:
+            got = str(exc)
         if got != [*want, len(before) + 3]:
             failures += 1
             print("self-test FAIL: %s: findings on lines %s" % (name, got))
@@ -1528,7 +1658,7 @@ def self_test_block_exemptions():
         if want not in got or bool(want) != bool(got):
             failures += 1
             print("self-test FAIL: %s: got %r" % (name, got))
-    if any(entry[2] <= datetime.date.today() for entry in BLOCK_EXEMPTIONS):
+    if any(expired(entry[2], datetime.date.today()) for entry in BLOCK_EXEMPTIONS):
         failures += 1
         print("self-test FAIL: a block exemption has expired; renew or remove it")
     return failures
