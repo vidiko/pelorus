@@ -99,6 +99,9 @@ SAD buffers out of device-local mapped memory with one sequential copy per
 buffer. If mc refuses an input frame or cannot submit it, it emits the frames
 it still holds. It returns the error once its output asks for a frame and its
 input has a new frame or has ended, so `ffmpeg` can write the held frames first.
+If a live source stalls without ending, neither a frame nor the error arrives
+until it resumes or ends, so an application that restarts on errors needs its
+own timeout.
 The last frames can still be lost if a filter before mc sends several frames at
 once, such as `fps` when it repeats a frame, above all if mc also feeds `split`
 (see the ADR). If the readback of the oldest held frame fails, mc returns that

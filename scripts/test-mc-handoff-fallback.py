@@ -14,7 +14,7 @@ configuration to uninit, compiles them against FFmpeg shims and checks four cont
   gets no grids for it, later sequence numbers stay aligned, and it warns once for all misses.
 * Ring: a full ring drops its oldest grids; closing the graph frees all, also queued grids.
 * Refusal: an input that mc refuses costs none of the frames submitted before it, and its
-  error arrives at the next output request (ADR-0262).
+  error waits for an output request and either new input or its end (ADR-0262).
 
 Only bsize 16 runs, with meta 0 except for the refusal. Not covered: the init of denoise,
 barriers, exec dependencies, descriptors, shaders, submit faults, a readback fault while held
@@ -336,13 +336,13 @@ static void cmd_dispatch(int buf, uint32_t x, uint32_t y, uint32_t z) {
     }
 }
 
-/* libavfilter: the link from mc to denoise is a plain queue, the one into mc holds two frames. */
+/* libavfilter: the link from mc to denoise is a plain queue, the one into mc holds three frames. */
 typedef struct AVFilterContext AVFilterContext;
 typedef struct AVFilterLink { AVFilterContext *src, *dst; int w, h; } AVFilterLink;
 typedef struct AVFilter { const char *name; } AVFilter;
 struct AVFilterContext { void *priv; AVFilterLink **inputs, **outputs; const AVFilter *filter; };
 #define QUEUE_MAX 64
-static AVFrame *queue[QUEUE_MAX], *mc_input[2];
+static AVFrame *queue[QUEUE_MAX], *mc_input[3];
 static int queue_head, queue_tail, queue_eof, mc_eof, out_status, out_wanted, in_asked, nb_out;
 static AVVulkanDeviceQueueFamily family = {3};
 
@@ -361,7 +361,8 @@ static int ff_inlink_consume_frame(AVFilterLink *link, AVFrame **frame) {
     if (!link->src) {
         *frame = mc_input[0];
         mc_input[0] = mc_input[1];
-        mc_input[1] = NULL;
+        mc_input[1] = mc_input[2];
+        mc_input[2] = NULL;
         return *frame != NULL;
     }
     if (queue_head == queue_tail)
@@ -377,7 +378,8 @@ static int ff_inlink_acknowledge_status(AVFilterLink *link, int *status, int64_t
 }
 
 /* Only mc asks, and only about its input. */
-#define ff_inlink_queued_frames(link) ((void)(link), (size_t)!!mc_input[0] + !!mc_input[1])
+#define ff_inlink_queued_frames(link) \
+    ((void)(link), (size_t)!!mc_input[0] + !!mc_input[1] + !!mc_input[2])
 
 #define ff_outlink_set_status(link, status, pts) ((void)(pts), out_status = (status))
 #define ff_outlink_frame_wanted(link) ((void)(link), out_wanted)
@@ -609,8 +611,8 @@ static void test_refused_input(const char *name, int depth) {
     check("frames sent before", queue_tail, held ? 0 : 3);
     fault = INPUT_REFUSED;
     out_wanted = 1; /* the output already waits; the held frames answer that request */
-    if (held)
-        mc_input[1] = av_frame_clone(&(AVFrame){.pts = 9}); /* came in the same push */
+    for (int i = 1; held && i < 3; i++)
+        mc_input[i] = av_frame_clone(&(AVFrame){.pts = 8 + i}); /* came in the same push */
     check("refusal returned", produce(3, 0), held ? 0 : AVERROR(EIO));
     check("frames sent", queue_tail, 3);
     for (int i = 0; i < queue_tail; i++)
@@ -700,6 +702,7 @@ frames held: request and input | (ff_inlink_queued_frames(inlink) || ==> (
 frames held: request and end of input | (ff_inlink_queued_frames(inlink) ||\n             ff_inlink_acknowledge_status(inlink, &status, &pts)) ==> ff_inlink_queued_frames(inlink)
 frames held: upstream asked | FF_FILTER_FORWARD_WANTED(outlink, inlink);\n        return FFERROR_NOT_READY; ==> return 0;
 frames held: inputs left | i < queued && ==> i < queued && !queued &&
+frames held: inputs left | i < queued && ==> i < queued && i < 1 &&
 allocations left | av_frame_free(in);\n    if (!s->count) ==> if (!s->count)
 """
 

@@ -28,6 +28,8 @@ Scope: every fenced code block in README.md and docs/**/*.md that holds an
                   least the frames its filters keep. ffmpeg applies both flags
                   to the next ``-i``, so next to such a filter the gate refuses
                   them (exit 2) after the first input or with several inputs.
+                  ``-hwaccel none`` keeps no hardware frames, so it is
+                  refused only after the last input.
 
 Exit 0 clean, 1 findings, 2 the gate could not run (missing source, unreadable
 constant).
@@ -205,10 +207,12 @@ PLAIN_FILE_OPTION_RE = re.compile(r"-/metadata(:.*)?")
 def shell_forms(command):
     """(refused, operator): characters of `command` that make it more than
     plain shell words, and the index of its first unquoted command operator
-    (; | &, but not the & of a redirection such as 2>&1), or None."""
+    (; | &, but not those of the redirections 2>&1, &> and >|), or None."""
     refused, operator, quote, i = [], None, None, 0
+    before = last = ""  # last: the character read before; a skipped one is not kept
     while i < len(command):
         ch = command[i]
+        before, last = last, ch
         if quote == "'":
             quote = None if ch == "'" else quote
         elif ch == "\\":
@@ -220,7 +224,11 @@ def shell_forms(command):
         elif ch in "'\"":
             quote = ch
         elif ch in ";|&":
-            redirect = ch == "&" and command[i - 1 : i] in ("<", ">")
+            redirect = (
+                before == ">"
+                or ch == "&"
+                and (before == "<" or command[i + 1 : i + 2] == ">")
+            )
             if operator is None and not redirect:
                 operator = i
         elif ch not in PLAIN_UNQUOTED:
@@ -267,8 +275,7 @@ def refuse_file_options(words, budget):
 def refuse_budget_forms(words):
     """Refuse budget flags in ``words`` whose value the gate cannot read: one
     from a file, one with a stream specifier, and an -extra_hw_frames that is
-    repeated or not a plain decimal number. ffmpeg applies a budget flag to the
-    next -i only, so one that may miss the filtered input is refused too."""
+    repeated or not a plain decimal number."""
     refuse_file_options(words, budget=True)
     for word in words:
         if word.startswith(tuple(flag + ":" for flag in BUDGET_FLAGS)):
@@ -282,14 +289,25 @@ def refuse_budget_forms(words):
         raise GateError("-extra_hw_frames is repeated; give it once")
     if values and not re.fullmatch(r"[0-9]+", values[0]):
         raise GateError("cannot read -extra_hw_frames %r as a number" % values[0])
+
+
+def refuse_unclear_input(words):
+    """Refuse budget flags in ``words``, one ffmpeg command, that may miss the
+    filtered input: ffmpeg applies them to the next -i only. "-hwaccel none"
+    asks for no hardware frames, so it may precede any input."""
     inputs = [at for at, word in enumerate(words) if word == "-i"]
-    flags = [at for at, word in enumerate(words) if word in BUDGET_FLAGS]
+    every_flag = [at for at, word in enumerate(words) if word in BUDGET_FLAGS]
+    flags = [at for at in every_flag if words[at : at + 2] != ["-hwaccel", "none"]]
     if flags and len(inputs) > 1:
         raise GateError(
             "cannot tell which of %d inputs the budget is for" % len(inputs)
         )
     if flags and inputs and flags[-1] > inputs[0]:
         raise GateError("%s after the input does not apply to it" % words[flags[-1]])
+    if every_flag and inputs and every_flag[-1] > inputs[-1]:
+        raise GateError(
+            "%s after the last input applies to none" % words[every_flag[-1]]
+        )
 
 
 def budget_flags(command):
@@ -302,6 +320,7 @@ def budget_flags(command):
         words = shlex.split(command[:operator])
     except ValueError as exc:
         raise GateError("cannot split the command into shell words: %s" % exc) from exc
+    refuse_unclear_input(words)
     extra, hw_dec = None, False
     for flag, value in zip(words, words[1:] + [""]):
         if flag == "-extra_hw_frames":
@@ -1198,11 +1217,26 @@ def budget_form_cases():
         ("ffmpeg -/hwaccel h.txt %s" % mc, "refused"),
         ("ffmpeg -hwaccel vulkan -extra_hw_frames 4 %s" % mc, (4, True)),
         ("ffmpeg -hwaccel none %s" % mc, (None, False)),
+        ("ffmpeg -hwaccel none -i a -i b %s" % mc, (None, False)),
+        ("ffmpeg -hwaccel none -i a -hwaccel vulkan -i b %s" % mc, "refused"),
+        ("ffmpeg -hwaccel none -i a -hwaccel none -i b %s" % mc, (None, False)),
+        ("ffmpeg -i a -hwaccel none %s" % mc, "refused"),
+        ("ffmpeg -hwaccel vulkan -i a -hwaccel none %s" % mc, "refused"),
+        ("ffmpeg -hwaccel none -i a -i b -hwaccel none %s" % mc, "refused"),
+        ("ffmpeg -hwaccel vulkan -i a %s <&3 -i b" % mc, "refused"),
         ("ffmpeg -hwaccel vulkan -extra_hw_frames 4 -i a %s" % mc, (4, True)),
         ("ffmpeg -hwaccel vulkan -i a -extra_hw_frames 4 %s" % mc, "refused"),
         ("ffmpeg -hwaccel vulkan -i a -extra_hw_frames 4 -i b %s" % mc, "refused"),
         ("ffmpeg -hwaccel vulkan -extra_hw_frames 4 -i a -i b %s" % mc, "refused"),
         ("ffmpeg -hwaccel vulkan -i a -i b %s" % mc, "refused"),
+        ("ffmpeg -hwaccel vulkan -i a %s | grep -i x" % mc, (None, True)),
+        ("ffmpeg -hwaccel vulkan -i a -i b %s | grep -i x" % mc, "refused"),
+        ("ffmpeg -hwaccel vulkan -i a %s &>log -i b" % mc, "refused"),
+        ("ffmpeg -hwaccel vulkan -i a %s >|log -i b" % mc, "refused"),
+        ("ffmpeg -hwaccel vulkan -i a %s \\>| grep -i x" % mc, (None, True)),
+        ("ffmpeg -hwaccel vulkan -i a %s '>'| grep -i x" % mc, (None, True)),
+        ("ffmpeg -hwaccel vulkan -i a %s && x -i b" % mc, (None, True)),
+        ("ffmpeg -i a %s | x -hwaccel:v vulkan" % mc, "refused"),
         ("ffmpeg -i a -hwaccel vulkan %s" % mc, "refused"),
         ("ffmpeg -i a -i b %s" % mc, (None, False)),
         (

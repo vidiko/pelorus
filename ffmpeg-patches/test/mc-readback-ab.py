@@ -23,6 +23,7 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import NamedTuple
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 predictor = importlib.import_module("mc-predictor-ab")
@@ -205,6 +206,30 @@ def self_test_run_checks() -> None:
         raise ValueError(f"check runner: exit codes {codes}, later checks run {ran}")
 
 
+def self_test_refusal_wiring(good: Run) -> int:
+    """Each refusal check runs its own graph and reads the real exit status."""
+    checks = dict(device_checks(Path("ffmpeg"), 0))
+    for name, tail in REFUSAL_TAILS.items():
+        for code in (234, 0):
+            result = mock.Mock(returncode=code, stdout=good.output, stderr=good.log)
+            with mock.patch.object(
+                predictor, "run_ffmpeg", return_value=result
+            ) as runner:
+                try:
+                    checks[f"refused frame, {name}"]()
+                    accepted = True
+                except ValueError as exc:
+                    if "exit 0" not in str(exc):
+                        raise
+                    accepted = False
+            if accepted != (code != 0):
+                raise ValueError(f"{name}: exit status {code}, accepted {accepted}")
+            for call in runner.call_args_list:
+                if not any(word.endswith(f",{tail}") for word in call.args[0]):
+                    raise ValueError(f"{name}: the check runs another graph")
+    return len(REFUSAL_TAILS)
+
+
 def self_test_refusal_runs(good: Run) -> int:
     """A build that loses frames at any one depth and graph is reported."""
     names = [name for name, _ in device_checks(Path("ffmpeg"), 0)]
@@ -240,7 +265,7 @@ def self_test_refusal_runs(good: Run) -> int:
             raise ValueError(f"accepted lost frames at {sign}")
     if "nullsink" not in REFUSAL_TAILS["split"]:
         raise ValueError("the split graph has no branch that asks at once")
-    return 5 * len(REFUSAL_TAILS)
+    return 5 * len(REFUSAL_TAILS) + self_test_refusal_wiring(good)
 
 
 def self_test_refusal() -> int:
