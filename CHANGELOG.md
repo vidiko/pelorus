@@ -12,6 +12,7 @@ All notable changes to Pelorus are documented here. The format is
 
 ### Fixed
 
+- The interop conformance fixture `libpelorus/test/interop_test.c` compares its known float values by bit pattern instead of with `==`, and its `CHECK` macro records a result through one function, so a check adds no branch to the test around it. VMAFx mirrors this file; the new version passes CodeQL's `cpp/equality-on-floats` and clang-tidy's `readability-function-size` at VMAFx's limit of 15 branches; every check still runs ([ADR-0103](docs/adr/0103-interop-sidedata-abi.md)).
 - The release build checks the signature of `SHA256SUMS` against the repository that runs the workflow instead of the fixed name `VMAFx/pelorus`. After the repository moved to another owner, a tag build would have refused its own signature ([ADR-0169](docs/adr/0169-release-provenance-slsa3.md)).
 - The provenance check of `scripts/fetch-ffmpeg-series.sh` failed every CI run after the shared series repository moved to another owner: GitHub answers 404 for the repository-scoped attestation lookup (`gh attestation verify --repo`) of releases attested before the move (CI run 44437030385). The check now looks the attestation up by the owner of `FFMPEG_SERIES_REPO` (`--owner`); the signer workflow, source ref and source commit stay pinned, so `--self-test` still refuses a wrong commit at that check ([ADR-0185](docs/adr/0185-shared-ffmpeg-fix-series.md)).
 
