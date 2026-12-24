@@ -255,6 +255,13 @@ A code block that names `ffmpeg` together with one of these filters, `-hwaccel` 
 `-extra_hw_frames` must not contain `<` or `>`, not even in a comment: a shell
 redirection can hide a flag or the whole command from the check. `BLOCK_EXEMPTIONS`
 in the script lists the single blocks that are exempt, each by its exact text.
+The check also refuses a line with three or more backticks or tildes that does
+not open or close a code block on its own line, such as a fence that opens right
+behind a list marker. Every opening fence names a language (`text` if there is
+none), every code block has a closing fence, and none opens inside HTML or front
+matter that is still open. Put a closing fence in the column of its opening
+fence; the check insists on it from the fifth column on. It also counts HTML in
+inline code: end a comment with `-->` and a tag such as `<div>` with a blank line.
 
 When a filter skips the per-frame wait, each command buffer also holds its
 input and output frames until reuse. FFmpeg uses four command buffers per

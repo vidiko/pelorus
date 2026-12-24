@@ -48,6 +48,28 @@ def _with_pipe_stdin(fn, *args, **kwargs):
             os.close(fd)
 
 
+def _self_test_line_ends(clean_doc):
+    """U+2028 ends no line in Markdown: it moves no line number, table or section."""
+    failures = 0
+    header = "| Encoder |"
+    marker = "<!-- recipe-run: vulkan-hevc -->"
+    plant = clean_doc.replace(header, header + " a\u2028b |", 1)
+    plant = plant.replace(marker, "a\u2028## b\n\n" + marker, 1)
+    if _quiet(R.check_doc, "test.md", plant) != 0:
+        print("self-test FAIL: U+2028 ends a line for check-doc")
+        failures += 1
+    want = {
+        name: (at + 1, fence + 1, command, [n + 1 for n in lines])
+        for name, (at, fence, command, lines) in R.collect_marked_recipes(
+            clean_doc
+        ).items()
+    }
+    if not want or R.collect_marked_recipes("a\u2028b\n" + clean_doc) != want:
+        print("self-test FAIL: U+2028 moves the line numbers of the recipes")
+        failures += 1
+    return failures
+
+
 def _self_test_doc(clean_doc):
     """Doc plants for --check-doc. Return the failure count."""
     failures = 0
@@ -83,6 +105,7 @@ def _self_test_doc(clean_doc):
             ),
         ),
     ]
+    failures += _self_test_line_ends(clean_doc)
     for name, ptext in plants_doc:
         rc = _quiet(R.check_doc, "test.md", ptext)
         if rc != 1:

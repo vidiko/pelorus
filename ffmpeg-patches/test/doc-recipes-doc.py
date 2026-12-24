@@ -131,7 +131,7 @@ def extract_boundary_anchors(text):
     """Return anchor set linked by the Section column in the zero-copy boundary table."""
     anchors = set()
     in_table = False
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if "| Encoder |" in line:
             in_table = True
             continue
@@ -146,7 +146,7 @@ def extract_boundary_anchors(text):
 
 def collect_marked_recipes(text):
     """Return dict of {recipe_id: (marker_line_no, fence_line_no, command_str, nos)}."""
-    lines = text.splitlines()
+    lines = text.split("\n")
     recipes = {}
     for idx, line in enumerate(lines):
         m = MARKER_RE.match(line.strip())
@@ -225,7 +225,7 @@ def _unmarked_fence_finding(path, lines, fence_start, anchor):
 
 def check_doc(path, text):
     """Static gate for docs/usage/ffmpeg.md: exit 0 clean, 1 findings."""
-    lines = text.splitlines()
+    lines = text.split("\n")
     findings = []
     boundary_anchors = extract_boundary_anchors(text)
     cur_anchor = None

@@ -35,8 +35,18 @@ Scope: every fenced code block in README.md and docs/**/*.md that holds an
                   words ffmpeg gets or hide the command from the gate.
                   BLOCK_EXEMPTIONS lists the blocks that may, by content.
 
-Exit 0 clean, 1 findings, 2 the gate could not run (missing source, unreadable
-constant).
+A line with three or more backticks or tildes in a row must open or close a
+code block where the gate can read it: after nothing but spaces or tabs, and
+with a language that starts with a letter if it opens one. Any other such line
+stops the gate (exit 2), such as a fence behind a list marker or a block quote,
+one shown inside another code block, or inline code. So does a code block
+without a closing fence, and one that opens where HTML or front matter may
+still be open: no fence counts there, so the gate would pair the wrong ones.
+
+Exit 0 clean, 1 findings, 2 the gate could not run or could not read a
+document: a missing source, a document that is not UTF-8, an unreadable
+constant, a refused form of recipe or code block, or an exemption that has
+expired or matches nothing.
 
     python3 -I scripts/check-doc-recipes.py [--root D] [--disable RULE]
     python3 -I scripts/check-doc-recipes.py --self-test
@@ -91,9 +101,29 @@ MC_SRC = "ffmpeg-patches/files/vf_pelorus_mc_vulkan.c"
 TABLE_MARK = "<!-- gate: retained-frames -->"
 
 ENCODER_RE = re.compile(r"(?:^|\s)-(?:c:v(?::\d+)?|codec:v(?::\d+)?|vcodec)\s+(\S+)")
-# A fence opener: its indentation and its marker. Text after backticks holds no
-# backtick; otherwise the line is inline code.
-FENCE_RE = re.compile(r"^(\s*)(`{3,}(?=[^`]*$)|~{3,})")
+# A fence opener: its indentation, its marker and a language. Text after backticks
+# holds no backtick; otherwise the line is inline code.
+FENCE_RE = re.compile(r"^([ \t]*)(`{3,}(?=[^`]*$)|~{3,})[ \t]*[A-Za-z]")
+MARKER_RE = re.compile(r"`{3}|~{3}")
+# What can open an HTML block in Markdown, what ends that block, and that end in
+# words. Markdown wants the start at the start of the text; the gate takes it
+# anywhere in the line, so it needs no list of the markers that may stand before
+# it.
+HTML_BLOCKS = [
+    (re.compile(start, re.IGNORECASE), re.compile(end, re.IGNORECASE), words)
+    for start, end, words in (
+        ("<!--", "-->", "-->"),
+        (r"<\?", r"\?>", "?>"),
+        (r"<!\[CDATA\[", r"\]\]>", "]]>"),
+        ("<![a-z]", ">", ">"),
+        (r"<pre(?![\w-])", "</pre>", "</pre>"),
+        (r"<script(?![\w-])", "</script>", "</script>"),
+        (r"<style(?![\w-])", "</style>", "</style>"),
+        (r"<textarea(?![\w-])", "</textarea>", "</textarea>"),
+        ("</?[a-z]", r"^[ \t]*$", "a blank line"),
+    )
+]
+FRONT_MATTER = "---"
 
 
 class GateError(Exception):
@@ -145,7 +175,13 @@ def is_ffmpeg_start(line):
 def indentation(line):
     """The columns of whitespace before the text of ``line``."""
     text = line.expandtabs(4)
-    return len(text) - len(text.lstrip())
+    return len(text) - len(text.lstrip(" "))
+
+
+def doc_lines(text):
+    """The lines of ``text`` as Markdown and bash count them. str.splitlines also
+    splits at characters such as U+2028, which end no line for either."""
+    return text.split("\n")
 
 
 def closes_fence(line, opener):
@@ -156,12 +192,16 @@ def closes_fence(line, opener):
     text of their container: the document at column 0 or a list item, whose text
     starts at column 2 or later. A line with text left of that column ends the
     list item and the fence with it. The gate does not read lists, so it asks
-    for each column that fits the opener and answers only if all agree."""
-    mark = line.strip()
+    for each column that fits the opener and answers only if all agree. An
+    opener four or more columns in may also be text of a paragraph before it, and
+    a deeper line may then open the fence, so only its own column closes it."""
+    mark = line.strip(" \t")
     if not mark:
         return False
     marker = len(mark) >= len(opener.group(2)) and set(mark) == {opener.group(2)[0]}
     indent, depth = indentation(line), indentation(opener.string)
+    if marker and depth >= 4 and indent != depth:
+        return None
     answers = {
         None if indent < column else marker and indent <= column + 3
         for column in range(max(0, depth - 3), depth + 1)
@@ -170,34 +210,88 @@ def closes_fence(line, opener):
     return answers.pop() if len(answers) == 1 else None
 
 
+def refuse_stray_marker(path, at, line):
+    """Refuse ``line``, which neither opens nor closes a code block, if it holds
+    a fence marker: a reader of Markdown may see a fence there."""
+    if MARKER_RE.search(line):
+        raise GateError(
+            "%s:%d: three backticks or tildes that open or close no code block the"
+            " gate can read; open a block on its own line with a language that starts"
+            " with a letter, such as text, close it in the same column with at least"
+            " as many of the same character, and write other text without them"
+            % (path, at + 1)
+        )
+
+
+def fence_end(path, lines, start, opener):
+    """The index of the line that closes the fence ``opener`` on line ``start``."""
+    for at in range(start + 1, len(lines)):
+        closed = closes_fence(lines[at], opener)
+        if closed is None:
+            raise GateError(
+                "%s:%d: this line may be too deep to close the code block opened on"
+                " line %d, or may end the list item that holds it; put the closing"
+                " fence in the same column as the opening one, and no text to the left"
+                " of it" % (path, at + 1, start + 1)
+            )
+        if closed:
+            return at
+        refuse_stray_marker(path, at, lines[at])
+    raise GateError("%s:%d: this code block has no closing fence" % (path, start + 1))
+
+
+def track_open(line, at, still_open):
+    """Update ``still_open``, the HTML and front matter that may be open after
+    ``line``: a dict from what ends it to the index of the line that opened it.
+    It may hold what Markdown has closed, never the reverse: an end counts only
+    after the last start on its line, since text before a start ends nothing. A
+    first line of three dashes may open front matter, which only some readers
+    know."""
+    for start, end, words in HTML_BLOCKS:
+        after = 0
+        for begin in start.finditer(line):
+            still_open.setdefault(words, at)
+            after = begin.end()
+        if end.search(line, after):
+            still_open.pop(words, None)
+    if at == 0 and line.rstrip() == FRONT_MATTER:
+        still_open[FRONT_MATTER] = at
+    elif line == FRONT_MATTER:
+        still_open.pop(FRONT_MATTER, None)
+
+
+def refuse_open(path, at, still_open):
+    """Refuse the code block on line ``at``: a reader may take it for HTML or
+    front matter."""
+    words = min(still_open, key=still_open.get)
+    raise GateError(
+        "%s:%d: this code block may open inside the HTML or front matter that starts"
+        " on line %d, where inline code counts too; put its end, %s, before the block"
+        % (path, at + 1, still_open[words] + 1, words)
+    )
+
+
 def fences(path, lines):
     """Yield (index of the first line, index after the last) of each fence's text."""
     i = 0
+    still_open = {}
     while i < len(lines):
         opener = FENCE_RE.match(lines[i])
-        if not opener:
-            i += 1
-            continue
-        j = i + 1
-        while j < len(lines):
-            closed = closes_fence(lines[j], opener)
-            if closed is None:
-                raise GateError(
-                    "%s:%d: it depends on the list around it whether this line ends"
-                    " the code block opened on line %d; indent the line at least as"
-                    " far as the opening fence, and the closing fence the same"
-                    % (path, j + 1, i + 1)
-                )
-            if closed:
-                break
-            j += 1
-        yield i + 1, j
-        i = j + 1
+        if opener:
+            if still_open:
+                refuse_open(path, i, still_open)
+            end = fence_end(path, lines, i, opener)
+            yield i + 1, end
+            i = end
+        else:
+            refuse_stray_marker(path, i, lines[i])
+            track_open(lines[i], i, still_open)
+        i += 1
 
 
 def split_blocks(path, text):
     """Yield (comment_text, [(first_line_no, command_text, [line_nos])]) per fence."""
-    lines = text.splitlines()
+    lines = doc_lines(text)
     for start, end in fences(path, lines):
         yield parse_block(lines, start, end)
 
@@ -352,7 +446,7 @@ def refuse_redirected_blocks(path, text, today=None, table=BLOCK_EXEMPTIONS):
     a block into commands. It refuses harmless blocks too, such as one with an
     arrow in a comment. ``table`` exempts single blocks by content; an entry that
     matches no block of its file is refused as well."""
-    lines = text.splitlines()
+    lines = doc_lines(text)
     unused = exempt = exempt_digests(path, today or datetime.date.today(), table)
     for start, end in fences(path, lines):
         digest = hashlib.sha256("\n".join(lines[start:end]).encode()).hexdigest()
@@ -606,7 +700,7 @@ def check_budget(path, recipe, lines, consts):
 
 def check_recipes(path, text, consts, off, today=None):
     findings = []
-    lines = text.splitlines()
+    lines = doc_lines(text)
     if "extra-hw-frames" not in off:
         refuse_redirected_blocks(path, text, today)
     for comments, commands in split_blocks(path, text):
@@ -638,7 +732,7 @@ def check_table(path, text, consts, off):
     if "retained-table" in off or TABLE_MARK not in text:
         return []
     findings = []
-    lines = text.splitlines()
+    lines = doc_lines(text)
     start = next(i for i, x in enumerate(lines) if TABLE_MARK in x)
     expect = {
         "pelorus_mc_vulkan": (consts["mc_default"], consts["mc_max"]),
@@ -679,6 +773,16 @@ def read(root, rel):
         return (root / rel).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as err:
         raise GateError("cannot read %s: %s" % (rel, err)) from err
+
+
+def read_document(path, rel):
+    """The text of a document without a byte order mark, which Markdown skips."""
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise GateError("%s: not UTF-8: %s" % (rel, exc)) from exc
+    except OSError as exc:
+        raise GateError("%s: cannot be read: %s" % (rel, exc.strerror)) from exc
 
 
 def option_row(src, name, rel):
@@ -760,6 +864,13 @@ def refuse_unscanned_entries(scanned, tables=(EXCEPTIONS, BLOCK_EXEMPTIONS)):
         )
 
 
+def check_document(path, rel, consts, off, today=None):
+    """Every finding in the document at ``path``."""
+    text = read_document(path, rel)
+    findings = check_recipes(rel, text, consts, off, today)
+    return findings + check_table(rel, text, consts, off)
+
+
 def run(root, off, today=None):
     consts = load_constants(root)
     today = today or datetime.date.today()
@@ -768,9 +879,7 @@ def run(root, off, today=None):
     refuse_unscanned_entries([str(path.relative_to(root)) for path in paths])
     for path in paths:
         rel = str(path.relative_to(root))
-        text = path.read_text(encoding="utf-8")
-        findings += check_recipes(rel, text, consts, off, today)
-        findings += check_table(rel, text, consts, off)
+        findings += check_document(path, rel, consts, off, today)
     return apply_exceptions(findings, today)
 
 
@@ -1083,6 +1192,9 @@ def self_test():
     failures += self_test_strip_comment()
     failures += self_test_fences()
     failures += self_test_unclear_fences()
+    failures += self_test_stray_markers()
+    failures += self_test_line_ends()
+    failures += self_test_html()
     failures += self_test_entry_tables()
     failures += self_test_block_exemptions()
     if failures:
@@ -1147,8 +1259,25 @@ def self_test_constants():
             if entry[0] not in got:
                 failures += 1
                 print("self-test FAIL: missing %s was not refused" % entry[0])
+        failures += self_test_run_date(root)
         failures += self_test_broken_sources(root)
     return failures + self_test_disable_arg()
+
+
+def self_test_run_date(root):
+    """The date given to run() reaches the block exemptions of each document."""
+    for entry in EXCEPTIONS + BLOCK_EXEMPTIONS:
+        (root / entry[0]).parent.mkdir(parents=True, exist_ok=True)
+        (root / entry[0]).write_text("", encoding="utf-8")
+    try:
+        run(root, (), datetime.date.max)
+        got = "accepted"
+    except GateError as exc:
+        got = str(exc)
+    if "block exemption expired" in got:
+        return 0
+    print("self-test FAIL: run ignores its date: got %r" % got)
+    return 1
 
 
 def self_test_broken_sources(root):
@@ -1446,7 +1575,7 @@ def command_start_cases():
         (">x ffmpeg -extra_hw_frames 1 -i a -/vf f.txt o.mkv", "refused"),
         ("ffmpeg -i a o.mkv\n>x ffmpeg %s" % hw, "refused"),
         (">x ffmpeg %s\nffmpeg -i a o.mkv" % hw, "refused"),
-        ("make\n```\n```\n>x ffmpeg %s" % hw, "refused"),
+        ("make\n```\n```sh\n>x ffmpeg %s" % hw, "refused"),
         (">x ffmpeg -i a o.mkv", []),
         (">x other %s" % hw, []),
         ("sudo ffmpeg %s" % hw, []),
@@ -1455,7 +1584,7 @@ def command_start_cases():
         ("# decode -> encode\nffmpeg %s" % hw, "refused"),
         ("ffmpeg %s\n# decode -> encode" % hw, "refused"),
         ("# decode -> encode\nffmpeg -i a o.mkv", []),
-        ("make ffmpeg >x\n```\n```\nffmpeg %s" % hw, found),
+        ("make ffmpeg >x\n```\n```sh\nffmpeg %s" % hw, found),
         ("A=1 ffmpeg %s" % hw, found),
     )
 
@@ -1498,68 +1627,116 @@ def fence_cases():
     frame-budget rule, lines on which a finding is expected besides it)."""
     bad = "ffmpeg -hwaccel vulkan -i a -vf pelorus_mc_vulkan o.mkv"
     tick, tilde = "`" * 3, "~" * 3
+    opener = tick + "sh"
     return (
         ("tilde fence", (tilde + "bash", bad, tilde), [2]),
-        ("tilde fence, longer closer", (tilde, bad, tilde + "~  "), [2]),
-        ("backticks in a tilde fence", (tilde, tick, bad, tilde), [3]),
-        ("tildes in a backtick fence", (tick, tilde, bad, tick), [3]),
+        ("tilde fence, longer closer", (tilde + " sh", bad, tilde + "~  "), [2]),
+        ("closer with a tab after it", (opener, bad, tick + "\t"), [2]),
         ("tilde fence, backtick in its text", (tilde + "a`b", bad, tilde), [2]),
         (
-            "three backticks in a fence of four",
-            ("`" + tick, tick, bad, "`" + tick),
-            [3],
-        ),
-        (
-            "recipe before the inner line",
-            ("`" + tick, bad, tick, bad, "`" + tick),
-            [2, 4],
-        ),
-        (
-            "three tildes in a fence of four",
-            ("~" + tilde, tilde, bad, "~" + tilde),
-            [3],
-        ),
-        ("no closer with text after it", (tick, tick + "x", bad, tick), [3]),
-        (
             "list fence",
-            ("- a", "", "    " + tick + "bash", "    " + bad, "    " + tick),
+            ("- a", "", "    " + tick + "bash", "      " + bad, "    " + tick),
             [4],
         ),
-        ("closer left of a one-column opener", (" " + tick, bad, tick), [2]),
+        ("closer left of a one-column opener", (" " + opener, bad, tick), [2]),
+        ("closer one column deeper", ("  " + opener, "  " + bad, "   " + tick), [2]),
+        ("closer three columns deeper", (opener, bad, "   " + tick), [2]),
         (
-            "no closer three columns deeper than one",
-            (" " + tick, "    " + tick, bad, tick),
+            "a tab is four columns wide",
+            ("- a", "\t" + opener, "\t" + bad, "    " + tick),
             [3],
         ),
-        (
-            "closer in any list",
-            ("- a", "    " + tick, "    " + bad, "     " + tick),
-            [3],
-        ),
-        ("closer one column deeper", ("  " + tick, "  " + bad, "   " + tick), [2]),
-        (
-            "no closer seven columns in",
-            ("   " + tick, " " * 7 + tick, "   " + bad, "   " + tick),
-            [3],
-        ),
-        ("closer three columns deeper", (tick, bad, "   " + tick), [2]),
-        ("no closer four columns deeper", (tick, "    " + tick, bad, tick), [3]),
-        ("no closer behind a tab", (tick, "\t" + tick, bad, tick), [3]),
-        ("inline code is no fence", (tick + "x" + tick, bad), []),
+        ("two backticks are no fence", ("``x``", "~~x~~"), []),
+        ("U+2028 ends no line", (opener, "# a\u2028" + bad, bad, tick), [3]),
     )
 
 
+def stray_marker_cases():
+    """(name, lines, number of the line refused for its fence marker)."""
+    tick, tilde = "`" * 3, "~" * 3
+    opener = tick + "sh"
+    after = {
+        "text after it": tick + "x",
+        "a no-break space after it": tick + "\u00a0",
+        "a no-break space before it": "\u00a0" + tick,
+        "four columns deeper": "    " + tick,
+        "behind a tab": "\t" + tick,
+        "tildes in a backtick fence": tilde,
+        "behind text": "echo " + tick,
+        "in a list": "- " + tick,
+        "another opening fence": opener,
+    }
+    before = {
+        "bullet": "- " + tick + "bash",
+        "plus": "+ " + tilde,
+        "number": "1. " + tick,
+        "nested list": "- 1) " + tick,
+        "block quote": "> " + tick,
+        "quote in a list": "- > " + tilde + "bash",
+        "inline code": "a " + tick + "x" + tick,
+        "inline code at the start": tick + "x" + tick,
+        "HTML comment": "<!-- " + tick,
+        "no-break space": "\u00a0" + opener,
+        "after U+2028": "a\u2028" + opener,
+        "no language": tick,
+        "no language, tildes": tilde + "~",
+        "a digit for a language": tick + "1",
+        "a no-break space before the language": tick + "\u00a0sh",
+    }
+    return (
+        *((name, (opener, line, tick), 2) for name, line in after.items()),
+        *((name, (line, "a", tick), 1) for name, line in before.items()),
+        ("backticks in a tilde fence", (tilde + "sh", "a", tick, tilde), 3),
+        ("three backticks in a fence of four", ("`" + opener, tick, "`" + tick), 2),
+        (
+            "three tildes in a fence of four",
+            ("~" + tilde + "sh", tilde, "~" + tilde),
+            2,
+        ),
+        ("three columns deeper than one", (" " + opener, "    " + tick, tick), 2),
+        ("seven columns in", ("   " + opener, " " * 7 + tick, "   " + tick), 2),
+        ("after a code block", (opener, "a", tick, "- " + tick), 4),
+        ("fences in HTML comments", ("<!--", tick, "-->", tick, "a", tick), 2),
+    )
+
+
+def self_test_stray_markers():
+    """A fence marker outside the forms the gate reads stops it, by line, with
+    the budget rule on or off, and so does a fence that is never closed."""
+    failures = 0
+    tick = "`" * 3
+    cases = [(*case, "three backticks or tildes") for case in stray_marker_cases()]
+    for name, lines, at in (
+        ("open fence", (tick + "sh", "a"), 1),
+        ("open fence after a closed one", (tick + "sh", "a", tick, "", tick + "sh"), 5),
+    ):
+        cases.append((name, lines, at, "no closing fence"))
+    for name, lines, at, want in cases:
+        for off in ((), ("extra-hw-frames",)):
+            try:
+                check_recipes("t.md", "\n".join(lines), SELF_CONSTS, off)
+                got = "accepted"
+            except GateError as exc:
+                got = str(exc)
+            if not got.startswith("t.md:%d: " % at) or want not in got:
+                failures += 1
+                print("self-test FAIL: %s, %s off: got %r" % (name, off, got))
+    return failures
+
+
 def unclear_fence_cases():
-    """(name, opener indentation, second line): whether that line ends the fence
-    depends on the list item around it."""
+    """(name, opener indentation, third line): that line may be too deep to close
+    the fence, or may end the list item around it."""
     tick = "`" * 3
     return (
         ("closer four columns in", 3, "    " + tick),
         ("closer three columns deeper", 4, " " * 7 + tick),
+        ("closer one column deeper than four", 4, " " * 5 + tick),
         ("closer left of the opener", 4, " " + tick),
         ("closer left of every list", 6, tick),
         ("text left of a list item", 2, "x"),
         ("text one column left", 4, "   x"),
+        ("no-break spaces left of a list item", 2, "\u00a0\u00a0x"),
     )
 
 
@@ -1568,14 +1745,14 @@ def self_test_unclear_fences():
     budget rule on or off, and the message names it."""
     failures = 0
     for name, opener, line in unclear_fence_cases():
-        text = "\n".join((" " * opener + "```", "", line, " " * opener + "```"))
+        text = "\n".join((" " * opener + "```sh", "", line, " " * opener + "```"))
         for off in ((), ("extra-hw-frames",)):
             try:
                 check_recipes("t.md", text, SELF_CONSTS, off)
                 got = "accepted"
             except GateError as exc:
                 got = str(exc)
-            if not got.startswith("t.md:3: ") or "line 1;" not in got:
+            if not got.startswith("t.md:3: ") or "on line 1, or" not in got:
                 failures += 1
                 print("self-test FAIL: %s, %s off: got %r" % (name, off, got))
     return failures
@@ -1603,6 +1780,114 @@ def self_test_entry_tables():
         if not got.startswith(want) or bool(got) != bool(want):
             failures += 1
             print("self-test FAIL: scanned %s: got %r" % (scanned, got))
+    return failures
+
+
+def html_cases():
+    """(name, lines before a code block, line of the HTML that may hold it or None)."""
+    return (
+        ("comment", ("<!--", ""), 1),
+        ("comment after text", ("a", "a <!-- b", ""), 2),
+        ("comment in a list", ("- <!--", ""), 1),
+        ("comment in a footnote", ("[^1]: <!--", ""), 1),
+        ("comment with a tag in it", ("<!--", "</pre>", ""), 1),
+        ("instruction", ("<?a", ">", ""), 1),
+        ("CDATA", ("<![CDATA[", ">", ""), 1),
+        ("declaration", ("<!DOCTYPE", ""), 1),
+        ("pre", ("<PRE>", ""), 1),
+        ("pre, other end", ("<pre>", "</script>", ""), 1),
+        ("script", ("<script>", ""), 1),
+        ("style", ("<style>", ""), 1),
+        ("textarea", ("<textarea>", ""), 1),
+        ("tag", ("", "<div>"), 2),
+        ("end tag", ("</div>",), 1),
+        ("no-break space is no blank line", ("<div>", "\u00a0"), 1),
+        ("two open", ("<pre>", "<!--", "</pre>", ""), 2),
+        ("two still open", ("<pre>", "<!--", ""), 1),
+        ("end before the start", ("a --> <!--", ""), 1),
+        ("end in a footnote label", ("[^-->]: <!--", ""), 1),
+        ("comment in a footnote label", ("[^<!---->]: <!--", ""), 1),
+        ("two tags", ("<div>", "<p>"), 1),
+        ("front matter", ("---", "a: |"), 1),
+        ("front matter, end with a blank", ("--- ", "--- "), 1),
+        ("front matter, other end", ("---", "..."), 1),
+        ("closed front matter", ("---", "a: b", "---"), None),
+        ("three dashes later", ("a", "", "---"), None),
+        ("closed comment", ("<!-- a -->",), None),
+        ("two closed comments", ("<!-- a --> <!-- b -->",), None),
+        ("closed later", ("<!--", "a", "-->"), None),
+        ("closed instruction", ("<?a ?>",), None),
+        ("closed CDATA", ("<![CDATA[ ]]>",), None),
+        ("closed declaration", ("<!DOCTYPE a>",), None),
+        ("closed pre", ("<pre>", "</PRE>", ""), None),
+        ("closed script", ("<script>", "</script>", ""), None),
+        ("closed style", ("<style>", "</style>", ""), None),
+        ("closed textarea", ("<textarea>", "</textarea>", ""), None),
+        ("tag that starts like pre", ("a <prefix>", ""), None),
+        ("tag, then a blank line", ("<div>", " \t"), None),
+        ("HTML inside an earlier block", ("```sh", "<!--", "```"), None),
+    )
+
+
+def self_test_html():
+    """Refuse a code block that may open inside HTML, and read every other."""
+    failures = 0
+    for name, before, want in html_cases():
+        lines = [*before, "```sh", "a", "```"]
+        try:
+            got = list(fences("t.md", lines))[-1]
+        except GateError as exc:
+            got = str(exc)
+        start = "t.md:%d: this code block may open inside" % (len(before) + 1)
+        if want is None:
+            ok = got == (len(before) + 1, len(before) + 2)
+        else:
+            ok = got[: len(start)] == start and " line %d," % want in got
+        if not ok:
+            failures += 1
+            print("self-test FAIL: HTML before a block: %s: got %r" % (name, got))
+    return failures
+
+
+def self_test_line_ends():
+    """U+2028 ends no line for any reader of a document, so findings after it
+    keep their line number, and a byte order mark hides no fence."""
+    head = "a\u2028b\n"
+    recipe = fence("ffmpeg -i a \\", "-vf hwdownload -c:v hevc_nvenc o.mkv")
+    arrow = fence("# a -> b", "ffmpeg -hwaccel x -i a b")
+    failures = 0
+    try:
+        check_recipes("t.md", head + arrow, SELF_CONSTS, ())
+        refused = "accepted"
+    except GateError as exc:
+        refused = str(exc)
+    found = check_recipes("t.md", head + recipe, SELF_CONSTS, ())
+    table = check_table("t.md", head + case_table(9, 4, 3, 5), SELF_CONSTS, ())
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "t.md"
+        path.write_bytes(b"\xef\xbb\xbf" + recipe.encode())
+        marked = check_document(path, "t.md", SELF_CONSTS, ())
+        path.write_bytes(b"\xff")
+        broken = []
+        for source in (path, Path(tmp)):
+            try:
+                broken.append(str(check_document(source, "t.md", SELF_CONSTS, ())))
+            except GateError as exc:
+                broken.append(str(exc))
+    for name, ok in (
+        ("block rule", refused.startswith("t.md:3: ")),
+        ("recipe rule", [row[1] for row in found] == [4]),
+        ("table rule", [row[1] for row in table] == [6]),
+        ("byte order mark", [row[1] for row in marked] == [3]),
+        ("bytes that are not UTF-8", broken[0].startswith("t.md: not UTF-8")),
+        (
+            "a document that cannot be read",
+            broken[1].startswith("t.md: cannot be read"),
+        ),
+    ):
+        if not ok:
+            failures += 1
+            print("self-test FAIL: line ends: %s" % name)
     return failures
 
 
@@ -1658,6 +1943,23 @@ def self_test_block_exemptions():
         if want not in got or bool(want) != bool(got):
             failures += 1
             print("self-test FAIL: %s: got %r" % (name, got))
+    later = fence(*body) + "\n" + fence("# c -> d", body[1])
+    try:
+        refuse_redirected_blocks("a.md", later, day, table)
+        got = "accepted"
+    except GateError as exc:
+        got = str(exc)
+    if not got.startswith("a.md:7: <"):
+        failures += 1
+        print("self-test FAIL: block after an exempt one: got %r" % got)
+    try:
+        check_recipes(BLOCK_EXEMPTIONS[0][0], "", SELF_CONSTS, (), datetime.date.max)
+        got = "accepted"
+    except GateError as exc:
+        got = str(exc)
+    if "block exemption expired" not in got:
+        failures += 1
+        print("self-test FAIL: check_recipes ignores its date: got %r" % got)
     if any(expired(entry[2], datetime.date.today()) for entry in BLOCK_EXEMPTIONS):
         failures += 1
         print("self-test FAIL: a block exemption has expired; renew or remove it")

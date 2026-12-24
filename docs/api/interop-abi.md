@@ -1,4 +1,4 @@
-<!-- markdownlint-disable MD013 MD040 MD060 -->
+<!-- markdownlint-disable MD013 MD060 -->
 # libpelorus interop ABI
 
 The Pelorus⇄vmafx data-plane contract. Public header:
@@ -25,7 +25,7 @@ entry through `pel_blob_unwrap()` first.
 
 ## Layout
 
-```
+```text
 [16-byte UUID] [PelorusSideData header (48)] [PelorusSectionDir dir[count] (16*count)]
                [section payloads, each 8-byte aligned]
 ```
@@ -407,7 +407,7 @@ rule cannot apply to it, whatever the content.
 
 **Layout.**
 
-```
+```text
 [16-byte carrier UUID 3f9b37b8-fd9a-4621-920e-9b78b55cf9b5] [COBS(image)]
 ```
 
