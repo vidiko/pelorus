@@ -39,9 +39,9 @@ Scope: every fenced code block in README.md and docs/**/*.md that holds an
                   gate stops (exit 2). It reads a command only if the line
                   starts with ``ffmpeg``, after assignments at most, so it
                   refuses ``sudo ffmpeg``, a path to ffmpeg, a filter chain
-                  on its own and a comment line alike. It also refuses a
-                  command that sh starts on an earlier line with anything
-                  but assignments.
+                  on its own and a comment line alike. It also refuses
+                  each line before such a command that may join the next
+                  line, except one that holds only assignments.
 
 A line with three or more backticks or tildes in a row must open or close a
 code block where the gate can read it: after nothing but spaces or tabs, and
@@ -159,7 +159,8 @@ def classify(encoder):
 def shell_scan(text):
     """Read ``text`` as sh does: (where a comment starts or len(text), the quote
     still open at the end or "", whether the last character is escaped). A
-    comment starts at a # that begins a word outside quotes and is not escaped;
+    comment starts at a # that begins a word outside quotes and is not escaped,
+    so after a blank or an operator;
     a backslash outside single quotes escapes the next character."""
     quote, escaped, word_start = "", False, True
     for i, ch in enumerate(text):
@@ -174,7 +175,7 @@ def shell_scan(text):
         elif ch == "#" and word_start:
             return i, "", False
         else:
-            word_start = ch in SHELL_BLANKS
+            word_start = ch in SHELL_BLANKS or ch in ";|&()<>"
     return len(text), quote, escaped
 
 
@@ -198,7 +199,7 @@ def refuse_other_blank(path, line_no, text):
 
 def is_ffmpeg_start(line):
     words = strip_comment(line).split()
-    while words and ASSIGNMENT_RE.match(words[0]):
+    while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
         words.pop(0)
     return bool(words) and words[0] == "ffmpeg"
 
@@ -405,7 +406,21 @@ FILE_OPTION_RE = re.compile(r"-/.+|-[a-z_]+_script([:<>&].*)?")
 # File options whose value is known to hold no filtergraph. This is an allow-list,
 # so an option that is not in it is refused.
 PLAIN_FILE_OPTION_RE = re.compile(r"-/metadata(:.*)?")
-ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# A line that passes no words and no open quote to the next one in sh: plain
+# characters, variables, quotes that close again, and a comment. JOINED_ENV_RE is
+# a line of assignments that a backslash joins to the next one. The lookahead
+# takes each variable name whole: one that can be split in many ways makes the
+# time to refuse a line grow exponentially.
+SHELL_WORD = (
+    r"""(?:[%s]|\$[A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_])|'[^']*'|"[^"\\$`]*")*"""
+)
+CLEAR_LINE_RE = re.compile(
+    SHELL_WORD % r"A-Za-z0-9_./:,=+%@~^;|& \t-" + r"(?:(?<![^ \t])#.*)?"
+)
+JOINED_ENV_RE = re.compile(
+    r"[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=%s[ \t]+)+\\"
+    % (SHELL_WORD % "A-Za-z0-9_./:,=+%@~^-")
+)
 
 
 def shell_forms(command):
@@ -537,42 +552,40 @@ def filter_lines(lines, start, end):
     }
 
 
-def starts_command(lines, start, at):
-    """Whether sh starts a command with the ffmpeg line at index ``at``, or with
-    assignments joined to it from the lines before. The lines are read from
-    ``start`` on, since an open quote or a joining backslash can reach over
-    several of them."""
-    before = ""
-    for line in lines[start:at]:
-        before += line
-        _, quote, escaped = shell_scan(before)
-        if escaped:
-            before = before[:-1]
-        elif quote:
-            before += "\n"
-        else:
-            before = ""
-    return all(ASSIGNMENT_RE.match(word) for word in before.split()) and (
-        is_ffmpeg_start(before + lines[at])
-    )
+def unclear_line(lines, start, at, read_lines):
+    """The number of the first of ``lines[start:at]`` that may pass words or an open
+    quote to the line after it, or None. A line is clear if it is part of a command the gate has read
+    (``read_lines``), if it has the form of CLEAR_LINE_RE, or if it holds nothing
+    but assignments and a joining backslash. This is an allow-list: sh joins lines
+    in too many ways to list, so a harmless line can count as unclear."""
+    for k in range(start, at):
+        if k + 1 in read_lines or CLEAR_LINE_RE.fullmatch(lines[k]):
+            continue
+        if not JOINED_ENV_RE.fullmatch(lines[k]):
+            return k + 1
+    return None
 
 
 def refuse_unread_filters(path, lines, block, commands):
     """Refuse a line of the fence ``block``, (start, end), that names a
-    frame-keeping filter outside the ``commands`` read from it, or in a command
-    that starts on an earlier line than the gate read. A shell can start ffmpeg
-    in too many ways to list, so the rule goes by the name of the filter."""
+    frame-keeping filter outside the ``commands`` read from it. A shell can start
+    ffmpeg in too many ways to list, so the rule goes by the name of the filter.
+    Refuse a line before such a command, too, if the command may start there."""
     start, end = block
     if is_text_block(lines, start):
         return
     read_lines = {line_no for _, _, nos in commands for line_no in nos}
     named = filter_lines(lines, start, end)
     for first, _, nos in commands:
-        if named & set(nos) and not starts_command(lines, start, first - 1):
+        if not named & set(nos):
+            continue
+        unclear = unclear_line(lines, start, first - 1, read_lines)
+        if unclear:
             raise GateError(
-                "%s:%d: a backslash or an open quote joins this line to the one"
-                " before it, so the command starts there and the gate would miss a"
-                " part of it; start the command with ffmpeg" % (path, first)
+                "%s:%d: a quote, a backslash or another special character may join"
+                " this line to the ffmpeg command on line %d, so the gate could miss"
+                " a part of that command; write this line plainly or move it to its"
+                " own block" % (path, unclear, first)
             )
     unread = named - read_lines
     if unread:
@@ -1577,7 +1590,8 @@ def self_test_backslash_blank():
 
 
 def self_test_unread_lines():
-    """The refusal names the first line that holds a part of an unread name."""
+    """The refusal names the first line that holds a part of an unread name, or
+    the line that may join the next one."""
     failures = 0
     name = "pelorus_mc_vulkan"
     for lines, at in (
@@ -1585,13 +1599,15 @@ def self_test_unread_lines():
         (("# a", "x pelorus_\\", "mc_vulkan"), 3),
         (("ffmpeg -i a pelorus_", "mc_vulkan"), 3),
         (("ffmpeg -i a o.mkv", "x pelo\\", "rus_mc_\\", "vulkan"), 3),
+        (("echo a", "echo 'a", "ffmpeg -i a -vf %s o.mkv" % name), 3),
     ):
+        text = "a quote" if lines[-1].endswith("o.mkv") else "this line names"
         try:
             check_recipes("t.md", fence(*lines), SELF_CONSTS, ())
             got = "accepted"
         except GateError as exc:
             got = str(exc)
-        if not got.startswith("t.md:%d: this line names" % at):
+        if not got.startswith("t.md:%d: %s" % (at, text)):
             failures += 1
             print("self-test FAIL: unread name in %r: got %r" % (lines, got))
     return failures
@@ -1816,6 +1832,18 @@ def unread_name_cases():
         (other % "pelorus_$'mc'_vulkan", "refused"),
         (other % 'pelorus_$"denoise"_vulkan', "refused"),
         (other % "'pelorus_ mc\t_vulkan'", "refused"),
+        (other % "pelorus_deband_vulkan", []),
+        ("%s # pelorus_mc_vulkan" % good, []),
+        (good.replace("mc_v", "mc_\\\nv"), []),
+        ("sudo ffmpeg -hwaccel vulkan -i a o.mkv", []),
+    )
+
+
+def unclear_line_cases():
+    """(command, rules found or "refused"): lines before a recipe that may join
+    the next one, and lines that cannot."""
+    good = "ffmpeg -extra_hw_frames 4 -i a -vf pelorus_mc_vulkan=async_depth=4 o.mkv"
+    return (
         ("$FF -hwaccel vulkan \\\n%s" % good, "refused"),
         ("$FF -hwaccel cuda \\\n%s" % good.replace("mc_v", "mc_\\\nv"), "refused"),
         ("$FF \\\nA=1 \\\n%s" % good, "refused"),
@@ -1824,18 +1852,33 @@ def unread_name_cases():
         ("$FF -metadata t='x\n# y' -hwaccel cuda \\\n%s" % good, "refused"),
         ("$FF -hwaccel cuda x\\\n#y \\\n%s" % good, "refused"),
         ("echo 'a\n%s" % good, "refused"),
-        ("echo 'a\nb'\n%s" % good, []),
+        ("echo 'a\nb'\n%s" % good, "refused"),
+        ("echo a \\\\\n%s" % good, "refused"),
         ("A='x\ny' \\\n%s" % good, "refused"),
-        ("A=1\\\n%s" % good, "refused"),
+        ("A=1;sudo \\\n%s" % good, "refused"),
+        ("A=1 sudo \\\n%s" % good, "refused"),
+        ("A=$(ffmpeg \\\n%s" % good, "refused"),
+        *(
+            ("%s# '\n$FF -metadata t='x\n #' -metadata c=\\\n%s" % (a, good), "refused")
+            for a in ("true;", "true|", "true&", "(true)", "ffmpeg -i a o.mkv;")
+        ),
+        ("$FF -metadata t=$'a\\'\n #' -metadata c=\\\n%s" % good, "refused"),
+        ("$FF -metadata t=${A:-x\n%s" % good, "refused"),
+        ("a=(ffmpeg -hwaccel cuda\n%s" % good, "refused"),
+        ("`echo ffmpeg\n%s" % good, "refused"),
+        ("echo a)\n%s" % good, "refused"),
+        ("ls%s *\n%s" % (" $OUTPUT_DIRECTORY" * 40, good), "refused"),
+        ("A=%s* \\\n%s" % ("$OUTPUT_DIRECTORY" * 40, good), "refused"),
+        ("ls $OUTPUT_DIRECTORY/$A.$B |\n%s" % good, []),
+        ("echo a#'\n%s" % good, "refused"),
+        ("export A=\"b c\" B='d'; cd $C && ls -l | wc # don't\n\n%s" % good, []),
+        ("ffmpeg -i a -metadata \\\n t='x\ny' o.mkv # don't\n%s" % good, []),
+        ("A='x y' B=\"$\" \\\n%s" % good, "refused"),
+        ("A='x y' B=$C \\\n%s" % good, []),
         ("$FF -hwaccel vulkan \\\nffmpeg -i a o.mkv", []),
         ("B=2 \\\nA=1 \\\n%s" % good, []),
-        ("# a comment \\\n%s" % good, []),
-        ("echo a \\\\\n%s" % good, []),
-        (other % "pelorus_deband_vulkan", []),
-        ("%s # pelorus_mc_vulkan" % good, []),
+        ("# a comment, don't \\\n%s" % good, []),
         ("A=1 \\\n%s" % good, []),
-        (good.replace("mc_v", "mc_\\\nv"), []),
-        ("sudo ffmpeg -hwaccel vulkan -i a o.mkv", []),
     )
 
 
@@ -2328,6 +2371,7 @@ def self_test_budget_scope():
         *command_start_cases(),
         *quoted_newline_cases(),
         *unread_name_cases(),
+        *unclear_line_cases(),
         *redirection_cases(),
         *budget_scope_cases(),
     )

@@ -271,15 +271,19 @@ In every code block other than a `text` block, a line that names
 check reads. It reads a command whose line starts with `ffmpeg`, or with variable
 assignments before `ffmpeg`, and refuses the filter name anywhere else: behind
 `sudo` or a path to ffmpeg, in a filter chain on its own, or in a comment line.
-It also refuses such a command if a backslash or an open quote joins its line to
-an earlier one that holds more than variable assignments. Put a fragment, program
-output, source code or a command of another program in a `text` block. There the
-check reads only the lines that start with `ffmpeg`, as commands, and accepts the
-filter name and a no-break space on every other line.
+Put a fragment, program output, source code or a command of another program in a
+`text` block. There the check reads only the lines that start with `ffmpeg`, as
+commands, and accepts the filter name and a no-break space on every other line.
+
+Each line before such a command in its code block must end on its own, so that
+the command cannot start there. Plain words, simple variables such as `$HOME`
+outside double quotes, quotes that close on the same line and comments are fine. So is a line of
+variable assignments that ends in a backslash. The check refuses any other
+line, such as one with an open quote, brackets or `$(...)`.
 
 In a command, a backslash that joins two lines must be the last character of its
-line. The check refuses white space after it, because a shell then ends the
-command there.
+line. The check refuses white space after it, because the backslash then joins
+nothing.
 
 When a filter skips the per-frame wait, each command buffer also holds its
 input and output frames until reuse. FFmpeg uses four command buffers per
