@@ -195,7 +195,7 @@ typedef struct PelorusMcVulkanContext {
     AVBufferRef *gpred_buf;
     int prevmv_clear; /* prevmv_buf is fresh: zero it on the GPU before the search */
 
-    int input_err; /* error of a dropped input, returned at the next output request */
+    int input_err; /* error of a dropped input, returned on the next input or its end */
 
     /* Causal previous frame (a clone — refcount bump, no pixel copy). */
     AVFrame *prev;
@@ -1229,16 +1229,20 @@ static int mc_finish_ready(AVFilterContext *ctx, int depth)
 
 /* Free an input that was refused or not submitted, and report err. The frames
  * submitted before it are good, so they go out first. The caller reads them only
- * if this activation succeeds: a returned error, or an error status behind a
- * filter with default activation, fails the push that is running. So err waits
- * in input_err until the output asks for another frame. */
+ * if the push that is running succeeds: a returned error, or an error status
+ * behind a filter with default activation, fails it. So err waits in input_err,
+ * and inputs that came with the refused one must not trigger it: free them. */
 static int mc_drop_input(AVFilterContext *ctx, AVFrame **in, int err)
 {
     PelorusMcVulkanContext *s = ctx->priv;
+    AVFilterLink *inlink = ctx->inputs[0];
+    const size_t queued = ff_inlink_queued_frames(inlink);
 
     av_frame_free(in);
     if (!s->count)
         return err;
+    for (size_t i = 0; i < queued && ff_inlink_consume_frame(inlink, in) > 0; i++)
+        av_frame_free(in);
     s->input_err = err;
     return mc_finish_ready(ctx, 1);
 }
@@ -1255,8 +1259,17 @@ static int mc_vulkan_activate(AVFilterContext *ctx)
 
     FF_FILTER_FORWARD_STATUS_BACK(outlink, inlink);
 
-    if (s->input_err)
-        return ff_outlink_frame_wanted(outlink) ? s->input_err : FFERROR_NOT_READY;
+    /* The push that sent the held frames can also bring a request (split asks
+     * again at once) or an input (fps repeats a frame). Fail only on both: by
+     * then the caller has normally read the frames. */
+    if (s->input_err) {
+        if (ff_outlink_frame_wanted(outlink) &&
+            (ff_inlink_queued_frames(inlink) ||
+             ff_inlink_acknowledge_status(inlink, &status, &pts)))
+            return s->input_err;
+        FF_FILTER_FORWARD_WANTED(outlink, inlink);
+        return FFERROR_NOT_READY;
+    }
 
     ret = ff_inlink_consume_frame(inlink, &in);
     if (ret < 0)

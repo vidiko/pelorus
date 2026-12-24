@@ -25,7 +25,9 @@ Scope: every fenced code block in README.md and docs/**/*.md that holds an
   extra-hw-frames a recipe that chains ``pelorus_mc_vulkan`` or
                   ``pelorus_denoise_vulkan`` behind a hardware decoder
                   (``-hwaccel``) must set ``-extra_hw_frames N`` with N at
-                  least the frames its filters keep.
+                  least the frames its filters keep. ffmpeg applies both flags
+                  to the next ``-i``, so next to such a filter the gate refuses
+                  them (exit 2) after the first input or with several inputs.
 
 Exit 0 clean, 1 findings, 2 the gate could not run (missing source, unreadable
 constant).
@@ -265,7 +267,8 @@ def refuse_file_options(words, budget):
 def refuse_budget_forms(words):
     """Refuse budget flags in ``words`` whose value the gate cannot read: one
     from a file, one with a stream specifier, and an -extra_hw_frames that is
-    repeated or not a plain decimal number."""
+    repeated or not a plain decimal number. ffmpeg applies a budget flag to the
+    next -i only, so one that may miss the filtered input is refused too."""
     refuse_file_options(words, budget=True)
     for word in words:
         if word.startswith(tuple(flag + ":" for flag in BUDGET_FLAGS)):
@@ -279,6 +282,14 @@ def refuse_budget_forms(words):
         raise GateError("-extra_hw_frames is repeated; give it once")
     if values and not re.fullmatch(r"[0-9]+", values[0]):
         raise GateError("cannot read -extra_hw_frames %r as a number" % values[0])
+    inputs = [at for at, word in enumerate(words) if word == "-i"]
+    flags = [at for at, word in enumerate(words) if word in BUDGET_FLAGS]
+    if flags and len(inputs) > 1:
+        raise GateError(
+            "cannot tell which of %d inputs the budget is for" % len(inputs)
+        )
+    if flags and inputs and flags[-1] > inputs[0]:
+        raise GateError("%s after the input does not apply to it" % words[flags[-1]])
 
 
 def budget_flags(command):
@@ -1187,6 +1198,13 @@ def budget_form_cases():
         ("ffmpeg -/hwaccel h.txt %s" % mc, "refused"),
         ("ffmpeg -hwaccel vulkan -extra_hw_frames 4 %s" % mc, (4, True)),
         ("ffmpeg -hwaccel none %s" % mc, (None, False)),
+        ("ffmpeg -hwaccel vulkan -extra_hw_frames 4 -i a %s" % mc, (4, True)),
+        ("ffmpeg -hwaccel vulkan -i a -extra_hw_frames 4 %s" % mc, "refused"),
+        ("ffmpeg -hwaccel vulkan -i a -extra_hw_frames 4 -i b %s" % mc, "refused"),
+        ("ffmpeg -hwaccel vulkan -extra_hw_frames 4 -i a -i b %s" % mc, "refused"),
+        ("ffmpeg -hwaccel vulkan -i a -i b %s" % mc, "refused"),
+        ("ffmpeg -i a -hwaccel vulkan %s" % mc, "refused"),
+        ("ffmpeg -i a -i b %s" % mc, (None, False)),
         (
             "ffmpeg -hwaccel vaapi -hwaccel_output_format vaapi -i /a/b_script %s" % mc,
             (None, True),
@@ -1220,6 +1238,8 @@ def budget_scope_cases():
         ("ffmpeg -extra_hw_frames 1+1 -i a.mkv o.mkv", []),
         ("ffmpeg -extra_hw_frames 1 -i a -extra_hw_frames 2 -i b o.mkv", []),
         ("ffmpeg -/hwaccel h.txt -i a.mkv o.mkv", []),
+        ("ffmpeg -hwaccel vulkan -i a -i b -vf scale=2:2 o.mkv", []),
+        ("ffmpeg -hwaccel vulkan -i a -extra_hw_frames 4 -i b %s" % mc, "refused"),
         ("ffmpeg -i a.mkv -/metadata title.txt o.mkv", []),
         ("ffmpeg -i a.mkv -/metadata:s:v:0 title.txt o.mkv", []),
         ("ffmpeg -extra_hw_frames 4 -/metadata title.txt %s" % mc, []),

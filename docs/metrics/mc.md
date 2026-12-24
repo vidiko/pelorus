@@ -97,9 +97,12 @@ of input it finishes every remaining frame, even on a clip shorter than the
 queue depth. Each readback still calls `ff_vk_exec_wait` and copies the MV and
 SAD buffers out of device-local mapped memory with one sequential copy per
 buffer. If mc refuses an input frame or cannot submit it, it emits the frames
-it still holds and returns the error at the next output request. If the readback of
-the oldest held frame fails, mc returns that error at once, and the frames it
-still holds are not emitted. Mc computes the frame scalars and confidence grid
+it still holds. It returns the error once its output asks for a frame and its
+input has a new frame or has ended, so `ffmpeg` can write the held frames first.
+The last frames can still be lost if a filter before mc sends several frames at
+once, such as `fps` when it repeats a frame, above all if mc also feeds `split`
+(see the ADR). If the readback of the oldest held frame fails, mc returns that
+error at once, and the frames it still holds are not emitted. Mc computes the frame scalars and confidence grid
 from cached host memory. It allocates the copy targets and p95 scratch only
 when the block grid first appears or grows. `motion_magnitude_p95` is an O(n)
 radix select over the non-negative magnitudes, bit-identical to the earlier

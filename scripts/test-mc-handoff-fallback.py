@@ -336,14 +336,14 @@ static void cmd_dispatch(int buf, uint32_t x, uint32_t y, uint32_t z) {
     }
 }
 
-/* libavfilter: the link from mc to denoise is a plain queue, the one into mc holds a frame. */
+/* libavfilter: the link from mc to denoise is a plain queue, the one into mc holds two frames. */
 typedef struct AVFilterContext AVFilterContext;
 typedef struct AVFilterLink { AVFilterContext *src, *dst; int w, h; } AVFilterLink;
 typedef struct AVFilter { const char *name; } AVFilter;
 struct AVFilterContext { void *priv; AVFilterLink **inputs, **outputs; const AVFilter *filter; };
 #define QUEUE_MAX 64
-static AVFrame *queue[QUEUE_MAX], *mc_input;
-static int queue_head, queue_tail, queue_eof, out_status, out_wanted, nb_out;
+static AVFrame *queue[QUEUE_MAX], *mc_input[2];
+static int queue_head, queue_tail, queue_eof, mc_eof, out_status, out_wanted, in_asked, nb_out;
 static AVVulkanDeviceQueueFamily family = {3};
 
 static int ff_filter_frame(AVFilterLink *link, AVFrame *frame) {
@@ -359,8 +359,9 @@ static int ff_filter_frame(AVFilterLink *link, AVFrame *frame) {
 
 static int ff_inlink_consume_frame(AVFilterLink *link, AVFrame **frame) {
     if (!link->src) {
-        *frame = mc_input;
-        mc_input = NULL;
+        *frame = mc_input[0];
+        mc_input[0] = mc_input[1];
+        mc_input[1] = NULL;
         return *frame != NULL;
     }
     if (queue_head == queue_tail)
@@ -372,14 +373,18 @@ static int ff_inlink_consume_frame(AVFilterLink *link, AVFrame **frame) {
 static int ff_inlink_acknowledge_status(AVFilterLink *link, int *status, int64_t *pts) {
     *status = -1;
     *pts = 0;
-    return queue_eof;
+    return link->src ? queue_eof : mc_eof;
 }
+
+/* Only mc asks, and only about its input. */
+#define ff_inlink_queued_frames(link) ((void)(link), (size_t)!!mc_input[0] + !!mc_input[1])
 
 #define ff_outlink_set_status(link, status, pts) ((void)(pts), out_status = (status))
 #define ff_outlink_frame_wanted(link) ((void)(link), out_wanted)
 #define ff_filter_set_ready(ctx, priority) (void)(ctx)
 #define FF_FILTER_FORWARD_STATUS_BACK(outlink, inlink) (void)(outlink)
-#define FF_FILTER_FORWARD_WANTED(outlink, inlink) (void)(outlink)
+#define FF_FILTER_FORWARD_WANTED(outlink, inlink) \
+    do { if (ff_outlink_frame_wanted(outlink)) { in_asked++; return 0; } } while (0)
 #define av_pix_fmt_count_planes(format) 1
 #define pel_vk_refuse_interlaced(ctx, frame) step(INPUT_REFUSED)
 #define pel_vk_sample_scale(format) ((void)(format), 1.0f)
@@ -447,7 +452,7 @@ static void graph_open(const char *name, int lookahead, int mc) {
     memset(&g, 0, sizeof(g));
     live_objects = live_pack_shaders = warnings = grid_fail_at = 0;
     fault = NO_FAULT;
-    queue_head = queue_tail = queue_eof = out_status = out_wanted = nb_out = nb_got = 0;
+    queue_head = queue_tail = queue_eof = mc_eof = out_status = out_wanted = in_asked = nb_out = nb_got = 0;
     g.frames.device_ref = av_buffer_create((uint8_t *)&graph_device, 0, NULL, NULL, 0);
     g.mc = (PelorusMcVulkanContext){.vkctx.mprops = 1, .shd_pack.is_pack = 1, .bsize = 16};
     g.mc.vkctx.frames = &g.frames;
@@ -473,7 +478,7 @@ static int produce(int index, int repeated) {
     int err;
 
     producing = index;
-    mc_input = av_frame_clone(&frame);
+    mc_input[0] = av_frame_clone(&frame);
     err = mc_vulkan_activate(&g.mc_ctx);
     producing = -1;
     return err;
@@ -577,7 +582,22 @@ static void test_stranded_entry(void) {
 
 /* An input that mc refuses must not cost the frames submitted before it. A returned
  * error or an error status stops the reader before it sees them, so with frames held
- * mc sends them, succeeds, and returns the error at the next output request. */
+ * mc sends them and succeeds. The error needs an output request and new input: within
+ * the same push split can ask again, and fps can send a repeated frame. */
+static void test_held_error(void) {
+    out_wanted = 1;
+    check("request without input", mc_vulkan_activate(&g.mc_ctx), 0);
+    check("upstream asked", in_asked, 1);
+    out_wanted = 0;
+    check("input without request", produce(4, 0), FFERROR_NOT_READY);
+    out_wanted = 1;
+    check("request and input", mc_vulkan_activate(&g.mc_ctx), AVERROR(EIO));
+    av_frame_free(&mc_input[0]);
+    mc_eof = 1;
+    check("request and end of input", mc_vulkan_activate(&g.mc_ctx), AVERROR(EIO));
+    check("frames sent after", queue_tail, 3);
+}
+
 static void test_refused_input(const char *name, int depth) {
     const int held = depth > 1;
 
@@ -589,6 +609,8 @@ static void test_refused_input(const char *name, int depth) {
     check("frames sent before", queue_tail, held ? 0 : 3);
     fault = INPUT_REFUSED;
     out_wanted = 1; /* the output already waits; the held frames answer that request */
+    if (held)
+        mc_input[1] = av_frame_clone(&(AVFrame){.pts = 9}); /* came in the same push */
     check("refusal returned", produce(3, 0), held ? 0 : AVERROR(EIO));
     check("frames sent", queue_tail, 3);
     for (int i = 0; i < queue_tail; i++)
@@ -596,14 +618,9 @@ static void test_refused_input(const char *name, int depth) {
     check("frames still held", g.mc.count, 0);
     check("output link status", out_status, 0);
     fault = NO_FAULT;
-    if (held) {
-        check("before the next request", produce(4, 0), FFERROR_NOT_READY);
-        av_frame_free(&mc_input);
-        out_wanted = 1;
-        check("at the next request", produce(5, 0), AVERROR(EIO));
-        av_frame_free(&mc_input);
-        check("frames sent after", queue_tail, 3);
-    }
+    check("inputs left", (long)ff_inlink_queued_frames(&g.in), 0);
+    if (held)
+        test_held_error();
     for (; queue_head < queue_tail; queue_head++)
         av_frame_free(&queue[queue_head]);
     graph_close();
@@ -676,8 +693,13 @@ frames held: refusal returned | return mc_drop_input(ctx, &in, ret); ==> { av_fr
 frames held: frames sent | s->input_err = err;\n    return mc_finish_ready(ctx, 1); ==> s->input_err = err;\n    return 0;
 nothing held: refusal returned | if (!s->count)\n        return err; ==> if (!s->count)\n        return 0;
 frames held: output link status | s->input_err = err; ==> s->input_err = err;\n    ff_outlink_set_status(ctx->outputs[0], err, 0);
-frames held: at the next request | s->input_err = err; ==>
-frames held: before the next request | ff_outlink_frame_wanted(outlink) ? s->input_err : FFERROR_NOT_READY ==> s->input_err
+frames held: request and input | s->input_err = err; ==>
+frames held: input without request | if (ff_outlink_frame_wanted(outlink) &&\n            (ff_inlink ==> if ((ff_inlink
+frames held: request without input | if (ff_outlink_frame_wanted(outlink) && ==> if (ff_outlink_frame_wanted(outlink) ||
+frames held: request and input | (ff_inlink_queued_frames(inlink) || ==> (
+frames held: request and end of input | (ff_inlink_queued_frames(inlink) ||\n             ff_inlink_acknowledge_status(inlink, &status, &pts)) ==> ff_inlink_queued_frames(inlink)
+frames held: upstream asked | FF_FILTER_FORWARD_WANTED(outlink, inlink);\n        return FFERROR_NOT_READY; ==> return 0;
+frames held: inputs left | i < queued && ==> i < queued && !queued &&
 allocations left | av_frame_free(in);\n    if (!s->count) ==> if (!s->count)
 """
 

@@ -14,9 +14,9 @@ retired).
 
 Patch 0007 changes the mc host filter on `n9.0.2` with shared series `v0.5.0`. The shaders and interop ABI stay unchanged. With `meta=1`, `async_depth` defaults to 2 and ranges from 1 to 4. With `meta=0`, mc emits immediately after submission.
 
-On rebase, check that `ff_vk_exec_get` still rotates through at least `PEL_MC_MAX_ASYNC_DEPTH` contexts and `ff_vk_exec_wait` waits on the submitted fence before releasing dependencies. Keep the saved grid and search buffers alive through readback. Advance the previous reference at submission and publish handoff entries only at emission. Drain the FIFO before forwarding input status. When mc refuses an input frame or cannot submit it, drain the FIFO, return success, and return the error at the next output request; recheck that `ffmpeg` still reads the sink between those two steps (`mc-readback-ab.py` tests it on a device).
+On rebase, check that `ff_vk_exec_get` still rotates through at least `PEL_MC_MAX_ASYNC_DEPTH` contexts and `ff_vk_exec_wait` waits on the submitted fence before releasing dependencies. Keep the saved grid and search buffers alive through readback. Advance the previous reference at submission and publish handoff entries only at emission. Drain the FIFO before forwarding input status. When mc refuses an input frame or cannot submit it, drain the FIFO, free the inputs that came with it, and return success; return the error once the output asks for a frame and the input has a new frame or has ended. Recheck that `ffmpeg` still reads the sink between those two steps (`mc-readback-ab.py` tests it on a device).
 
-Compare depths with `ffmpeg-patches/test/mc-readback-ab.py` and run the `mc_depth1`, `mc` and `mc_depth4` lavapipe soaks ([research 0109](research/0109-mc-gpu-predictors.md)).
+Compare depths with `ffmpeg-patches/test/mc-readback-ab.py` and run the `mc_fallback` (depth 1), `mc` (depth 2) and `mc_denoise` (depth 4) lavapipe soaks ([research 0109](research/0109-mc-gpu-predictors.md)).
 
 ## 2026-12-16 — mc to denoise GPU handoff (ADR-0260, 3B-2, regenerates 0003, 0007, 0014, 0015, 0017, 0018)
 

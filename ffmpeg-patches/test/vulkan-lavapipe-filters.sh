@@ -56,13 +56,13 @@ LAYER=VK_LAYER_KHRONOS_validation
 # Expected showinfo counts on the patched stack. Zero asserts no entry.
 SOAK_TABLE=(
     "denoise_ring|pelorus_denoise_vulkan=prev=4:lookahead=1:meta=1|1|0"
-    "mc_denoise|pelorus_mc_vulkan=meta=1,pelorus_denoise_vulkan=mc=1:meta=1|2|0"
+    # mc runs at depth 4 in mc_denoise, 1 in mc_fallback and the default 2 in mc;
+    # rows of their own would push a slow runner past the 45 minute job limit.
+    "mc_denoise|pelorus_mc_vulkan=meta=1:async_depth=4,pelorus_denoise_vulkan=mc=1:meta=1|2|0"
     "mc_handoff|pelorus_mc_vulkan=meta=0,pelorus_denoise_vulkan=mc=1|0|0"
-    "mc_fallback|pelorus_mc_vulkan=meta=1,null,pelorus_denoise_vulkan=mc=1|1|0"
+    "mc_fallback|pelorus_mc_vulkan=meta=1:async_depth=1,null,pelorus_denoise_vulkan=mc=1|1|0"
     "denoise_prev0|pelorus_denoise_vulkan=prev=0:meta=1|1|0"
     "mc|pelorus_mc_vulkan=meta=1|1|0"
-    "mc_depth1|pelorus_mc_vulkan=meta=1:async_depth=1|1|0"
-    "mc_depth4|pelorus_mc_vulkan=meta=1:async_depth=4|1|0"
     # meta=0: the predictor pass runs with no per-frame host wait and attaches nothing.
     "mc_meta0|pelorus_mc_vulkan=meta=0|0|0"
     "deband|pelorus_deband_vulkan=meta=1|1|0"

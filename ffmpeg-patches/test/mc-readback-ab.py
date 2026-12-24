@@ -6,7 +6,7 @@
 Run with --ffmpeg PATH [--device N] or --self-test. Trim before upload so
 short inputs exercise the status drain. The refusal case ends its input with
 interlaced frames and requires every depth to emit the same frames before mc
-fails. Keep showinfo after the direct
+fails, also when split asks mc for more frames at once. Keep showinfo after the direct
 denoise consumer so it cannot interrupt the GPU handoff. Both runs use the
 same search, so this proves only that the depth changes nothing;
 mc-predictor-ab.py compares the field itself with another build.
@@ -15,8 +15,12 @@ mc-predictor-ab.py compares the field itself with another build.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib
+import io
 import sys
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -36,6 +40,12 @@ class Case(NamedTuple):
 
 REFUSAL_FRAMES = 5
 REFUSAL_SIZE = "320x192"
+REFUSAL_DEPTHS = (1, 2, 3, 4)
+# What follows mc. A split branch into nullsink asks for the next frame at once.
+REFUSAL_TAILS = {
+    "linear": "hwdownload,format=yuv420p",
+    "split": "split[m][x];[x]nullsink;[m]hwdownload,format=yuv420p",
+}
 CASES = [Case(n, b) for n in (1, 2, 3, 8, 24) for b in (8, 16)]
 CASES.extend(Case(24, lookahead=look) for look in (0, 1))
 
@@ -109,15 +119,12 @@ def run_case(binary: Path, device: int, case: Case) -> None:
             raise ValueError(f"depth {depth}: {exc}") from exc
 
 
-def refusal_argv(device: int, depth: int) -> list[str]:
+def refusal_argv(device: int, depth: int, tail: str) -> list[str]:
     """Progressive frames, then interlaced ones that mc refuses."""
     source = f"testsrc2=size={REFUSAL_SIZE}:rate=30"
     good = f"{source},trim=end_frame={REFUSAL_FRAMES},format=yuv420p"
     bad = f"{source},trim=end_frame=3,format=yuv420p,setparams=field_mode=tff"
-    chain = (
-        f"hwupload,pelorus_mc_vulkan=meta=1:async_depth={depth},"
-        "hwdownload,format=yuv420p"
-    )
+    chain = f"hwupload,pelorus_mc_vulkan=meta=1:async_depth={depth},{tail}"
     argv = handoff.framemd5_args(device, REFUSAL_SIZE, REFUSAL_FRAMES, chain, "error")
     argv[argv.index("-i") + 1] = f"{good}[a];{bad}[b];[a][b]concat=n=2:v=1"
     return argv
@@ -134,22 +141,106 @@ def check_refusal(code: int, run: Run, base: Run) -> None:
         raise ValueError("rows before the refusal differ from depth 1")
 
 
-def run_refusal(binary: Path, device: int) -> None:
+def run_argv(binary: Path, argv: list[str]) -> tuple[int, Run]:
+    """Run FFmpeg once; return its exit status with both output streams."""
+    result = predictor.run_ffmpeg(
+        predictor.ffmpeg_argv(binary) + argv,
+        predictor.RUN_TIMEOUT_S,
+        env=predictor.env_for(binary),
+        merge_stderr=False,
+    )
+    return result.returncode, Run(result.stdout, result.stderr)
+
+
+def run_refusal(
+    run_one: Callable[[list[str]], tuple[int, Run]], device: int, tail: str
+) -> None:
     """Every depth emits all frames that precede a refused one."""
     base = None
-    for depth in (1, 2, 3, 4):
-        result = predictor.run_ffmpeg(
-            predictor.ffmpeg_argv(binary) + refusal_argv(device, depth),
-            predictor.RUN_TIMEOUT_S,
-            env=predictor.env_for(binary),
-            merge_stderr=False,
-        )
-        run = Run(result.stdout, result.stderr)
+    for depth in REFUSAL_DEPTHS:
+        code, run = run_one(refusal_argv(device, depth, tail))
         base = base or run
         try:
-            check_refusal(result.returncode, run, base)
+            check_refusal(code, run, base)
         except ValueError as exc:
             raise ValueError(f"depth {depth}: {exc}") from exc
+
+
+def device_checks(binary: Path, device: int) -> list[tuple[str, Callable[[], None]]]:
+    """Name and call of every check that a device run performs, in order."""
+    checks = [(str(case), partial(run_case, binary, device, case)) for case in CASES]
+    for name, tail in REFUSAL_TAILS.items():
+        check = partial(run_refusal, partial(run_argv, binary), device, tail)
+        checks.append((f"refused frame, {name}", check))
+    return checks
+
+
+def run_checks(checks: list[tuple[str, Callable[[], None]]]) -> int:
+    """Run every check, report each result; return 1 if any failed."""
+    failed = False
+    for name, check in checks:
+        try:
+            check()
+            print(f"ok {name}")
+        except (ValueError, OSError) as exc:
+            print(f"FAIL {name} {exc}", file=sys.stderr)
+            failed = True
+    return int(failed)
+
+
+def self_test_run_checks() -> None:
+    """One failed check fails the run, and the checks after it still run."""
+
+    def broken() -> None:
+        raise ValueError("planted")
+
+    ran: list[int] = []
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        codes = (
+            run_checks([("good", lambda: None)]),
+            run_checks([("bad", broken), ("good", lambda: ran.append(1))]),
+        )
+    if codes != (0, 1) or ran != [1] or err.getvalue() != "FAIL bad planted\n":
+        raise ValueError(f"check runner: exit codes {codes}, later checks run {ran}")
+
+
+def self_test_refusal_runs(good: Run) -> int:
+    """A build that loses frames at any one depth and graph is reported."""
+    names = [name for name, _ in device_checks(Path("ffmpeg"), 0)]
+    wanted = [str(case) for case in CASES]
+    wanted += ["refused frame, linear", "refused frame, split"]
+    if names != wanted:
+        raise ValueError(f"device checks are {names}")
+    lost = Run("", good.log)
+    for tail in REFUSAL_TAILS.values():
+        run_refusal(lambda argv: (234, good), 0, tail)
+        try:
+            run_refusal(lambda argv: (0, good), 0, tail)
+        except ValueError as exc:
+            if "exit 0" not in str(exc):
+                raise
+        else:
+            raise ValueError("accepted exit 0 of a refusal run")
+        for depth in (1, 2, 3, 4):
+            sign = f"async_depth={depth},{tail}"
+            try:
+                run_refusal(
+                    lambda argv, sign=sign: (
+                        234,
+                        lost if any(sign in word for word in argv) else good,
+                    ),
+                    0,
+                    tail,
+                )
+            except ValueError as exc:
+                if f"depth {depth}: got 0 hashes" in str(exc):
+                    continue
+                raise
+            raise ValueError(f"accepted lost frames at {sign}")
+    if "nullsink" not in REFUSAL_TAILS["split"]:
+        raise ValueError("the split graph has no branch that asks at once")
+    return 5 * len(REFUSAL_TAILS)
 
 
 def self_test_refusal() -> int:
@@ -171,7 +262,7 @@ def self_test_refusal() -> int:
                 continue
             raise
         raise ValueError(f"accepted plant: {reason}")
-    return len(plants)
+    return len(plants) + self_test_refusal_runs(good)
 
 
 def self_test_merge(output: str, blob_log: str, counter_log: str) -> None:
@@ -228,6 +319,7 @@ def self_test() -> None:
         ("missing or duplicate denoise", Run(output, log.replace(dn, ""))),
     )
     self_test_merge(output, predictor.canned_log(blobs), mc + dn)
+    self_test_run_checks()
     missed = []
     for reason, planted in plants:
         try:
@@ -258,21 +350,7 @@ def main() -> int:
     binary = predictor.resolve_ffmpeg_bin(args.ffmpeg)
     if binary is None:
         parser.error("FFmpeg binary not found")
-    failed = False
-    for case in CASES:
-        try:
-            run_case(binary, args.device, case)
-            print(f"ok {case}")
-        except (ValueError, OSError) as exc:
-            print(f"FAIL {case} {exc}", file=sys.stderr)
-            failed = True
-    try:
-        run_refusal(binary, args.device)
-        print("ok refused frame after progressive ones")
-    except (ValueError, OSError) as exc:
-        print(f"FAIL refused frame {exc}", file=sys.stderr)
-        failed = True
-    return int(failed)
+    return run_checks(device_checks(binary, args.device))
 
 
 if __name__ == "__main__":

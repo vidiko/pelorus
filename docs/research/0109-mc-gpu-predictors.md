@@ -108,7 +108,9 @@ Run `ffmpeg-patches/test/mc-readback-ab.py --ffmpeg PATH --device N` on one repl
 
 For each clip, compare `async_depth=2`, `3` and `4` with `async_depth=1`. Require the requested number of complete `framemd5` rows in order, including PTS, and compare the Pelorus blobs from `showinfo` byte for byte. Each frame must carry exactly one blob. Every depth runs twice: the blobs come from a run at log level `info`, the shutdown counters from one at `verbose`, and both must give the same rows. `host_waits` must equal the frame count and `max_pending` must equal the smaller of the depth and the frame count. These counters measure calls and queue occupancy. They do not measure elapsed time.
 
-Repeat the depth 1 and 4 comparison on 24 frames at block size 16 with a directly connected `pelorus_denoise_vulkan=mc=1` at both `lookahead=0` and `lookahead=1`. Place `showinfo` after denoise to keep the filters adjacent. Require identical pixels, a GPU handoff for every frame and zero fallbacks. For validation and lifetime checks, use the `mc_depth1`, `mc` and `mc_depth4` rows of `ffmpeg-patches/test/vulkan-lavapipe-filters.sh`.
+Repeat the depth 1 and 4 comparison on 24 frames at block size 16 with a directly connected `pelorus_denoise_vulkan=mc=1` at both `lookahead=0` and `lookahead=1`. Place `showinfo` after denoise to keep the filters adjacent. Require identical pixels, a GPU handoff for every frame and zero fallbacks. For validation and lifetime checks, use the `mc_fallback` (depth 1), `mc` (depth 2) and `mc_denoise` (depth 4) rows of `ffmpeg-patches/test/vulkan-lavapipe-filters.sh`.
+
+The runner also sends five progressive frames followed by interlaced ones, which mc refuses. Every depth from 1 to 4 must write all five frames before FFmpeg fails, both in a linear graph and with a `split` whose second branch ends in `nullsink`. All three GPUs pass. When mc returned the error at the next output request, the `split` graph wrote 5, 4 and 2 frames at depths 1, 2 and 4 on the RTX 4090.
 
 `showinfo` prints a payload one byte per log call, so at `-v verbose` a message of another FFmpeg thread can land inside it. On an Arc A380 the message about the end of the input did so in every 8-frame run. The blob reader in `ffmpeg-patches/test/analyze-maps-check.py` refuses such a split payload, because nothing in the log marks where the foreign text ends; its self-test plants the split forms and a lost byte. The comparison therefore reads the blobs at `info`.
 
@@ -119,7 +121,7 @@ Repeat the depth 1 and 4 comparison on 24 frames at block size 16 with a directl
 | `mc-readback-ab.py`: depths 2, 3 and 4 against depth 1, frames and side data byte-identical | 12 of 12 | 12 of 12 | 12 of 12 | 12 of 12 |
 | `mc-denoise-handoff-ab.py`: GPU handoff against side data | 16 of 16 | 16 of 16 | 16 of 16 | 16 of 16 |
 
-The lavapipe soak (`vulkan-lavapipe-filters.sh --soak`, 3000 frames, validation layer on) passes for `mc`, `mc_depth1`, `mc_depth4`, `mc_denoise`, `mc_handoff` and `mc_fallback` with no validation message and no memory growth above its limit.
+The lavapipe soak (`vulkan-lavapipe-filters.sh --soak`, 3000 frames, validation layer on) passes for `mc` (depth 2), `mc_denoise` (depth 4), `mc_fallback` (depth 1) and `mc_handoff` with no validation message and no memory growth above its limit.
 
 ### Cost of each depth
 
