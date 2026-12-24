@@ -40,7 +40,7 @@ Derive the Vulkan hardware device from the decoder's CUDA device:
 ```bash
 ffmpeg -init_hw_device cuda=cu:0 -init_hw_device vulkan=vk@cu -filter_hw_device vk \
        -hwaccel cuda -hwaccel_device cu -hwaccel_output_format cuda -i in.mkv \
-       -vf "hwupload,<filters>,hwupload=derive_device=cuda" \
+       -vf "hwupload,FILTERS,hwupload=derive_device=cuda" \
        -c:v hevc_nvenc -cq 28 out.mkv
 ```
 

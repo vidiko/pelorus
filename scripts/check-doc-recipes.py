@@ -29,7 +29,10 @@ Scope: every fenced code block in README.md and docs/**/*.md that holds an
                   to the next ``-i``, so next to such a filter the gate refuses
                   them (exit 2) after the first input or with several inputs.
                   ``-hwaccel none`` keeps no hardware frames, so it is
-                  refused only after the last input.
+                  refused only after the last input. A code block that names
+                  ffmpeg and such a filter or flag must hold no < or >, not
+                  even in a comment (exit 2): a redirection can change the
+                  words ffmpeg gets or hide the command from the gate.
 
 Exit 0 clean, 1 findings, 2 the gate could not run (missing source, unreadable
 constant).
@@ -122,9 +125,8 @@ def is_ffmpeg_start(line):
     return bool(words) and words[0] == "ffmpeg"
 
 
-def split_blocks(text):
-    """Yield (comment_text, [(first_line_no, command_text, [line_nos])]) per fence."""
-    lines = text.splitlines()
+def fences(lines):
+    """Yield (index of the first line, index after the last) of each fence's text."""
     i = 0
     while i < len(lines):
         if not FENCE_RE.match(lines[i]):
@@ -133,8 +135,15 @@ def split_blocks(text):
         j = i + 1
         while j < len(lines) and not FENCE_RE.match(lines[j]):
             j += 1
-        yield parse_block(lines, i + 1, j)
+        yield i + 1, j
         i = j + 1
+
+
+def split_blocks(text):
+    """Yield (comment_text, [(first_line_no, command_text, [line_nos])]) per fence."""
+    lines = text.splitlines()
+    for start, end in fences(lines):
+        yield parse_block(lines, start, end)
 
 
 def parse_block(lines, start, end):
@@ -187,32 +196,32 @@ LABEL_RE = re.compile(r"\[[^\]]*\]")
 
 # The gate reads a command only when bash would read it as the plain words
 # shlex.split returns. Outside quotes a character must be in this allow-list
-# (operators and redirections are handled separately); inside double quotes
+# (refuse_shell_forms handles operators and redirections); inside double quotes
 # $, ` and ! stay refused, since bash expands them there. Everything else,
 # such as expansions, globs, braces, history and process substitution, is a
 # form the gate cannot read, and the command is refused.
 PLAIN_UNQUOTED = frozenset(
-    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 \t\n_-.,:/=+@%^#<>"
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 \t\n_-.,:/=+@%^#"
 )
 EXPANDED_IN_DOUBLE_QUOTES = frozenset("$`!")
 BUDGET_FLAGS = ("-hwaccel", "-extra_hw_frames")
+FRAME_FILTERS = ("pelorus_mc_vulkan", "pelorus_denoise_vulkan")
 # FFmpeg reads the value of -/option, and the graph of -filter_script and
 # -filter_complex_script, from a file the gate does not open.
-FILE_OPTION_RE = re.compile(r"-/.+|-[a-z_]+_script(:.*)?")
+FILE_OPTION_RE = re.compile(r"-/.+|-[a-z_]+_script([:<>&].*)?")
 # File options whose value is known to hold no filtergraph. This is an allow-list,
 # so an option that is not in it is refused.
 PLAIN_FILE_OPTION_RE = re.compile(r"-/metadata(:.*)?")
 
 
 def shell_forms(command):
-    """(refused, operator): characters of `command` that make it more than
-    plain shell words, and the index of its first unquoted command operator
-    (; | &, but not those of the redirections 2>&1, &> and >|), or None."""
-    refused, operator, quote, i = [], None, None, 0
-    before = last = ""  # last: the character read before; a skipped one is not kept
+    """(refused, operator, redirected): characters of `command` that make it
+    more than plain shell words, the index of its first unquoted command
+    operator (; | &, but not that of &>), or None, and whether an unquoted <
+    or > comes before that operator."""
+    refused, operator, redirected, quote, i = [], None, False, None, 0
     while i < len(command):
         ch = command[i]
-        before, last = last, ch
         if quote == "'":
             quote = None if ch == "'" else quote
         elif ch == "\\":
@@ -223,40 +232,67 @@ def shell_forms(command):
             quote = None if ch == '"' else quote
         elif ch in "'\"":
             quote = ch
+        elif ch in "<>":
+            redirected = redirected or operator is None
         elif ch in ";|&":
-            redirect = (
-                before == ">"
-                or ch == "&"
-                and (before == "<" or command[i + 1 : i + 2] == ">")
-            )
-            if operator is None and not redirect:
+            if operator is None and command[i : i + 2] != "&>":
                 operator = i
         elif ch not in PLAIN_UNQUOTED:
             refused.append(ch)
         i += 1
-    return refused, operator
+    return refused, operator, redirected
 
 
 def refuse_shell_forms(command, name):
     """Refuse a command that is not plain shell words, even one that names no
-    filter, since an expansion can hold one, and a command that uses the
-    filter and has it or a budget flag after its command operator, since bash
+    filter, since an expansion can hold one. Refuse a command that uses the
+    filter or a budget flag and redirects before its command operator, since
+    bash removes the redirection from the words ffmpeg receives, and one that
+    uses the filter and has it or a budget flag after the operator, since bash
     runs that part as a separate command."""
-    refused, operator = shell_forms(command)
+    refused, operator, redirected = shell_forms(command)
     if refused:
         raise GateError(
             "%r is not part of a plain shell word; write the command plainly"
             % "".join(sorted(set(refused)))
         )
+    plain = re.sub(r"[\s\\'\"]", "", command)
+    if redirected and any(word in plain for word in (name, *BUDGET_FLAGS)):
+        raise GateError(
+            "a redirection changes the words ffmpeg receives; leave out < and >"
+        )
     tail = command[operator:] if operator is not None else ""
     plain_tail = re.sub(r"[\s\\'\"]", "", tail)
-    in_command = name in re.sub(r"[\s\\'\"]", "", command)
     if name in plain_tail or (
-        in_command and any(flag in plain_tail for flag in BUDGET_FLAGS)
+        name in plain and any(flag in plain_tail for flag in BUDGET_FLAGS)
     ):
         raise GateError(
             "a command operator splits a %s command; give one command" % name
         )
+
+
+def refuse_redirected_blocks(path, text):
+    """Refuse a fence that holds ffmpeg, a frame-keeping filter or a budget flag,
+    and a < or > anywhere, comments included. bash allows redirections in too
+    many places to list, and each can change the words ffmpeg receives or keep
+    the command from being read. The words are looked for once quotes, escapes
+    and whitespace are gone, so the rule does not depend on how the gate splits
+    a block into commands. It refuses harmless blocks too, such as one with an
+    arrow in a comment."""
+    lines = text.splitlines()
+    for start, end in fences(lines):
+        plain = re.sub(r"[\s\\'\"]", "", "".join(lines[start:end]))
+        marked = [at + 1 for at in range(start, end) if re.search(r"[<>]", lines[at])]
+        if (
+            marked
+            and "ffmpeg" in plain
+            and any(word in plain for word in (*FRAME_FILTERS, *BUDGET_FLAGS))
+        ):
+            raise GateError(
+                "%s:%d: < or > in a block with a frame-budget recipe; write an arrow"
+                " or a placeholder as words, and move a command that needs a"
+                " redirection to its own block" % (path, marked[0])
+            )
 
 
 def refuse_file_options(words, budget):
@@ -302,8 +338,6 @@ def refuse_unclear_input(words):
         raise GateError(
             "cannot tell which of %d inputs the budget is for" % len(inputs)
         )
-    if flags and inputs and flags[-1] > inputs[0]:
-        raise GateError("%s after the input does not apply to it" % words[flags[-1]])
     if every_flag and inputs and every_flag[-1] > inputs[-1]:
         raise GateError(
             "%s after the last input applies to none" % words[every_flag[-1]]
@@ -316,8 +350,9 @@ def budget_flags(command):
     value cannot be read are refused in the whole command."""
     operator = shell_forms(command)[1]
     try:
-        refuse_budget_forms(shlex.split(command))
         words = shlex.split(command[:operator])
+        refuse_budget_forms(shlex.split(command))
+        refuse_budget_forms(words)
     except ValueError as exc:
         raise GateError("cannot split the command into shell words: %s" % exc) from exc
     refuse_unclear_input(words)
@@ -489,6 +524,8 @@ def check_budget(path, recipe, lines, consts):
 def check_recipes(path, text, consts, off):
     findings = []
     lines = text.splitlines()
+    if "extra-hw-frames" not in off:
+        refuse_redirected_blocks(path, text)
     for comments, commands in split_blocks(text):
         for first, command, nos in commands:
             encoders = ENCODER_RE.findall(command)
@@ -1176,10 +1213,17 @@ def shell_form_cases():
         ('ffmpeg -vf "%s" o.mkv !x' % mc, "refused"),
         ('ffmpeg -vf "%s,!x" o.mkv' % mc, "refused"),
         ("ffmpeg -vf '%s' o.mkv '$HOME' '!x' '{a,b}'" % mc, 4),
-        ('ffmpeg -vf "%s" -f null - 2>&1 | grep frame' % mc, 4),
-        ('ffmpeg -i a.mkv 2>&1 -vf "%s" o.mkv' % mc, 4),
+        ('ffmpeg -vf "%s" -f null - 2>&1 | grep frame' % mc, "refused"),
+        ('ffmpeg -vf "%s" -f null - | grep frame 2>&1' % mc, 4),
+        ('ffmpeg -vf "%s" a"<b>".mkv' % mc, 4),
+        ("ffmpeg -i a.mkv -f null - 2>&1 | grep frame", 0),
+        ("ffmpeg -vf %s o.mkv >x | grep y >z" % mc, "refused"),
+        ("ffmpeg -vf %s o.mkv &>x" % mc, "refused"),
+        ('ffmpeg -hw"accel" vulkan -i a o.mkv 2>x', "refused"),
+        ("ffmpeg -extra_hw_frames 1 -i a o.mkv 2>x", "refused"),
         ('ffmpeg -vf "%s;x" o.mkv' % mc, 4),
         ('ffmpeg -vf "%s" a.mkv; ffmpeg -extra_hw_frames 9 b.mkv' % mc, "refused"),
+        ('ffmpeg -vf "%s" a; ffmpeg -hwaccel vulkan b | cat' % mc, "refused"),
         ('ffmpeg -i a.mkv o.mkv && ffmpeg -vf "%s" o.mkv' % mc, "refused"),
         ("ffmpeg -vf %s o.mkv | ffmpeg -hwaccel vulkan -i - o.mkv" % mc, "refused"),
         ("ffmpeg -i a.mkv o.mkv | ffmpeg -hwaccel vulkan -i - o.mkv", 0),
@@ -1211,6 +1255,7 @@ def budget_form_cases():
         ("ffmpeg -extra_hw_frames -1 %s" % mc, "refused"),
         ("ffmpeg -extra_hw_frames 2>&1 1 %s" % mc, "refused"),
         ("ffmpeg %s -extra_hw_frames" % mc, "refused"),
+        ("ffmpeg %s -extra_hw_frames| cat" % mc, "refused"),
         ("ffmpeg -extra_hw_frames 9 -extra_hw_frames 0 %s" % mc, "refused"),
         ("ffmpeg -extra_hw_frames 9 -extra_hw_frames:v 0 %s" % mc, "refused"),
         ("ffmpeg -hwaccel:v vulkan %s" % mc, "refused"),
@@ -1223,7 +1268,6 @@ def budget_form_cases():
         ("ffmpeg -i a -hwaccel none %s" % mc, "refused"),
         ("ffmpeg -hwaccel vulkan -i a -hwaccel none %s" % mc, "refused"),
         ("ffmpeg -hwaccel none -i a -i b -hwaccel none %s" % mc, "refused"),
-        ("ffmpeg -hwaccel vulkan -i a %s <&3 -i b" % mc, "refused"),
         ("ffmpeg -hwaccel vulkan -extra_hw_frames 4 -i a %s" % mc, (4, True)),
         ("ffmpeg -hwaccel vulkan -i a -extra_hw_frames 4 %s" % mc, "refused"),
         ("ffmpeg -hwaccel vulkan -i a -extra_hw_frames 4 -i b %s" % mc, "refused"),
@@ -1231,8 +1275,6 @@ def budget_form_cases():
         ("ffmpeg -hwaccel vulkan -i a -i b %s" % mc, "refused"),
         ("ffmpeg -hwaccel vulkan -i a %s | grep -i x" % mc, (None, True)),
         ("ffmpeg -hwaccel vulkan -i a -i b %s | grep -i x" % mc, "refused"),
-        ("ffmpeg -hwaccel vulkan -i a %s &>log -i b" % mc, "refused"),
-        ("ffmpeg -hwaccel vulkan -i a %s >|log -i b" % mc, "refused"),
         ("ffmpeg -hwaccel vulkan -i a %s \\>| grep -i x" % mc, (None, True)),
         ("ffmpeg -hwaccel vulkan -i a %s '>'| grep -i x" % mc, (None, True)),
         ("ffmpeg -hwaccel vulkan -i a %s && x -i b" % mc, (None, True)),
@@ -1257,7 +1299,113 @@ def self_test_budget_forms():
         if got != want:
             failures += 1
             print("self-test FAIL: %s: want %s, got %s" % (command, want, got))
-    return failures + self_test_budget_scope()
+    return failures + self_test_budget_scope() + self_test_redirection_message()
+
+
+def command_start_cases():
+    """(command, rules found or "refused") for the forms bash allows before and
+    around the command name, for harmless blocks the rule refuses too, and
+    for blocks outside it."""
+    mc = "-vf pelorus_mc_vulkan=async_depth=4 o.mkv"
+    hw = "-hwaccel vulkan -i a %s" % mc
+    denoise = "-vf pelorus_denoise_vulkan o.mkv"
+    found = ["extra-hw-frames"]
+    hidden = (
+        *("ffmpeg>x", "ffmpeg<x", "ffmpeg&>x", "ffmpeg&>>x", "ffmpeg 2>x", ">x ffmpeg"),
+        *("<x ffmpeg", "A=1 2> x &>y ffmpeg", "A=1 ffmpeg>x", ">a>b ffmpeg"),
+        *("2>&1>x ffmpeg", "{fd}>x ffmpeg", '>"a b" ffmpeg', "2>&-ffmpeg"),
+        *("<&- ffmpeg", "cat <x | ffmpeg", ">x ./ffmpeg", '>x "ffmpeg"', ">x f\\fmpeg"),
+        *(
+            "A=1 ffmpeg\\\n>x",
+            "A=1 ffm\\\npeg>x",
+            ">\\\nx ffmpeg",
+            ">x \\\n/bin/ffmpeg",
+        ),
+        *('>"a\nb" ffmpeg', '>x A="1\n2" ffmpeg', "# c\n>x ffmpeg", "make\n>x ffmpeg"),
+    )
+    return tuple(("%s %s" % (start, hw), "refused") for start in hidden) + (
+        (">x ffmpeg -i a %s" % mc, "refused"),
+        (">x ffmpeg -i a %s" % denoise, "refused"),
+        ('>x ffmpeg -i a -vf pelorus_"mc"_vulkan o.mkv', "refused"),
+        (">x ffmpeg -i a -vf pelorus_'mc'_vulkan o.mkv", "refused"),
+        (">x ffmpeg -hwaccel vulkan -i a -/vf f.txt o.mkv", "refused"),
+        (">x ffmpeg -extra_hw_frames 1 -i a -/vf f.txt o.mkv", "refused"),
+        ("ffmpeg -i a o.mkv\n>x ffmpeg %s" % hw, "refused"),
+        (">x ffmpeg %s\nffmpeg -i a o.mkv" % hw, "refused"),
+        ("make\n```\n```\n>x ffmpeg %s" % hw, "refused"),
+        (">x ffmpeg -i a o.mkv", []),
+        (">x other %s" % hw, []),
+        ("sudo ffmpeg %s" % hw, []),
+        ("make >x\nffmpeg %s" % hw, "refused"),
+        ("A=$b >x \\\n ffmpeg %s" % hw, "refused"),
+        ("# decode -> encode\nffmpeg %s" % hw, "refused"),
+        ("ffmpeg %s\n# decode -> encode" % hw, "refused"),
+        ("# decode -> encode\nffmpeg -i a o.mkv", []),
+        ("make ffmpeg >x\n```\n```\nffmpeg %s" % hw, found),
+        ("A=1 ffmpeg %s" % hw, found),
+    )
+
+
+def quoted_newline_cases():
+    """(command, "refused") for a line that starts with ffmpeg inside a quote:
+    the gate reads it as a command, bash as text."""
+    hw = "-hwaccel vulkan -extra_hw_frames 0 -i a -vf null,%s,null o.mkv"
+    mc = hw % "pelorus_mc_vulkan=async_depth=4"
+    denoise = "-hwaccel vulkan -i a -vf null,pelorus_denoise_vulkan,null o.mkv"
+    starts = (
+        *('>"x\nffmpeg " ffmpeg', 'ffmpeg>"x\nffmpeg "', '<<<"\nffmpeg " ffmpeg'),
+        *('&>>"x\nffmpeg " ffmpeg', '>x A="\nffmpeg " ffmpeg'),
+        'A="\nffmpeg " >x ffmpeg',
+    )
+    return (
+        *(('%s %s #"' % (start, mc), "refused") for start in starts),
+        ('>"x\nffmpeg " ffmpeg %s #"' % denoise, "refused"),
+        (">'x\nffmpeg ' ffmpeg %s #'" % mc, "refused"),
+    )
+
+
+def self_test_redirection_message():
+    """The refusal names the first line with < or > and how to reword it."""
+    text = "a > b\n\n" + fence("# a", "# b -> c", "ffmpeg -hwaccel x -i a b", "# >")
+    try:
+        check_recipes("t.md", text, SELF_CONSTS, ())
+    except GateError as exc:
+        message = str(exc)
+        if message.startswith("t.md:5: ") and "own block" in message:
+            return 0
+        print("self-test FAIL: redirection message: %s" % message)
+        return 1
+    print("self-test FAIL: an arrow next to a budget flag was not refused")
+    return 1
+
+
+def redirection_cases():
+    """(command, rules found or "refused"): a redirection anywhere in the block
+    stops the scan next to a frame-keeping filter or a budget flag."""
+    mc = "-vf pelorus_mc_vulkan=async_depth=4 o.mkv"
+    hw = "ffmpeg -hwaccel vulkan -extra_hw_frames 4"
+    return (
+        ("%s -extra_hw_frames>x 0 -i a %s" % (hw, mc), "refused"),
+        ("%s -i a %s >x | grep y >z" % (hw, mc), "refused"),
+        ("ffmpeg -extra_hw_frames 4 -i a o.mkv 2>x", "refused"),
+        ("ffmpeg -filter_complex_script>x g.txt -i a o.mkv", "refused"),
+        ("ffmpeg -filter_complex_script<x g.txt -i a o.mkv", "refused"),
+        ("ffmpeg -filter_complex_script&>x g.txt -i a o.mkv", "refused"),
+        ("%s -i>x a -i b %s" % (hw, mc), "refused"),
+        ("%s -i<x a -i b %s" % (hw, mc), "refused"),
+        ("%s -i a %s > x" % (hw, mc), "refused"),
+        ("%s 2>x -i a %s" % (hw, mc), "refused"),
+        ("%s -i a %s <&3" % (hw, mc), "refused"),
+        ("%s -i a %s &>x" % (hw, mc), "refused"),
+        ("%s -i a %s >|x" % (hw, mc), "refused"),
+        ("%s -i a %s 2>&1 | grep x" % (hw, mc), "refused"),
+        ("%s -i a %s | grep x >y" % (hw, mc), "refused"),
+        ("ffmpeg -i a %s >x" % mc, "refused"),
+        ("ffmpeg -hwaccel vulkan -i a o.mkv 2>x", "refused"),
+        ('ffmpeg -hw"accel" vulkan -i a o.mkv 2>x', "refused"),
+        ("ffmpeg -i a.mkv o.mkv 2>x <y", []),
+        ("%s -i a %s | grep x | cat" % (hw, mc), []),
+    )
 
 
 def budget_scope_cases():
@@ -1294,7 +1442,13 @@ def self_test_budget_scope():
     """The budget refusals stop the scan only where the rule applies: next to a
     frame-keeping or hidden filter, and never when the rule is disabled."""
     failures = 0
-    for command, want in budget_scope_cases():
+    cases = (
+        *command_start_cases(),
+        *quoted_newline_cases(),
+        *redirection_cases(),
+        *budget_scope_cases(),
+    )
+    for command, want in cases:
         for off, expected in (((), want), (("extra-hw-frames",), [])):
             try:
                 found = check_recipes("t.md", fence(command), SELF_CONSTS, off)

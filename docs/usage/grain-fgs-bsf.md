@@ -201,8 +201,11 @@ ffmpeg -i grainless.hevc -c:v copy \
 # FFmpeg applies H.274 grain when decoding; export it instead to decode clean:
 ffmpeg -i out.hevc -f rawvideo with-grain.yuv
 ffmpeg -export_side_data film_grain -i out.hevc -f rawvideo without-grain.yuv
+```
 
-# Inspect the inserted SEI:
+Inspect the inserted SEI:
+
+```bash
 ffmpeg -i out.hevc -c:v copy -bsf:v trace_headers -f null - 2>&1 | grep -A12 "Film Grain Characteristics"
 ```
 
