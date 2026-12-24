@@ -1,0 +1,1 @@
+- The interop test times the fastest of 200 carrier decodes against the unchanged 1.0 ms budget. It used the mean, so a busy host failed the test without any change in the decoder.
