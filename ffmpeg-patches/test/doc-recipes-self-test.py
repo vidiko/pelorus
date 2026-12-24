@@ -123,6 +123,41 @@ def _self_test_fence_rule(clean_doc):
     return failures
 
 
+def _self_test_unrelated_fence(clean_doc):
+    """A fault outside the selected recipe stops check-doc, not a device run; a
+    fault in the selected recipe stops both."""
+    failures = 0
+    marker = "<!-- recipe-run: vulkan-hevc -->"
+    tick = "`" * 3
+    want = R.collect_marked_recipes(clean_doc)["vulkan-hevc"][2]
+    joined = f"{tick}sh\nffmpeg -i a \\ \nb\n{tick}\n"
+    other = "<!-- recipe-run: nvenc-nvdec-derived -->"
+    head, _, tail = clean_doc.partition(marker)
+    for name, text, runs in (
+        ("no closing fence", f"{tick}sh\nffmpeg -i a b\n\n{clean_doc}", True),
+        ("no closing fence after it", f"{clean_doc}\n{tick}sh\na\n", True),
+        ("fence behind a list marker", f"- {tick}sh\n\n{clean_doc}", True),
+        ("another recipe", clean_doc.replace(other, f"{other}\n\n{joined}", 1), True),
+        ("this recipe", f"{head}{marker}\n\n{joined}{tail}", False),
+    ):
+        try:
+            got = R.collect_marked_recipes(text, ["vulkan-hevc"])
+        except R._cdr.GateError:
+            got = None
+        ok = got is None
+        if runs:
+            ok = got is not None and [*got] == ["vulkan-hevc"]
+            ok = ok and got["vulkan-hevc"][2] == want
+        if not ok:
+            print(f"self-test FAIL: fault in the document, {name}: got {got}")
+            failures += 1
+        rc = _quiet(R.check_doc, "test.md", text)
+        if rc != 2:
+            print(f"self-test FAIL: check-doc with a fault, {name}: rc {rc}, want 2")
+            failures += 1
+    return failures
+
+
 def _self_test_doc(clean_doc):
     """Doc plants for --check-doc. Return the failure count."""
     failures = 0
@@ -161,6 +196,7 @@ def _self_test_doc(clean_doc):
     failures += _self_test_line_ends(clean_doc)
     failures += _self_test_other_blank(clean_doc)
     failures += _self_test_fence_rule(clean_doc)
+    failures += _self_test_unrelated_fence(clean_doc)
     for name, ptext in plants_doc:
         rc = _quiet(R.check_doc, "test.md", ptext)
         if rc != 1:
@@ -216,6 +252,34 @@ def _self_test_exec_runs(stub_path, stub_dir):
     return failures
 
 
+def _self_test_exec_doc(stub_path, stub_dir):
+    """run_smoke stops at a fault in a selected recipe and at no other one."""
+    failures = 0
+    recipe = "nvenc-nvdec-derived"
+    clean_path = R.DOC_PATH
+    clean_doc = clean_path.read_text(encoding="utf-8")
+    tick = "`" * 3
+    os.environ["STUB_PLANT"] = "clean"
+    for faulty, want in (("vulkan-hevc", 0), (recipe, 1)):
+        marker = f"<!-- recipe-run: {faulty} -->"
+        fault = f"{marker}\n\n{tick}sh\nffmpeg -i a \\ \nb\n{tick}\n"
+        R.DOC_PATH = Path(stub_dir) / f"{faulty}.md"
+        R.DOC_PATH.write_text(clean_doc.replace(marker, fault, 1), encoding="utf-8")
+        try:
+            rc = _quiet(
+                R.run_smoke,
+                stub_path,
+                output_root=Path(stub_dir) / f"out-doc-{faulty}",
+                recipes_filter=recipe,
+            )
+        finally:
+            R.DOC_PATH = clean_path
+        if rc != want:
+            print(f"self-test FAIL: run of {recipe}, fault in {faulty}: rc {rc}")
+            failures += 1
+    return failures
+
+
 def _self_test_exec():
     """Execution plants through a stub ffmpeg. Return the failure count."""
     failures = 0
@@ -258,6 +322,7 @@ def _self_test_exec():
                     f"self-test: execution plant '{name}' correctly refused (rc {rc})"
                 )
         failures += _self_test_exec_runs(stub_path, stub_dir)
+        failures += _self_test_exec_doc(stub_path, stub_dir)
     return failures
 
 

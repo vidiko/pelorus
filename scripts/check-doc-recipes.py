@@ -347,7 +347,14 @@ def parse_block(path, lines, start, end):
             continue
         text, nos = "", []
         while k < end:
-            text += lines[k].rstrip(SHELL_BLANKS)
+            line = lines[k].rstrip(SHELL_BLANKS)
+            if line != lines[k] and shell_scan(text + line)[2]:
+                raise GateError(
+                    "%s:%d: this line ends in a backslash and white space, which"
+                    " joins no lines in sh; remove the white space after it"
+                    % (path, k + 1)
+                )
+            text += line
             nos.append(k + 1)
             k += 1
             # As sh does: a backslash-newline joins with nothing, a newline
@@ -507,13 +514,15 @@ def refuse_redirected_blocks(path, text, today=None, table=BLOCK_EXEMPTIONS):
 
 def filter_lines(lines, start, end):
     """The numbers of the lines in ``lines[start:end]`` that name a frame-keeping
-    filter. Quotes, backslashes and white space do not count, so a name that sh
-    puts together is found too, on every line that holds a part of it."""
+    filter. Quotes, backslashes, dollar signs and white space do not count, so a
+    name that sh puts together from quoted parts is found too, on every line that
+    holds a part of it. A name that needs the value of a variable, the output of
+    a command or an escape code such as \\x6d is not found."""
     chars = [
         (ch, at + 1)
         for at in range(start, end)
         for ch in lines[at]
-        if not ch.isspace() and ch not in "\\'\""
+        if not ch.isspace() and ch not in "\\'\"$"
     ]
     plain = "".join(ch for ch, _ in chars)
     return {
@@ -524,20 +533,40 @@ def filter_lines(lines, start, end):
     }
 
 
+def starts_command(lines, start, at):
+    """Whether the ffmpeg line at index ``at`` still starts with ffmpeg once the
+    lines before it that end in a backslash, down to ``start``, are joined to it."""
+    text = lines[at]
+    while at > start and shell_scan(lines[at - 1])[2]:
+        at -= 1
+        text = lines[at][:-1] + text
+    return is_ffmpeg_start(text)
+
+
 def refuse_unread_filters(path, lines, block, commands):
     """Refuse a line of the fence ``block``, (start, end), that names a
-    frame-keeping filter outside the ``commands`` read from it. A shell can start
-    ffmpeg in too many ways to list, so the rule goes by the name of the filter."""
+    frame-keeping filter outside the ``commands`` read from it, or in a command
+    that starts on an earlier line than the gate read. A shell can start ffmpeg in too many ways to
+    list, so the rule goes by the name of the filter."""
     start, end = block
     if is_text_block(lines, start):
         return
     read_lines = {line_no for _, _, nos in commands for line_no in nos}
-    unread = filter_lines(lines, start, end) - read_lines
+    named = filter_lines(lines, start, end)
+    for first, _, nos in commands:
+        if named & set(nos) and not starts_command(lines, start, first - 1):
+            raise GateError(
+                "%s:%d: the line before this one ends in a backslash, so the command"
+                " starts there and the gate would miss a part of it; start the"
+                " command with ffmpeg" % (path, first)
+            )
+    unread = named - read_lines
     if unread:
         raise GateError(
             "%s:%d: this line names a filter that keeps frames, but it is in no"
             " command the gate reads; start the command with ffmpeg, or put a"
-            " fragment, output or a command of another program in a text block"
+            " fragment, output, source code or a command of another program in a"
+            " text block"
             % (path, min(unread))
         )
 
@@ -1504,6 +1533,57 @@ def self_test_other_blanks():
     return failures
 
 
+def self_test_backslash_blank():
+    """A backslash joins two lines only as the last character of the first: with
+    a blank after it sh ends the command there, so the gate stops."""
+    failures = 0
+    rest = "-vf hwdownload -c:v hevc_nvenc o.mkv"
+    for name, lines, at in (
+        ("a space", ("ffmpeg -i a \\ ", rest), 2),
+        ("a tab", ("ffmpeg -i a \\\t", rest), 2),
+        ("a later line", ("ffmpeg \\", "-i a \\  ", rest), 3),
+        ("the last line", ("ffmpeg -i a o.mkv \\ ",), 2),
+        ("double quotes", ('ffmpeg -i "a \\ ', 'b" o.mkv'), 2),
+        ("three backslashes", ("ffmpeg -i a \\\\\\ ", rest), 2),
+        ("two backslashes", ("ffmpeg -i a \\\\ ", "o.mkv"), None),
+        ("single quotes", ("ffmpeg -i 'a \\ ", "b' o.mkv"), None),
+        ("a later quoted line", ("ffmpeg -i 'a", "b \\ ", "c' o.mkv"), None),
+        ("a comment", ("ffmpeg -i a o.mkv # b \\ ", "c"), None),
+        ("no backslash", ("ffmpeg -i a o.mkv ", "c"), None),
+    ):
+        try:
+            check_recipes("t.md", fence(*lines), SELF_CONSTS, ())
+            got = "accepted"
+        except GateError as exc:
+            got = str(exc)
+        want = "accepted" if at is None else "t.md:%d: this line ends in a" % at
+        if not got.startswith(want):
+            failures += 1
+            print("self-test FAIL: backslash and blank, %s: got %r" % (name, got))
+    return failures
+
+
+def self_test_unread_lines():
+    """The refusal names the first line that holds a part of an unread name."""
+    failures = 0
+    name = "pelorus_mc_vulkan"
+    for lines, at in (
+        (("# a", name, "# b", name), 3),
+        (("# a", "x pelorus_\\", "mc_vulkan"), 3),
+        (("ffmpeg -i a pelorus_", "mc_vulkan"), 3),
+        (("ffmpeg -i a o.mkv", "x pelo\\", "rus_mc_\\", "vulkan"), 3),
+    ):
+        try:
+            check_recipes("t.md", fence(*lines), SELF_CONSTS, ())
+            got = "accepted"
+        except GateError as exc:
+            got = str(exc)
+        if not got.startswith("t.md:%d: this line names" % at):
+            failures += 1
+            print("self-test FAIL: unread name in %r: got %r" % (lines, got))
+    return failures
+
+
 def self_test_option_bounds():
     """Each end of an option range is accepted and counted."""
     consts, failures = SELF_CONSTS, 0
@@ -1720,6 +1800,17 @@ def unread_name_cases():
         (other % "pelorus_\\mc_vulkan", "refused"),
         (other % "pelorus_\\\nmc_vulkan", "refused"),
         (other % "pelorus_denoise_\\\nvulkan", "refused"),
+        (other % "pelorus_$'mc'_vulkan", "refused"),
+        (other % 'pelorus_$"denoise"_vulkan', "refused"),
+        (other % "'pelorus_ mc\t_vulkan'", "refused"),
+        ("$FF -hwaccel vulkan \\\n%s" % good, "refused"),
+        ("$FF -hwaccel cuda \\\n%s" % good.replace("mc_v", "mc_\\\nv"), "refused"),
+        ("$FF \\\nA=1 \\\n%s" % good, "refused"),
+        ("A=1\\\n%s" % good, "refused"),
+        ("$FF -hwaccel vulkan \\\nffmpeg -i a o.mkv", []),
+        ("B=2 \\\nA=1 \\\n%s" % good, []),
+        ("# a comment \\\n%s" % good, []),
+        ("echo a \\\\\n%s" % good, []),
         (other % "pelorus_deband_vulkan", []),
         ("%s # pelorus_mc_vulkan" % good, []),
         ("A=1 \\\n%s" % good, []),
@@ -1766,7 +1857,7 @@ def self_test_unread_names():
         if refused != want:
             failures += 1
             print("self-test FAIL: %r after %r: %s" % (blank, opener, refused))
-    return failures
+    return failures + self_test_unread_lines() + self_test_backslash_blank()
 
 
 def quoted_newline_cases():

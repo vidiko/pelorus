@@ -266,14 +266,19 @@ such as `<div>` with a blank line. In a code block, only spaces and tabs may
 separate words outside comments; the check refuses a no-break space there,
 because a shell reads it as part of a word.
 
-Every line of a code block that names `pelorus_mc_vulkan` or
-`pelorus_denoise_vulkan` must be part of a command the check reads. It reads a
-command whose line starts with `ffmpeg`, or with variable assignments before
-`ffmpeg`, and refuses the filter name anywhere else: behind `sudo` or a path to
-ffmpeg, in a filter chain on its own, or in a comment line. Put a fragment,
-program output or a command of another program in a `text` block. There the
-check reads only the lines that start with `ffmpeg`, as commands, and accepts
-the filter name and a no-break space on every other line.
+In every code block other than a `text` block, a line that names
+`pelorus_mc_vulkan` or `pelorus_denoise_vulkan` must be part of a command the
+check reads. It reads a command whose line starts with `ffmpeg`, or with variable
+assignments before `ffmpeg`, and refuses the filter name anywhere else: behind
+`sudo` or a path to ffmpeg, in a filter chain on its own, or in a comment line.
+It also refuses such a command if the line before it ends in a backslash. Put a
+fragment, program output, source code or a command of another program in a `text`
+block. There the check reads only the lines that start with `ffmpeg`, as
+commands, and accepts the filter name and a no-break space on every other line.
+
+In a command, a backslash that joins two lines must be the last character of its
+line. The check refuses white space after it, because a shell then ends the
+command there.
 
 When a filter skips the per-frame wait, each command buffer also holds its
 input and output frames until reuse. FFmpeg uses four command buffers per

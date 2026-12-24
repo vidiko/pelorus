@@ -16,6 +16,8 @@ _cdr = __import__("importlib").import_module("check-doc-recipes")
 
 doc_lines = _cdr.doc_lines
 fences = _cdr.fences
+fence_end = _cdr.fence_end
+FENCE_RE = _cdr.FENCE_RE
 parse_block = _cdr.parse_block
 GateError = _cdr.GateError
 strip_comment = _cdr.strip_comment
@@ -155,10 +157,12 @@ def _fence_blocks(path, lines):
     return blocks, inside
 
 
-def collect_marked_recipes(text):
-    """Return dict of {recipe_id: (marker_line_no, fence_line_no, command_str, nos)}."""
+def collect_marked_recipes(text, wanted=None):
+    """Return dict of {recipe_id: (marker_line_no, fence_line_no, command_str, nos)}
+    for the ids in ``wanted``, or for all. It reads only the code block behind each
+    marker, so a fault elsewhere in the document cannot stop a device run;
+    check_doc reads the whole document and refuses that fault."""
     lines = doc_lines(text)
-    blocks, _ = _fence_blocks(DOC_PATH, lines)
     recipes = {}
     for idx, line in enumerate(lines):
         m = MARKER_RE.match(line.strip())
@@ -167,17 +171,21 @@ def collect_marked_recipes(text):
         raw_id = m.group(1)
         if raw_id.startswith("none:") or raw_id == "none":
             continue
+        # keep the first: check_doc refuses a duplicate id
+        if raw_id in recipes or (wanted is not None and raw_id not in wanted):
+            continue
         # Find next non-blank line
         k = idx + 1
         while k < len(lines) and not lines[k].strip():
             k += 1
-        if k not in blocks:
+        opener = FENCE_RE.match(lines[k]) if k < len(lines) else None
+        if not opener:
             continue
-        _comments, commands = parse_block(DOC_PATH, lines, *blocks[k])
+        end = fence_end(DOC_PATH, lines, k, opener)
+        _comments, commands = parse_block(DOC_PATH, lines, k + 1, end)
         if commands:
             _first_no, cmd, nos = commands[0]
-            # keep the first: check_doc refuses a duplicate id
-            recipes.setdefault(raw_id, (idx + 1, k + 1, cmd, nos))
+            recipes[raw_id] = (idx + 1, k + 1, cmd, nos)
     return recipes
 
 
