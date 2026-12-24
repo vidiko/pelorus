@@ -33,6 +33,7 @@ Scope: every fenced code block in README.md and docs/**/*.md that holds an
                   ffmpeg and such a filter or flag must hold no < or >, not
                   even in a comment (exit 2): a redirection can change the
                   words ffmpeg gets or hide the command from the gate.
+                  BLOCK_EXEMPTIONS lists the blocks that may, by content.
 
 Exit 0 clean, 1 findings, 2 the gate could not run (missing source, unreadable
 constant).
@@ -43,6 +44,7 @@ constant).
 
 import argparse
 import datetime
+import hashlib
 import re
 import shlex
 import sys
@@ -61,6 +63,19 @@ EXCEPTIONS = (
      " deband arm downloads before hevc_nvenc, and changing it would falsify the record"),
 )
 
+# Code blocks that may hold a < or > next to a frame-budget recipe: file, SHA-256
+# of the block's lines joined by newlines, expiry, reason. The exemption covers
+# that text only: once the block changes or goes, the gate stops (exit 2).
+BLOCK_EXEMPTIONS = (
+    (
+        "docs/adr/0191-nvenc-hop-derived-vulkan-device.md",
+        "40b8c5701e13ab706aaf9eddd347c6a487f21c7e5ffa02b967d1ce50ff8a5fbb",
+        datetime.date(2027, 4, 23),
+        "category D: Accepted ADR, body frozen; <filters> is a placeholder inside"
+        " double quotes, so bash sees no redirection",
+    ),
+)
+
 RULES = ("hw-hwdownload", "sw-label", "unknown-encoder", "retained-table", "extra-hw-frames")
 
 HW_SUFFIXES = ("_nvenc", "_qsv", "_vaapi", "_vulkan", "_amf", "_videotoolbox", "_mf",
@@ -76,7 +91,9 @@ MC_SRC = "ffmpeg-patches/files/vf_pelorus_mc_vulkan.c"
 TABLE_MARK = "<!-- gate: retained-frames -->"
 
 ENCODER_RE = re.compile(r"(?:^|\s)-(?:c:v(?::\d+)?|codec:v(?::\d+)?|vcodec)\s+(\S+)")
-FENCE_RE = re.compile(r"^\s*```")
+# A fence opener: its indentation and its marker. Text after backticks holds no
+# backtick; otherwise the line is inline code.
+FENCE_RE = re.compile(r"^(\s*)(`{3,}(?=[^`]*$)|~{3,})")
 
 
 class GateError(Exception):
@@ -125,15 +142,33 @@ def is_ffmpeg_start(line):
     return bool(words) and words[0] == "ffmpeg"
 
 
+def closes_fence(line, opener):
+    """Whether ``line`` closes the fence that ``opener``, a FENCE_RE match,
+    opened: the same character, at least as many of them, nothing after them,
+    and less than four columns deeper than the opener. An opener may have any
+    indentation, because a fence in a list is indented with its item."""
+    mark = line.strip()
+    indent, depth = (
+        len(text.expandtabs(4)) - len(text.expandtabs(4).lstrip())
+        for text in (line, opener.string)
+    )
+    return (
+        len(mark) >= len(opener.group(2))
+        and set(mark) == {opener.group(2)[0]}
+        and indent < depth + 4
+    )
+
+
 def fences(lines):
     """Yield (index of the first line, index after the last) of each fence's text."""
     i = 0
     while i < len(lines):
-        if not FENCE_RE.match(lines[i]):
+        opener = FENCE_RE.match(lines[i])
+        if not opener:
             i += 1
             continue
         j = i + 1
-        while j < len(lines) and not FENCE_RE.match(lines[j]):
+        while j < len(lines) and not closes_fence(lines[j], opener):
             j += 1
         yield i + 1, j
         i = j + 1
@@ -271,16 +306,33 @@ def refuse_shell_forms(command, name):
         )
 
 
-def refuse_redirected_blocks(path, text):
+def exempt_digests(path, today, table):
+    """The digests ``table`` exempts in ``path``; an expired entry stops the gate."""
+    entries = [entry for entry in table if entry[0] == path]
+    for _, _, expiry, reason in entries:
+        if today > expiry:
+            raise GateError(
+                "%s: block exemption expired %s: %s" % (path, expiry, reason)
+            )
+    return {digest for _, digest, _, _ in entries}
+
+
+def refuse_redirected_blocks(path, text, today=None, table=BLOCK_EXEMPTIONS):
     """Refuse a fence that holds ffmpeg, a frame-keeping filter or a budget flag,
     and a < or > anywhere, comments included. bash allows redirections in too
     many places to list, and each can change the words ffmpeg receives or keep
     the command from being read. The words are looked for once quotes, escapes
     and whitespace are gone, so the rule does not depend on how the gate splits
     a block into commands. It refuses harmless blocks too, such as one with an
-    arrow in a comment."""
+    arrow in a comment. ``table`` exempts single blocks by content; an entry that
+    matches no block of its file is refused as well."""
     lines = text.splitlines()
+    unused = exempt = exempt_digests(path, today or datetime.date.today(), table)
     for start, end in fences(lines):
+        digest = hashlib.sha256("\n".join(lines[start:end]).encode()).hexdigest()
+        if digest in exempt:
+            unused = unused - {digest}
+            continue
         plain = re.sub(r"[\s\\'\"]", "", "".join(lines[start:end]))
         marked = [at + 1 for at in range(start, end) if re.search(r"[<>]", lines[at])]
         if (
@@ -293,6 +345,11 @@ def refuse_redirected_blocks(path, text):
                 " or a placeholder as words, and move a command that needs a"
                 " redirection to its own block" % (path, marked[0])
             )
+    if unused:
+        raise GateError(
+            "%s: an exempt block changed or is gone; remove its entry from"
+            " BLOCK_EXEMPTIONS" % path
+        )
 
 
 def refuse_file_options(words, budget):
@@ -521,11 +578,11 @@ def check_budget(path, recipe, lines, consts):
     return []
 
 
-def check_recipes(path, text, consts, off):
+def check_recipes(path, text, consts, off, today=None):
     findings = []
     lines = text.splitlines()
     if "extra-hw-frames" not in off:
-        refuse_redirected_blocks(path, text)
+        refuse_redirected_blocks(path, text, today)
     for comments, commands in split_blocks(text):
         for first, command, nos in commands:
             encoders = ENCODER_RE.findall(command)
@@ -668,13 +725,14 @@ def apply_exceptions(findings, today, exceptions=None):
 
 def run(root, off, today=None):
     consts = load_constants(root)
+    today = today or datetime.date.today()
     findings = []
     for path in doc_files(root):
         rel = str(path.relative_to(root))
         text = path.read_text(encoding="utf-8")
-        findings += check_recipes(rel, text, consts, off)
+        findings += check_recipes(rel, text, consts, off, today)
         findings += check_table(rel, text, consts, off)
-    return apply_exceptions(findings, today or datetime.date.today())
+    return apply_exceptions(findings, today)
 
 
 def report(findings):
@@ -984,6 +1042,8 @@ def self_test():
     failures += self_test_constants()
     failures += self_test_unreadable_options()
     failures += self_test_strip_comment()
+    failures += self_test_fences()
+    failures += self_test_block_exemptions()
     if failures:
         print("check-doc-recipes self-test: %d failure(s)" % failures)
         return 1
@@ -1377,6 +1437,101 @@ def self_test_redirection_message():
         return 1
     print("self-test FAIL: an arrow next to a budget flag was not refused")
     return 1
+
+
+def fence_cases():
+    """(name, Markdown lines before an ordinary recipe that breaks the
+    frame-budget rule, lines on which a finding is expected besides it)."""
+    bad = "ffmpeg -hwaccel vulkan -i a -vf pelorus_mc_vulkan o.mkv"
+    tick, tilde = "`" * 3, "~" * 3
+    return (
+        ("tilde fence", (tilde + "bash", bad, tilde), [2]),
+        ("tilde fence, longer closer", (tilde, bad, tilde + "~  "), [2]),
+        ("backticks in a tilde fence", (tilde, tick, bad, tilde), [3]),
+        ("tildes in a backtick fence", (tick, tilde, bad, tick), [3]),
+        ("tilde fence, backtick in its text", (tilde + "a`b", bad, tilde), [2]),
+        (
+            "three backticks in a fence of four",
+            ("`" + tick, tick, bad, "`" + tick),
+            [3],
+        ),
+        (
+            "recipe before the inner line",
+            ("`" + tick, bad, tick, bad, "`" + tick),
+            [2, 4],
+        ),
+        (
+            "three tildes in a fence of four",
+            ("~" + tilde, tilde, bad, "~" + tilde),
+            [3],
+        ),
+        ("no closer with text after it", (tick, tick + "x", bad, tick), [3]),
+        (
+            "list fence",
+            ("- a", "", "    " + tick + "bash", "    " + bad, "    " + tick),
+            [4],
+        ),
+        ("list fence, closer less deep", ("- a", "    " + tick, bad, " " + tick), [3]),
+        ("closer three columns deeper", (tick, bad, "   " + tick), [2]),
+        ("no closer four columns deeper", (tick, "    " + tick, bad, tick), [3]),
+        ("no closer behind a tab", (tick, "\t" + tick, bad, tick), [3]),
+        ("inline code is no fence", (tick + "x" + tick, bad), []),
+    )
+
+
+def self_test_fences():
+    """Each form of fence is read to its own closer and no further. The prose
+    recipe between the fences must not be read, the one in the last fence must."""
+    bad = "ffmpeg -hwaccel vulkan -i a -vf pelorus_mc_vulkan o.mkv"
+    failures = 0
+    for name, before, want in fence_cases():
+        text = "\n".join((*before, bad, fence(bad)))
+        found = check_recipes("t.md", text, SELF_CONSTS, ())
+        got = [line for _, line, _, _ in found]
+        if got != [*want, len(before) + 3]:
+            failures += 1
+            print("self-test FAIL: %s: findings on lines %s" % (name, got))
+    return failures
+
+
+def exemption_outcome(body, path, today, table):
+    """The gate's error for one code block, or "" when it is accepted."""
+    try:
+        refuse_redirected_blocks(path, fence(*body), today, table)
+    except GateError as exc:
+        return str(exc)
+    return ""
+
+
+def self_test_block_exemptions():
+    """An exemption covers one text in one file until its expiry, and no more."""
+    body = ("# a -> b", "ffmpeg -hwaccel x -i a b")
+    digest = hashlib.sha256("\n".join(body).encode()).hexdigest()
+    day, late = datetime.date(2027, 1, 1), datetime.date(2027, 1, 2)
+    table = (("a.md", digest, day, "reason"),)
+    cases = (
+        ("exempt block", body, "a.md", day, ""),
+        ("other file", body, "b.md", day, "< or >"),
+        ("one character changed", (body[0], body[1] + "c"), "a.md", day, "< or >"),
+        (
+            "changed to a harmless block",
+            ("# a", body[1]),
+            "a.md",
+            day,
+            "changed or is gone",
+        ),
+        ("expired", body, "a.md", late, "expired 2027-01-01"),
+    )
+    failures = 0
+    for name, block, path, today, want in cases:
+        got = exemption_outcome(block, path, today, table)
+        if want not in got or bool(want) != bool(got):
+            failures += 1
+            print("self-test FAIL: %s: got %r" % (name, got))
+    if any(entry[2] <= datetime.date.today() for entry in BLOCK_EXEMPTIONS):
+        failures += 1
+        print("self-test FAIL: a block exemption has expired; renew or remove it")
+    return failures
 
 
 def redirection_cases():

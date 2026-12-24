@@ -253,7 +253,8 @@ limits, including `PEL_DENOISE_MAX_PREV`. It checks the table and uses the
 sum for each hardware decode recipe as a lower bound for `-extra_hw_frames`.
 A code block that names `ffmpeg` together with one of these filters, `-hwaccel` or
 `-extra_hw_frames` must not contain `<` or `>`, not even in a comment: a shell
-redirection can hide a flag or the whole command from the check.
+redirection can hide a flag or the whole command from the check. `BLOCK_EXEMPTIONS`
+in the script lists the single blocks that are exempt, each by its exact text.
 
 When a filter skips the per-frame wait, each command buffer also holds its
 input and output frames until reuse. FFmpeg uses four command buffers per
