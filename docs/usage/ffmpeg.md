@@ -29,7 +29,8 @@ the claimed path (no `hwdownload`, no auto-inserted scale, the encoder taking
 a hardware frames context). Anything else says so next to the recipe.
 The marked zero-copy recipes run verbatim through `ffmpeg-patches/test/doc-recipes-smoke.py`
 on a GPU host, and the static gate `--check-doc` keeps every boundary-table section
-covered against drift. Its last full run (2026-11-02, FFmpeg n9.0.2 with the
+covered against drift. A device run starts with the same check and stops if the page
+fails it. The last full run (2026-11-02, FFmpeg n9.0.2 with the
 Pelorus stack) passed all seven runs: the three NVENC recipes and Vulkan to
 `hevc_vulkan` on an RTX 4090 (driver 615.78.08), the VAAPI recipe on an Arc A380
 (iHD 26.3.5) and on a Radeon iGPU (radeonsi, Mesa 26.2.5), and the QSV recipe on

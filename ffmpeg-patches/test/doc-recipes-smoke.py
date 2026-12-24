@@ -390,17 +390,17 @@ def generate_clips(ffmpeg_bin, tmp_dir, kinds):
 
 
 def run_smoke(ffmpeg_bin, output_root=None, recipes_filter=None):
-    """Execute smoke test against ffmpeg_bin. Return exit code 0, 1, or 77."""
+    """Execute smoke test against ffmpeg_bin. Return exit code 0, 1, or 77. A guide
+    that check_doc refuses runs no recipe: its markers may name the wrong block."""
     if recipes_filter:
         selected_ids = [rid.strip() for rid in recipes_filter.split(",") if rid.strip()]
     else:
         selected_ids = list(SPEC.keys())
     doc_text = DOC_PATH.read_text(encoding="utf-8")
-    try:
-        marked = collect_marked_recipes(doc_text, selected_ids)
-    except _cdr.GateError as exc:
-        print(f"FAIL: {exc}")
+    if check_doc(str(DOC_PATH), doc_text) != 0:
+        print("FAIL: no recipe runs until --check-doc accepts the document")
         return 1
+    marked = collect_marked_recipes(doc_text)
 
     with tempfile.TemporaryDirectory(prefix="pelorus-doc-recipes-clips.") as clip_dir:
         return _run_smoke_in(
@@ -533,7 +533,9 @@ def _run_smoke_in(ffmpeg_bin, tmp_dir, marked, selected_ids, output_root):
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse command-line arguments for doc recipes smoke."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check-doc", action="store_true", help="Check document recipe markup")
+    parser.add_argument(
+        "--check-doc", action="store_true", help="Check document recipe markup"
+    )
     parser.add_argument("--self-test", action="store_true", help="Run self-test suite")
     return parser.parse_args(argv)
 

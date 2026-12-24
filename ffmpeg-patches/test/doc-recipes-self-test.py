@@ -123,103 +123,6 @@ def _self_test_fence_rule(clean_doc):
     return failures
 
 
-def _self_test_unrelated_fence(clean_doc):
-    """A fault outside the selected recipe stops check-doc, not a device run; a
-    fault in the selected recipe stops both."""
-    failures = 0
-    marker = "<!-- recipe-run: vulkan-hevc -->"
-    tick = "`" * 3
-    want = R.collect_marked_recipes(clean_doc)["vulkan-hevc"][2]
-    joined = f"{tick}sh\nffmpeg -i a \\ \nb\n{tick}\n"
-    other = "<!-- recipe-run: nvenc-nvdec-derived -->"
-    head, _, tail = clean_doc.partition(marker)
-    for name, text, runs in (
-        ("no closing fence", f"{tick}sh\nffmpeg -i a b\n\n{clean_doc}", True),
-        ("no closing fence after it", f"{clean_doc}\n{tick}sh\na\n", True),
-        ("fence behind a list marker", f"- {tick}sh\n\n{clean_doc}", True),
-        ("another recipe", clean_doc.replace(other, f"{other}\n\n{joined}", 1), True),
-        ("this recipe", f"{head}{marker}\n\n{joined}{tail}", False),
-    ):
-        try:
-            got = R.collect_marked_recipes(text, ["vulkan-hevc"])
-        except R._cdr.GateError:
-            got = None
-        ok = got is None
-        if runs:
-            ok = got is not None and [*got] == ["vulkan-hevc"]
-            ok = ok and got["vulkan-hevc"][2] == want
-        if not ok:
-            print(f"self-test FAIL: fault in the document, {name}: got {got}")
-            failures += 1
-        rc = _quiet(R.check_doc, "test.md", text)
-        if rc != 2:
-            print(f"self-test FAIL: check-doc with a fault, {name}: rc {rc}, want 2")
-            failures += 1
-    return failures
-
-
-def _self_test_repeated_id(clean_doc):
-    """A second marker with the id of a selected recipe stops the run: it could
-    test the wrong block. Other ids do not matter. A marker inside a code block
-    is an example; behind a block without an end it stops the run."""
-    failures = 0
-    marker = "<!-- recipe-run: vulkan-hevc -->"
-    tick = "`" * 3
-    example = f"{marker}\n\n~~~sh\nffmpeg -i a b\n~~~\n"
-    literal = f"{tick}text\n{example}{tick}\n"
-    opened = f"{tick}sh\na\n"
-    clean = R.collect_marked_recipes(clean_doc)
-    unmarked = clean_doc.replace(marker, "")
-    one, other = ["vulkan-hevc"], ["qsv-hevc"]
-    for name, text, wanted, ids in (
-        ("in an example before", f"{literal}\n{clean_doc}", one, one),
-        ("in an example after", f"{clean_doc}\n{literal}", one, one),
-        ("in an example, all ids", f"{literal}\n{clean_doc}", None, [*clean]),
-        ("only in an example", f"{literal}\n{unmarked}", one, []),
-        ("in an example, fault later", f"{literal}\n{clean_doc}\n{opened}", one, one),
-        (
-            "alone in an example",
-            f"{tick}text\n{marker}\n{tick}\n\n{clean_doc}",
-            one,
-            one,
-        ),
-        ("in a longer fence", f"{tick}{literal}{tick}{tick}\n\n{clean_doc}", one, one),
-        ("behind an open block", f"{opened}{marker}\n\n{unmarked}", one, None),
-        (
-            "behind an open block, other id",
-            f"{opened}{marker}\n\n{unmarked}",
-            other,
-            other,
-        ),
-        (
-            "behind an open block at the end",
-            f"{unmarked}\n{opened}{marker}\n",
-            one,
-            None,
-        ),
-        (
-            "behind a doubtful end",
-            f"- a\n\n  {tick}sh\nb\n{marker}\n  {tick}\n",
-            one,
-            None,
-        ),
-        ("before the recipe", f"{example}\n{clean_doc}", one, None),
-        ("before the recipe, all ids", f"{example}\n{clean_doc}", None, None),
-        ("before the recipe, other id", f"{example}\n{clean_doc}", other, other),
-        ("after the recipe", f"{clean_doc}\n{example}", one, None),
-        ("without a code block", f"{marker}\n\na\n\n{clean_doc}", one, None),
-    ):
-        try:
-            got = R.collect_marked_recipes(text, wanted)
-        except R._cdr.GateError:
-            got = None
-        ok = got is None if ids is None else got is not None and [*got] == ids
-        if not ok or any(got[i][2] != clean[i][2] for i in ids or ()):
-            print(f"self-test FAIL: repeated id {name}: got {got}, want {ids}")
-            failures += 1
-    return failures
-
-
 def _self_test_doc(clean_doc):
     """Doc plants for --check-doc. Return the failure count."""
     failures = 0
@@ -258,8 +161,6 @@ def _self_test_doc(clean_doc):
     failures += _self_test_line_ends(clean_doc)
     failures += _self_test_other_blank(clean_doc)
     failures += _self_test_fence_rule(clean_doc)
-    failures += _self_test_unrelated_fence(clean_doc)
-    failures += _self_test_repeated_id(clean_doc)
     for name, ptext in plants_doc:
         rc = _quiet(R.check_doc, "test.md", ptext)
         if rc != 1:
@@ -315,30 +216,46 @@ def _self_test_exec_runs(stub_path, stub_dir):
     return failures
 
 
+def _doc_plants(clean_doc, recipe):
+    """(name, guide, exit code of a run of ``recipe``) for _self_test_exec_doc."""
+    tick = "`" * 3
+    marker = f"<!-- recipe-run: {recipe} -->"
+    other = "<!-- recipe-run: vulkan-hevc -->"
+    command = R.collect_marked_recipes(clean_doc)[recipe][2]
+    example = f"{marker}\n\n~~~sh\n{command}\n~~~\n"
+    fault = f"{tick}sh\nffmpeg -i a \\ \nb\n{tick}\n"
+    unmarked = clean_doc.replace(marker, "")
+    return (
+        ("example only", f"{tick}\n{example}{tick}\n\n{unmarked}", 1),
+        ("example in a text block", f"{tick}text\n{marker}\n{tick}\n\n{clean_doc}", 0),
+        ("recipe marked twice", f"{clean_doc}\n{example}", 1),
+        ("no marker", unmarked, 1),
+        ("open block at the end", f"{clean_doc}\n{tick}sh\na\n", 1),
+        ("fault in it", clean_doc.replace(marker, f"{marker}\n\n{fault}", 1), 1),
+        ("fault elsewhere", clean_doc.replace(other, f"{other}\n\n{fault}", 1), 1),
+    )
+
+
 def _self_test_exec_doc(stub_path, stub_dir):
-    """run_smoke stops at a fault in a selected recipe and at no other one."""
+    """run_smoke starts no recipe of a guide that check-doc refuses."""
     failures = 0
     recipe = "nvenc-nvdec-derived"
     clean_path = R.DOC_PATH
     clean_doc = clean_path.read_text(encoding="utf-8")
-    tick = "`" * 3
     os.environ["STUB_PLANT"] = "clean"
-    for faulty, want in (("vulkan-hevc", 0), (recipe, 1)):
-        marker = f"<!-- recipe-run: {faulty} -->"
-        fault = f"{marker}\n\n{tick}sh\nffmpeg -i a \\ \nb\n{tick}\n"
-        R.DOC_PATH = Path(stub_dir) / f"{faulty}.md"
-        R.DOC_PATH.write_text(clean_doc.replace(marker, fault, 1), encoding="utf-8")
+    for at, (name, guide, want) in enumerate(_doc_plants(clean_doc, recipe)):
+        out = Path(stub_dir) / f"out-doc-{at}"
+        R.DOC_PATH = Path(stub_dir) / f"guide-{at}.md"
+        R.DOC_PATH.write_text(guide, encoding="utf-8")
         try:
-            rc = _quiet(
-                R.run_smoke,
-                stub_path,
-                output_root=Path(stub_dir) / f"out-doc-{faulty}",
-                recipes_filter=recipe,
-            )
+            rc = _quiet(R.run_smoke, stub_path, output_root=out, recipes_filter=recipe)
+        except R._cdr.GateError:
+            rc = "GateError"
         finally:
             R.DOC_PATH = clean_path
-        if rc != want:
-            print(f"self-test FAIL: run of {recipe}, fault in {faulty}: rc {rc}")
+        # run_smoke makes the output directory once it has accepted the guide
+        if rc != want or out.exists() != (want == 0):
+            print(f"self-test FAIL: run of a guide with {name}: rc {rc}, want {want}")
             failures += 1
     return failures
 
