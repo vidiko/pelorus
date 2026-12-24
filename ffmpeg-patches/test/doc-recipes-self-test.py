@@ -86,6 +86,43 @@ def _self_test_other_blank(clean_doc):
     return failures
 
 
+def _self_test_fence_rule(clean_doc):
+    """check-doc finds the same fences as the recipe gate: each form of fence is
+    read to its own closer, and a line the gate cannot place is refused."""
+    failures = 0
+    marker = "<!-- recipe-run: vulkan-hevc -->"
+    recipe = "ffmpeg -i a b"
+    tick = "`" * 3
+    for name, block, want in (
+        ("tilde fence", ("~~~sh", recipe, "~~~"), 1),
+        (
+            "indented fence",
+            ("- a", "", "  " + tick + "sh", "  " + recipe, "  " + tick),
+            1,
+        ),
+        ("four backticks", (tick + "`sh", recipe, tick + "`"), 1),
+        ("text after the closer", (tick + "sh", "a", tick + " b", recipe, tick), 2),
+        ("fence behind a list marker", ("- " + tick + "sh", recipe, tick), 2),
+        ("fence that is never closed", ("~~~sh", recipe), 2),
+        ("a heading in a tilde fence", ("~~~text", "## b", "~~~"), 0),
+        ("a marker in a fence", (tick + "text", marker, tick), 0),
+    ):
+        plant = clean_doc.replace(marker, "\n".join((*block, "", marker)), 1)
+        rc = _quiet(R.check_doc, "test.md", plant)
+        if rc != want:
+            print(f"self-test FAIL: {name}: check-doc rc {rc}, want {want}")
+            failures += 1
+    tilde = clean_doc.replace(marker + "\n\n" + tick, marker + "\n\n~~~", 1)
+    head, _, tail = tilde.partition(marker + "\n\n~~~")
+    tilde = head + marker + "\n\n~~~" + tail.replace("\n" + tick, "\n~~~", 1)
+    if tilde == clean_doc or (
+        R.collect_marked_recipes(tilde) != R.collect_marked_recipes(clean_doc)
+    ):
+        print("self-test FAIL: a marked recipe in a tilde fence is not collected")
+        failures += 1
+    return failures
+
+
 def _self_test_doc(clean_doc):
     """Doc plants for --check-doc. Return the failure count."""
     failures = 0
@@ -123,6 +160,7 @@ def _self_test_doc(clean_doc):
     ]
     failures += _self_test_line_ends(clean_doc)
     failures += _self_test_other_blank(clean_doc)
+    failures += _self_test_fence_rule(clean_doc)
     for name, ptext in plants_doc:
         rc = _quiet(R.check_doc, "test.md", ptext)
         if rc != 1:

@@ -266,6 +266,15 @@ such as `<div>` with a blank line. In a code block, only spaces and tabs may
 separate words outside comments; the check refuses a no-break space there,
 because a shell reads it as part of a word.
 
+Every line of a code block that names `pelorus_mc_vulkan` or
+`pelorus_denoise_vulkan` must be part of a command the check reads. It reads a
+command whose line starts with `ffmpeg`, or with variable assignments before
+`ffmpeg`, and refuses the filter name anywhere else: behind `sudo` or a path to
+ffmpeg, in a filter chain on its own, or in a comment line. Put a fragment,
+program output or a command of another program in a `text` block. There the
+check reads only the lines that start with `ffmpeg`, as commands, and accepts
+the filter name and a no-break space on every other line.
+
 When a filter skips the per-frame wait, each command buffer also holds its
 input and output frames until reuse. FFmpeg uses four command buffers per
 compute queue, so the count depends on the device. This applies to
@@ -344,7 +353,7 @@ ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk -i input.mkv \
 
 ## Chaining stages
 
-```bash
+```text
 -vf "pelorus_analyze_vulkan,
      pelorus_grain_estimate_vulkan,
      pelorus_mc_vulkan=bsize=16:search=24:meta=1,

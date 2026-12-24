@@ -37,7 +37,6 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 _cdr = importlib.import_module("check-doc-recipes")
 
-split_blocks = _cdr.split_blocks
 parse_block = _cdr.parse_block
 strip_comment = _cdr.strip_comment
 is_ffmpeg_start = _cdr.is_ffmpeg_start

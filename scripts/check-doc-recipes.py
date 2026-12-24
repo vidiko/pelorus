@@ -34,6 +34,12 @@ Scope: every fenced code block in README.md and docs/**/*.md that holds an
                   even in a comment (exit 2): a redirection can change the
                   words ffmpeg gets or hide the command from the gate.
                   BLOCK_EXEMPTIONS lists the blocks that may, by content.
+                  Outside ``text`` blocks, each line that names such a
+                  filter must be part of a command the gate reads, or the
+                  gate stops (exit 2). It reads a command only if the line
+                  starts with ``ffmpeg``, after assignments at most, so it
+                  refuses ``sudo ffmpeg``, a path to ffmpeg, a filter chain
+                  on its own and a comment line alike.
 
 A line with three or more backticks or tildes in a row must open or close a
 code block where the gate can read it: after nothing but spaces or tabs, and
@@ -42,6 +48,9 @@ stops the gate (exit 2), such as a fence behind a list marker or a block quote,
 one shown inside another code block, or inline code. So does a code block
 without a closing fence, and one that opens where HTML or front matter may
 still be open: no fence counts there, so the gate would pair the wrong ones.
+White space other than a space or a tab separates no words in sh, so it stops
+the gate too, except in a comment or in a line of a ``text`` block that is no
+``ffmpeg`` command.
 
 Exit 0 clean, 1 findings, 2 the gate could not run or could not read a
 document: a missing source, a document that is not UTF-8, an unreadable
@@ -105,6 +114,8 @@ ENCODER_RE = re.compile(r"(?:^|\s)-(?:c:v(?::\d+)?|codec:v(?::\d+)?|vcodec)\s+(\
 # holds no backtick; otherwise the line is inline code.
 FENCE_RE = re.compile(r"^([ \t]*)(`{3,}(?=[^`]*$)|~{3,})[ \t]*[A-Za-z]")
 MARKER_RE = re.compile(r"`{3}|~{3}")
+# The opener of a block that holds printed text and no shell.
+TEXT_FENCE_RE = re.compile(r"^[ \t]*(?:`+|~+)[ \t]*text(?:[ \t]|$)")
 # What can open an HTML block in Markdown, what ends that block, and that end in
 # words. Markdown wants the start at the start of the text; the gate takes it
 # anywhere in the line, so it needs no list of the markers that may stand before
@@ -306,14 +317,16 @@ def fences(path, lines):
         i += 1
 
 
-def split_blocks(path, text):
-    """Yield (comment_text, [(first_line_no, command_text, [line_nos])]) per fence."""
-    lines = doc_lines(text)
-    for start, end in fences(path, lines):
-        yield parse_block(path, lines, start, end)
+def is_text_block(lines, start):
+    """Whether the fence whose text starts at index ``start`` holds printed text."""
+    return TEXT_FENCE_RE.match(lines[start - 1]) is not None
 
 
 def parse_block(path, lines, start, end):
+    """Return (comment_text, [(first_line_no, command_text, [line_nos])]) of the
+    fence whose text is ``lines[start:end]``. A text block is no shell, but a line
+    that starts with ffmpeg is read as a command there too."""
+    is_shell = not is_text_block(lines, start)
     comments = []
     commands = []
     k = start
@@ -323,7 +336,8 @@ def parse_block(path, lines, start, end):
             comments.append(raw.lstrip(SHELL_BLANKS)[1:])
             k += 1
             continue
-        refuse_other_blank(path, k + 1, strip_comment(raw))
+        if is_shell:
+            refuse_other_blank(path, k + 1, strip_comment(raw))
         if "#" in raw:
             tail = raw[len(strip_comment(raw)) :]
             if tail.strip().startswith("#"):
@@ -488,6 +502,43 @@ def refuse_redirected_blocks(path, text, today=None, table=BLOCK_EXEMPTIONS):
         raise GateError(
             "%s: an exempt block changed or is gone; remove its entry from"
             " BLOCK_EXEMPTIONS" % path
+        )
+
+
+def filter_lines(lines, start, end):
+    """The numbers of the lines in ``lines[start:end]`` that name a frame-keeping
+    filter. Quotes, backslashes and white space do not count, so a name that sh
+    puts together is found too, on every line that holds a part of it."""
+    chars = [
+        (ch, at + 1)
+        for at in range(start, end)
+        for ch in lines[at]
+        if not ch.isspace() and ch not in "\\'\""
+    ]
+    plain = "".join(ch for ch, _ in chars)
+    return {
+        line_no
+        for name in FRAME_FILTERS
+        for found in re.finditer(name, plain)
+        for _, line_no in chars[found.start() : found.end()]
+    }
+
+
+def refuse_unread_filters(path, lines, block, commands):
+    """Refuse a line of the fence ``block``, (start, end), that names a
+    frame-keeping filter outside the ``commands`` read from it. A shell can start
+    ffmpeg in too many ways to list, so the rule goes by the name of the filter."""
+    start, end = block
+    if is_text_block(lines, start):
+        return
+    read_lines = {line_no for _, _, nos in commands for line_no in nos}
+    unread = filter_lines(lines, start, end) - read_lines
+    if unread:
+        raise GateError(
+            "%s:%d: this line names a filter that keeps frames, but it is in no"
+            " command the gate reads; start the command with ffmpeg, or put a"
+            " fragment, output or a command of another program in a text block"
+            % (path, min(unread))
         )
 
 
@@ -693,7 +744,7 @@ def required_frames(command, consts):
 
 
 def check_budget(path, recipe, lines, consts):
-    """Findings of the extra-hw-frames rule for one ``recipe`` of split_blocks.
+    """Findings of the extra-hw-frames rule for one ``recipe`` of parse_block.
     Budget flags are read only when a filter in the command keeps frames."""
     first, command, nos = recipe
     need = required_frames(command, consts)
@@ -722,7 +773,10 @@ def check_recipes(path, text, consts, off, today=None):
     lines = doc_lines(text)
     if "extra-hw-frames" not in off:
         refuse_redirected_blocks(path, text, today)
-    for comments, commands in split_blocks(path, text):
+    for start, end in fences(path, lines):
+        comments, commands = parse_block(path, lines, start, end)
+        if "extra-hw-frames" not in off:
+            refuse_unread_filters(path, lines, (start, end), commands)
         for first, command, nos in commands:
             encoders = ENCODER_RE.findall(command)
             kinds = {classify(e) for e in encoders}
@@ -1217,6 +1271,7 @@ def self_test():
     failures += self_test_html()
     failures += self_test_entry_tables()
     failures += self_test_block_exemptions()
+    failures += self_test_unread_names()
     if failures:
         print("check-doc-recipes self-test: %d failure(s)" % failures)
         return 1
@@ -1626,8 +1681,7 @@ def command_start_cases():
         (">x ffmpeg %s\nffmpeg -i a o.mkv" % hw, "refused"),
         ("make\n```\n```sh\n>x ffmpeg %s" % hw, "refused"),
         (">x ffmpeg -i a o.mkv", []),
-        (">x other %s" % hw, []),
-        ("sudo ffmpeg %s" % hw, []),
+        (">x other %s" % hw, "refused"),
         ("make >x\nffmpeg %s" % hw, "refused"),
         ("A=$b >x \\\n ffmpeg %s" % hw, "refused"),
         ("# decode -> encode\nffmpeg %s" % hw, "refused"),
@@ -1636,6 +1690,83 @@ def command_start_cases():
         ("make ffmpeg >x\n```\n```sh\nffmpeg %s" % hw, found),
         ("A=1 ffmpeg %s" % hw, found),
     )
+
+
+def unread_name_cases():
+    """(command, rules found or "refused"): a line that names a frame-keeping
+    filter counts only inside a command the gate has read, however the line
+    spells the command or the name."""
+    mc = "-hwaccel vulkan -i a -vf pelorus_mc_vulkan=async_depth=4 o.mkv"
+    denoise = "-hwaccel vulkan -i a -vf pelorus_denoise_vulkan o.mkv"
+    good = "ffmpeg -extra_hw_frames 4 -i a -vf pelorus_mc_vulkan=async_depth=4 o.mkv"
+    starts = (
+        *("./ffmpeg", "/usr/bin/ffmpeg", "~/bin/ffmpeg", "$ ffmpeg", "# ffmpeg"),
+        *('"ffmpeg"', "'ffmpeg'", "f\\fmpeg", 'ff"m"peg', "ff\\\nmpeg", "$FFMPEG"),
+        *("sudo ffmpeg", "timeout 9 ffmpeg", "env A=1 ffmpeg", "time ffmpeg"),
+        *("cat a | ffmpeg", "cd b && ffmpeg", "cd b; ffmpeg", "(ffmpeg", "! ffmpeg"),
+        *("if ffmpeg", "x=$(ffmpeg", "A='1 2' ffmpeg", "ffmpeg.exe", "ffplay"),
+    )
+    other = "other -vf %s o.mkv"
+    return (
+        *(("%s %s" % (start, mc), "refused") for start in starts),
+        ("sudo ffmpeg %s" % denoise, "refused"),
+        ("%s\nsudo ffmpeg %s" % (good, mc), "refused"),
+        ("sudo ffmpeg %s\n%s" % (mc, good), "refused"),
+        ("sudo ffmpeg \\\n%s" % mc, "refused"),
+        ('sudo ffmpeg -vf "null,\npelorus_mc_vulkan" o.mkv', "refused"),
+        ("%s\n# pelorus_mc_vulkan keeps 2 frames" % good, "refused"),
+        (other % 'pelorus_"mc"_vulkan', "refused"),
+        (other % "pelorus_'mc'_vulkan", "refused"),
+        (other % "pelorus_\\mc_vulkan", "refused"),
+        (other % "pelorus_\\\nmc_vulkan", "refused"),
+        (other % "pelorus_denoise_\\\nvulkan", "refused"),
+        (other % "pelorus_deband_vulkan", []),
+        ("%s # pelorus_mc_vulkan" % good, []),
+        ("A=1 \\\n%s" % good, []),
+        (good.replace("mc_v", "mc_\\\nv"), []),
+        ("sudo ffmpeg -hwaccel vulkan -i a o.mkv", []),
+    )
+
+
+def self_test_unread_names():
+    """The refusal names the line, and a text block may hold any line."""
+    failures = 0
+    line = "  pelorus_mc_vulkan: 3 frames"
+    tick = "`" * 3
+    for opener, want in (
+        (tick + "bash", "t.md:4: "),
+        (tick + "console", "t.md:4: "),
+        (tick + "textile", "t.md:4: "),
+        (tick + "text", ""),
+        (tick + "text title", ""),
+        (tick + " text", ""),
+        ("~~~text", ""),
+    ):
+        text = "\n".join(("a", opener, "# b", line, opener[:3]))
+        try:
+            check_recipes("t.md", text, SELF_CONSTS, ())
+            got = ""
+        except GateError as exc:
+            got = str(exc)
+        if not got.startswith(want) or bool(got) != bool(want):
+            failures += 1
+            print("self-test FAIL: a filter name after %r: got %r" % (opener, got))
+    for opener, blank, want in (
+        (tick + "bash", "3\u00a0frames", True),
+        (tick + "text", "3\u00a0frames", False),
+        (tick + "bash", "ffmpeg 3\u00a0frames", True),
+        (tick + "text", "ffmpeg 3\u00a0frames", True),
+    ):
+        text = "\n".join((opener, blank, tick))
+        try:
+            check_recipes("t.md", text, SELF_CONSTS, ())
+            refused = False
+        except GateError as exc:
+            refused = str(exc).startswith("t.md:2: ")
+        if refused != want:
+            failures += 1
+            print("self-test FAIL: %r after %r: %s" % (blank, opener, refused))
+    return failures
 
 
 def quoted_newline_cases():
@@ -1696,7 +1827,7 @@ def fence_cases():
             [3],
         ),
         ("two backticks are no fence", ("``x``", "~~x~~"), []),
-        ("U+2028 ends no line", (opener, "# a\u2028" + bad, bad, tick), [3]),
+        ("U+2028 ends no line", (opener, "# a\u2028b", bad, tick), [3]),
     )
 
 
@@ -2085,6 +2216,7 @@ def self_test_budget_scope():
     cases = (
         *command_start_cases(),
         *quoted_newline_cases(),
+        *unread_name_cases(),
         *redirection_cases(),
         *budget_scope_cases(),
     )
