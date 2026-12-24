@@ -41,8 +41,10 @@ DRAFT_STEP = """\
           echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
           exit 1
 """
+# In a ready-only condition, `!= true` ends the line, a comment or `&&` follows it.
 GATE_RE = re.compile(
-    rf"{re.escape(DRAFT_NAME)}|\bpull_request\.draft\b(?! != true(?: &&|$))"
+    rf"{re.escape(DRAFT_NAME)}"
+    r"|\bpull_request\.draft\b(?! != true(?: &&|\s+#|\s*$))"
 )
 # Any key at the job level starts a new job, however the key is written.
 JOB_RE = re.compile(r"^  [^\s#]")
@@ -140,6 +142,18 @@ def planted_gate_cases() -> dict[str, tuple[str, str | None]]:
             + "        run: exit 1\n",
             "not the agreed text",
         ),
+        "gate that also runs on ready pull requests": (
+            head
+            + "      - if: github.event.pull_request.draft != true || always()\n"
+            + "        run: exit 1\n",
+            "not the agreed text",
+        ),
+        "no comment without a blank": (
+            head
+            + "      - if: github.event.pull_request.draft != true#x\n"
+            + "        run: exit 1\n",
+            "not the agreed text",
+        ),
         "gate that passes": (
             head + DRAFT_STEP.replace("          exit 1\n", ""),
             "not the agreed text",
@@ -165,6 +179,14 @@ def planted_cases() -> dict[str, tuple[str, str | None]]:
             + DRAFT_STEP
             + checkout
             + "      - if: github.event.pull_request.draft != true && matrix.a == 'b'\n",
+            None,
+        ),
+        "ready condition with a comment": (
+            head
+            + checkout
+            + "      - name: Build\n"
+            + "        if: github.event.pull_request.draft != true # skip drafts\n"
+            + "        run: make\n",
             None,
         ),
         "named checkout": (head + named + local, None),
