@@ -193,8 +193,10 @@ The provenance check looks the attestation up by owner, not by repository:
 once a repository moves to another owner, GitHub answers 404 for the
 repository-scoped lookup (`--repo`) of attestations made before the move, while
 the owner that made them still serves them (CI run 44437030385). The signer
-workflow, source ref and source commit stay pinned, so an attestation from any
-other repository of that owner still fails.
+workflow, source ref and source commit stay pinned, so an attestation from
+another signer workflow, tag or commit fails. The lookup itself no longer names
+the repository that asked for the attestation; the pinned sha256 of the archive
+still fixes its bytes.
 
 Apply order, wherever FFmpeg is patched: the series in its own `series.txt`
 order, then `ffmpeg-patches/series.txt`. To do it by hand, in an FFmpeg
@@ -850,14 +852,16 @@ CLI, cosign v3 or newer, and `sha256sum`:
 
 ```bash
 TAG=v0.2.3
-gh release download "$TAG" --repo VMAFx/pelorus
+# the owner that made the release: VMAFx up to v0.4.1, vidiko from v0.4.2 on
+OWNER=VMAFx
+gh release download "$TAG" --repo vidiko/pelorus
 # SLSA provenance: signed by the reusable release build, built from the tag
-gh attestation verify "pelorus-ffmpeg-patches-$TAG.tar.gz" -R VMAFx/pelorus \
-  --signer-workflow VMAFx/pelorus/.github/workflows/release-build.yml \
+gh attestation verify "pelorus-ffmpeg-patches-$TAG.tar.gz" --owner "$OWNER" \
+  --signer-workflow "$OWNER/pelorus/.github/workflows/release-build.yml" \
   --source-ref "refs/tags/$TAG"
 # cosign signature over the checksums
 cosign verify-blob \
-  --certificate-identity "https://github.com/VMAFx/pelorus/.github/workflows/release-build.yml@refs/tags/$TAG" \
+  --certificate-identity "https://github.com/$OWNER/pelorus/.github/workflows/release-build.yml@refs/tags/$TAG" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --bundle SHA256SUMS.sigstore.json \
   SHA256SUMS
