@@ -99,6 +99,9 @@ exist.
    ([ADR-0266](../adr/0266-release-tag-identity.md)). When that last read fails,
    stop the release run and leave the tag as it is until you have decided what to
    do with it; the run's first job, `tag-identity`, refuses the same tag.
+   A fork that signs tags with an SSH key must set `gpg.ssh.allowedSignersFile`
+   first: without it Git cannot check the signature, and the script deletes the
+   new tag before the push.
 5. Watch the run. The result is a prerelease with the same assets as a release
    plus `CANDIDATE_LEGS.json`. `gh release view vX.Y.Z-rc.N --json isPrerelease`
    must print `true`.

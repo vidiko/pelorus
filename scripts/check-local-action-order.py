@@ -11,8 +11,9 @@ showed that error instead of the annotation the checkpoint tool recognises.
 Rules, per job:
 
 * a step may use a local action only after an actions/checkout step;
-* a step named "Stop on a draft pull request" is the first step and carries
-  exactly DRAFT_STEP, the text .config/lefthook/scripts/checkpoint.py expects;
+* a draft gate, known by its name or by any use of `pull_request.draft`
+  other than `!= true`, is the first step and carries exactly DRAFT_STEP, the
+  text .config/lefthook/scripts/checkpoint.py expects;
 * a `uses:` with a local path in any other place or notation is refused.
 """
 
@@ -40,6 +41,9 @@ DRAFT_STEP = """\
           echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
           exit 1
 """
+GATE_RE = re.compile(
+    rf"{re.escape(DRAFT_NAME)}|\bpull_request\.draft\b(?! != true(?: &&|$))"
+)
 JOB_RE = re.compile(r"^  [A-Za-z_][\w-]*:\s*(?:#.*)?$")
 STEP_USES_RE = re.compile(r"^(?:      - |        )uses:\s+([^\s\"'#]+)\s*(?:#.*)?$")
 REUSABLE_RE = re.compile(r"^    uses:\s+\./\.github/workflows/[\w.-]+\.yml\s*(?:#.*)?$")
@@ -70,7 +74,7 @@ def step_errors(number: int, lines: list[str], first: bool, ready: bool) -> list
     uses = [m.group(1) for m in map(STEP_USES_RE.match, lines) if m]
     if not ready and any(u.startswith("./") for u in uses):
         errors.append(f"line {number}: local action used before actions/checkout")
-    if DRAFT_NAME in lines[0]:
+    if any(GATE_RE.search(line) for line in lines):
         body = [line for line in lines if line.strip()]
         while body and body[-1].lstrip().startswith("#"):
             body.pop()
@@ -104,8 +108,8 @@ def validate(text: str) -> list[str]:
     return errors
 
 
-def self_test() -> list[str]:
-    """Plant each defect; the clean forms must pass."""
+def planted_cases() -> dict[str, tuple[str, str | None]]:
+    """Return workflow text and the expected finding, None for a clean form."""
     head = "jobs:\n  one:\n    runs-on: x\n    steps:\n"
     checkout = f"      - uses: actions/checkout@{'0' * 40} # v7\n"
     named = f"      - name: Source\n        uses: actions/checkout@{'0' * 40} # v7\n"
@@ -116,8 +120,15 @@ def self_test() -> list[str]:
         "        uses: ./.github/actions/draft-gate\n"
     )
     before = "local action used before actions/checkout"
-    cases = {
+    return {
         "gate, checkout, local action": (head + DRAFT_STEP + checkout + local, None),
+        "step for ready pull requests": (
+            head
+            + DRAFT_STEP
+            + checkout
+            + "      - if: github.event.pull_request.draft != true && matrix.a == 'b'\n",
+            None,
+        ),
         "named checkout": (head + named + local, None),
         "reusable call": ("jobs:\n  a:\n    uses: ./.github/workflows/ci.yml\n", None),
         "local action first": (head + local + checkout, before),
@@ -131,6 +142,16 @@ def self_test() -> list[str]:
             head + DRAFT_STEP.replace("is a draft.", "is a sketch."),
             "not the agreed text",
         ),
+        "gate under another name": (
+            head + DRAFT_STEP.replace(DRAFT_NAME, "Draft gate"),
+            "not the agreed text",
+        ),
+        "gate that starts with its condition": (
+            head
+            + "      - if: github.event.pull_request.draft == true\n"
+            + "        run: exit 1\n",
+            "not the agreed text",
+        ),
         "gate that passes": (
             head + DRAFT_STEP.replace("          exit 1\n", ""),
             "not the agreed text",
@@ -142,8 +163,12 @@ def self_test() -> list[str]:
             "cannot read",
         ),
     }
+
+
+def self_test() -> list[str]:
+    """Plant each defect; the clean forms must pass."""
     failures = []
-    for name, (text, expected) in cases.items():
+    for name, (text, expected) in planted_cases().items():
         errors = validate(text)
         if expected is None and errors:
             failures.append(f"self-test: {name} was refused: {errors}")

@@ -144,14 +144,41 @@ run_green_case() {
     return 1
 }
 
-# A throwaway SSH key signs the fixture tags; origin is a bare fixture.
+# Stands in for gpg, which the dev container image lacks (as it lacks
+# ssh-keygen). The signature is the hash of the signed text, so a changed tag
+# fails, and the key counts as known only while the file `trusted` exists.
+write_signing_stub() {
+    local dir="$1"
+    cat <<'EOF' >"$dir/gpg-stub"
+#!/bin/sh
+dir="$(dirname "$0")"
+verify=0
+for arg in "$@"; do
+    [ "$verify" = 1 ] && { verify=2; signature="$arg"; }
+    [ "$arg" = --verify ] && verify=1
+done
+hash="$(sha256sum | cut -d' ' -f1)"
+if [ "$verify" = 0 ]; then
+    printf -- '-----BEGIN PGP SIGNATURE-----\n\n%s\n-----END PGP SIGNATURE-----\n' "$hash"
+    printf '\n[GNUPG:] SIG_CREATED fixture\n' >&2
+    exit 0
+fi
+echo '[GNUPG:] NEWSIG' # Git finds a result only after a first line
+grep -qx "$hash" "$signature" || { echo '[GNUPG:] BADSIG 0 fixture'; exit 1; }
+[ -e "$dir/trusted" ] || { echo '[GNUPG:] ERRSIG 0 0 0 0 0 9'; exit 2; }
+echo '[GNUPG:] GOODSIG 0 fixture'
+EOF
+    chmod +x "$dir/gpg-stub"
+    : >"$dir/trusted"
+}
+
+# Origin is a bare fixture.
 init_signing_fixture() {
     local tmp="$1" repo="$2"
-    ssh-keygen -q -t ed25519 -N '' -C fixture -f "$tmp/key" || return 1
-    printf '%s %s\n' "$GIT_COMMITTER_EMAIL" "$(cat "$tmp/key.pub")" >"$tmp/signers"
-    git -C "$repo" config gpg.format ssh
-    git -C "$repo" config user.signingKey "$tmp/key"
-    git -C "$repo" config gpg.ssh.allowedSignersFile "$tmp/signers"
+    write_signing_stub "$tmp" || return 1
+    git -C "$repo" config gpg.format openpgp
+    git -C "$repo" config gpg.program "$tmp/gpg-stub"
+    git -C "$repo" config user.signingKey fixture
     git init -q --bare "$tmp/origin.git"
     git -C "$repo" remote add origin "$tmp/origin.git"
 }
@@ -209,10 +236,10 @@ self_test_identity() {
     GIT_COMMITTER_NAME=scratch GIT_COMMITTER_EMAIL=scratch@example.invalid \
         run_planted_case "$repo" "wrong tagger in --dry-run" "${args[@]:0:5}" --dry-run || failures=$((failures + 1))
 
-    mv "$tmp/signers" "$tmp/signers.off" && : >"$tmp/signers"
+    rm "$tmp/trusted"
     run_planted_case "$repo" "signature of an unknown key" "${args[@]}" --forge-tag-file "$tmp/forge-good.json" || failures=$((failures + 1))
     expect_tag_state "$tmp" "signature of an unknown key" no no || failures=$((failures + 1))
-    mv "$tmp/signers.off" "$tmp/signers"
+    : >"$tmp/trusted"
 
     run_planted_case "$repo" "tag the forge reads as unverified" "${args[@]}" --forge-tag-file "$tmp/forge-bad.json" || failures=$((failures + 1))
     expect_tag_state "$tmp" "tag the forge reads as unverified" yes yes || failures=$((failures + 1))
