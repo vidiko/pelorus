@@ -2551,8 +2551,8 @@ RELEASE_BUILD_TOKENS = (
     "upload-artifact: false",
     "upload-release-assets: false",
     "format: spdx-json",
-    "--certificate-identity-regexp "
-    "'^https://github\\.com/VMAFx/pelorus/\\.github/workflows/release-build\\.yml@'",
+    '--certificate-identity-regexp "$identity"',
+    'identity="^${GITHUB_SERVER_URL//./\\\\.}/${GITHUB_REPOSITORY//./\\\\.}/\\.github/workflows/release-build\\.yml@"',
     "--certificate-oidc-issuer https://token.actions.githubusercontent.com",
     "GITHUB_REF_NAME//\\//-",
     "ARTIFACT_LABEL",
@@ -3149,6 +3149,19 @@ def _patch_notice_cases(text: str) -> dict[str, tuple[str, str]]:
     }
 
 
+def _signer_identity_cases(text: str) -> dict[str, tuple[str, str]]:
+    return {
+        "signature verified without the signer identity": (
+            text.replace("--certificate-identity-regexp", "--certificate-identity-ignored", 1),
+            "release build is missing --certificate-identity-regexp",
+        ),
+        "signer identity typed with a fixed repository name": (
+            text.replace("${GITHUB_REPOSITORY//./\\\\.}", "VMAFx/pelorus", 1),
+            "release build is missing identity=",
+        ),
+    }
+
+
 def release_build_regressions() -> list[str]:
     """Prove the ADR-0169 reusable release build contract is enforced."""
     path = WORKFLOWS[2]
@@ -3180,10 +3193,7 @@ def release_build_regressions() -> list[str]:
             text.replace("upload-release-assets: false", "upload-release-assets: true", 1),
             "release build is missing upload-release-assets: false",
         ),
-        "signature verified without the signer identity": (
-            text.replace("--certificate-identity-regexp", "--certificate-identity-ignored", 1),
-            "release build is missing --certificate-identity-regexp",
-        ),
+        **_signer_identity_cases(text),
         "release build without tag==version step": (
             text.replace("name: Tag matches the project version", "name: Other", 1),
             "release build is missing the tag==version step",

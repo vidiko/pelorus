@@ -166,8 +166,9 @@ jobs:
       - name: Verify the SHA256SUMS signature
         working-directory: dist
         run: |
+          identity="^${GITHUB_SERVER_URL//./\\.}/${GITHUB_REPOSITORY//./\\.}/\.github/workflows/release-build\.yml@"
           cosign verify-blob \
-            --certificate-identity-regexp '^https://github\.com/VMAFx/pelorus/\.github/workflows/release-build\.yml@' \
+            --certificate-identity-regexp "$identity" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             --bundle SHA256SUMS.sigstore.json \
             SHA256SUMS
