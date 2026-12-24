@@ -901,6 +901,12 @@ SHA pinning with `# v` comments, draft PR gates, trigger matrix, and
 least-privilege permissions). The fast test suite runs its `--self-test`
 battery on all platforms.
 
+`scripts/check-local-action-order.py` covers every workflow. A job may use an
+action from this repository (`uses: ./...`) only after its checkout step, and
+each draft gate must be the first step with the agreed text. A draft pull
+request therefore fails with the notice "Gate not run on a draft" and nothing
+else.
+
 Since [ADR-0153](../adr/0153-praetor-full-adoption.md) the manifest declines
 no adoption step. A local audit therefore also needs two things CI does not
 check:

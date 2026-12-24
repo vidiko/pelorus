@@ -91,6 +91,15 @@ static int float_bits_equal(float a, float b)
     return a_bits == b_bits;
 }
 
+static int double_bits_equal(double a, double b)
+{
+    uint64_t a_bits = 0;
+    uint64_t b_bits = 0;
+    memcpy(&a_bits, &a, sizeof(a_bits));
+    memcpy(&b_bits, &b, sizeof(b_bits));
+    return a_bits == b_bits;
+}
+
 /*
  * Fixture files (Pelorus issues #60 and #62, Pelorus ADR-0148). The fixture
  * writes files into the working directory, so it must never widen access or
@@ -1722,7 +1731,7 @@ static void verify_quality_unpacked(const PelorusQualitySection *r, const Peloru
     CHECK(r->tb_den == q->tb_den);
     CHECK(memcmp(r->model_hash, q->model_hash, sizeof(q->model_hash)) == 0);
     CHECK(r->provenance_id == q->provenance_id);
-    CHECK(r->score == q->score);
+    CHECK(double_bits_equal(r->score, q->score));
     CHECK(r->metric_id == q->metric_id);
     CHECK(r->latency_frames == q->latency_frames);
     CHECK(r->frame_count == q->frame_count);

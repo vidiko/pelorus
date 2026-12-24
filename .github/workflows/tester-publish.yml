@@ -70,7 +70,16 @@ jobs:
     steps:
       - name: Stop on a draft pull request
         if: github.event.pull_request.draft == true
-        uses: ./.github/actions/draft-gate
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event.pull_request.draft != true
         with:
@@ -127,7 +136,16 @@ jobs:
     steps:
       - name: Stop on a draft pull request
         if: github.event.pull_request.draft == true
-        uses: ./.github/actions/draft-gate
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event.pull_request.draft != true
         with:
@@ -330,7 +348,7 @@ jobs:
             docker push "${IMAGE}:${TAG}${suffix}"
             digest="$(docker buildx imagetools inspect "${IMAGE}:${TAG}${suffix}" --format '{{json .Manifest}}' \
               | python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])')"
-            if ! printf '%s\n' "$digest" | grep -Eqx 'sha256:[0-9a-f]{64}'; then
+            if ! grep -Eqx 'sha256:[0-9a-f]{64}' <<< "$digest"; then
               echo "::error::registry returned no sha256 digest for ${IMAGE}:${TAG}${suffix}: '${digest}'"
               exit 1
             fi

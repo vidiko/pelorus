@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Refuse a workflow job that needs repository files before it checks them out.
+
+A step with `uses: ./...` reads an action from the workspace. Before
+actions/checkout the workspace is empty and the job dies with "Can't find
+'action.yml'". Issue #672: seven draft gates did that, so a draft pull request
+showed that error instead of the annotation the checkpoint tool recognises.
+
+Rules, per job:
+
+* a step may use a local action only after an actions/checkout step;
+* a step named "Stop on a draft pull request" is the first step and carries
+  exactly DRAFT_STEP, the text .config/lefthook/scripts/checkpoint.py expects;
+* a `uses:` with a local path in any other place or notation is refused.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github" / "workflows"
+DRAFT_NAME = "Stop on a draft pull request"
+DRAFT_STEP = """\
+      - name: Stop on a draft pull request
+        if: github.event.pull_request.draft == true
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+"""
+JOB_RE = re.compile(r"^  [A-Za-z_][\w-]*:\s*(?:#.*)?$")
+STEP_USES_RE = re.compile(r"^(?:      - |        )uses:\s+([^\s\"'#]+)\s*(?:#.*)?$")
+REUSABLE_RE = re.compile(r"^    uses:\s+\./\.github/workflows/[\w.-]+\.yml\s*(?:#.*)?$")
+LOCAL_USES_RE = re.compile(r"\buses[\"']?\s*:\s*[\"']?\.{1,2}/")
+
+
+def job_steps(text: str) -> list[tuple[int, list[str]]]:
+    """Return every step as (line number, lines); line number 0 marks a new job."""
+    steps: list[tuple[int, list[str]]] = []
+    inside = False
+    for number, line in enumerate(text.splitlines(), 1):
+        if JOB_RE.match(line):
+            steps.append((0, []))
+            inside = False
+        elif line.startswith("      - "):
+            steps.append((number, [line]))
+            inside = True
+        elif inside and (not line.strip() or line.startswith("       ")):
+            steps[-1][1].append(line)
+        elif line.strip() and not line.lstrip().startswith("#"):
+            inside = False
+    return steps
+
+
+def step_errors(number: int, lines: list[str], first: bool, ready: bool) -> list[str]:
+    """Check one step; `ready` says that an earlier step checked the source out."""
+    errors = []
+    uses = [m.group(1) for m in map(STEP_USES_RE.match, lines) if m]
+    if not ready and any(u.startswith("./") for u in uses):
+        errors.append(f"line {number}: local action used before actions/checkout")
+    if DRAFT_NAME in lines[0]:
+        body = [line for line in lines if line.strip()]
+        while body and body[-1].lstrip().startswith("#"):
+            body.pop()
+        if body != DRAFT_STEP.splitlines():
+            errors.append(f"line {number}: the draft step is not the agreed text")
+        if not first:
+            errors.append(f"line {number}: the draft step must be the first step")
+    return errors
+
+
+def validate(text: str) -> list[str]:
+    """Return every finding in one workflow file."""
+    errors = []
+    for number, line in enumerate(text.splitlines(), 1):
+        known = STEP_USES_RE.match(line) or REUSABLE_RE.match(line)
+        comment = line.lstrip().startswith("#")
+        if LOCAL_USES_RE.search(line) and not known and not comment:
+            errors.append(f"line {number}: local uses in a form this check cannot read")
+    first, ready = True, False
+    for number, lines in job_steps(text):
+        if number == 0:
+            first, ready = True, False
+            continue
+        errors.extend(step_errors(number, lines, first, ready))
+        first = False
+        ready = ready or any(
+            m.group(1).startswith("actions/checkout@")
+            for m in map(STEP_USES_RE.match, lines)
+            if m
+        )
+    return errors
+
+
+def self_test() -> list[str]:
+    """Plant each defect; the clean forms must pass."""
+    head = "jobs:\n  one:\n    runs-on: x\n    steps:\n"
+    checkout = f"      - uses: actions/checkout@{'0' * 40} # v7\n"
+    named = f"      - name: Source\n        uses: actions/checkout@{'0' * 40} # v7\n"
+    local = "      - name: Load\n        uses: ./.github/actions/load-build-config\n"
+    old_gate = (
+        f"      - name: {DRAFT_NAME}\n"
+        "        if: github.event.pull_request.draft == true\n"
+        "        uses: ./.github/actions/draft-gate\n"
+    )
+    before = "local action used before actions/checkout"
+    cases = {
+        "gate, checkout, local action": (head + DRAFT_STEP + checkout + local, None),
+        "named checkout": (head + named + local, None),
+        "reusable call": ("jobs:\n  a:\n    uses: ./.github/workflows/ci.yml\n", None),
+        "local action first": (head + local + checkout, before),
+        "issue 672 gate": (head + old_gate + checkout, before),
+        "checkout of another job": (
+            head + checkout + "  two:\n    steps:\n" + local,
+            before,
+        ),
+        "gate after checkout": (head + checkout + DRAFT_STEP, "must be the first step"),
+        "gate with another message": (
+            head + DRAFT_STEP.replace("is a draft.", "is a sketch."),
+            "not the agreed text",
+        ),
+        "gate that passes": (
+            head + DRAFT_STEP.replace("          exit 1\n", ""),
+            "not the agreed text",
+        ),
+        "quoted path": (head + local.replace("./", '"./', 1) + checkout, "cannot read"),
+        "flow notation": (head + "      - {uses: ./a}\n" + checkout, "cannot read"),
+        "other indentation": (
+            head + "    - uses: ./a\n" + checkout,
+            "cannot read",
+        ),
+    }
+    failures = []
+    for name, (text, expected) in cases.items():
+        errors = validate(text)
+        if expected is None and errors:
+            failures.append(f"self-test: {name} was refused: {errors}")
+        elif expected is not None and not any(expected in e for e in errors):
+            failures.append(f"self-test: {name} was accepted")
+    return failures
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args(argv)
+    errors = self_test() if args.self_test else []
+    paths = sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
+    if not paths:
+        errors.append(f"no workflow found in {WORKFLOWS}")
+    for path in paths:
+        found = validate(path.read_text(encoding="utf-8"))
+        errors.extend(f"{path.relative_to(ROOT)}: {error}" for error in found)
+    for error in errors:
+        print(f"local action order: {error}", file=sys.stderr)
+    if not errors:
+        print(f"local action order: {len(paths)} workflows ok")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

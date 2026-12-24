@@ -64,7 +64,8 @@ jobs:
           ")
           "$FLOOR_PYTHON" -m venv "$RUNNER_TEMP/meson-floor"
           "$RUNNER_TEMP/meson-floor/bin/pip" install "meson==$floor" "ninja==1.13.2"
-          "$RUNNER_TEMP/meson-floor/bin/meson" --version | grep -Fxq "$floor"
+          installed=$("$RUNNER_TEMP/meson-floor/bin/meson" --version)
+          [ "$installed" = "$floor" ]
           "$RUNNER_TEMP/meson-floor/bin/ninja" --version
           export NINJA="$RUNNER_TEMP/meson-floor/bin/ninja"
           "$RUNNER_TEMP/meson-floor/bin/meson" setup --werror build-floor
@@ -211,7 +212,16 @@ jobs:
     steps:
       - name: Stop on a draft pull request
         if: github.event.pull_request.draft == true
-        uses: ./.github/actions/draft-gate
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event.pull_request.draft != true
         with:
@@ -338,7 +348,16 @@ jobs:
     steps:
       - name: Stop on a draft pull request
         if: github.event.pull_request.draft == true
-        uses: ./.github/actions/draft-gate
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event.pull_request.draft != true
         with:
@@ -766,6 +785,7 @@ jobs:
         run: |
           "$PY310" --version
           "$PY310" -I scripts/check-codeql-workflow.py --self-test
+          "$PY310" -I scripts/check-local-action-order.py --self-test
           "$PY310" -I scripts/docs/render-counts.py --self-test
           "$PY310" -I scripts/adr/check-status.py --self-test
           "$PY310" -I scripts/check-doc-recipes.py --self-test
