@@ -158,6 +158,30 @@ def _self_test_unrelated_fence(clean_doc):
     return failures
 
 
+def _self_test_repeated_id(clean_doc):
+    """A second marker with the id of a selected recipe stops the run: it would
+    test the first block, which can be an example. Other ids do not matter."""
+    failures = 0
+    marker = "<!-- recipe-run: vulkan-hevc -->"
+    tick = "`" * 3
+    example = f"{marker}\n\n~~~sh\nffmpeg -i a b\n~~~\n"
+    for name, text in (
+        ("in an example", f"{tick}text\n{example}{tick}\n\n{clean_doc}"),
+        ("before the recipe", f"{example}\n{clean_doc}"),
+        ("after the recipe", f"{clean_doc}\n{example}"),
+        ("without a code block", f"{marker}\n\na\n\n{clean_doc}"),
+    ):
+        for wanted, refused in ((["vulkan-hevc"], True), (["qsv-hevc"], False)):
+            try:
+                got = [*R.collect_marked_recipes(text, wanted)]
+            except R._cdr.GateError:
+                got = None
+            if got != (None if refused else wanted):
+                print(f"self-test FAIL: repeated id {name}, {wanted}: got {got}")
+                failures += 1
+    return failures
+
+
 def _self_test_doc(clean_doc):
     """Doc plants for --check-doc. Return the failure count."""
     failures = 0
@@ -197,6 +221,7 @@ def _self_test_doc(clean_doc):
     failures += _self_test_other_blank(clean_doc)
     failures += _self_test_fence_rule(clean_doc)
     failures += _self_test_unrelated_fence(clean_doc)
+    failures += _self_test_repeated_id(clean_doc)
     for name, ptext in plants_doc:
         rc = _quiet(R.check_doc, "test.md", ptext)
         if rc != 1:
