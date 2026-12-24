@@ -54,6 +54,7 @@ docs-check:
 	python3 -I scripts/release/check-changelog-staleness.py --self-test
 	python3 -I scripts/release/open-render-pr.py --self-test
 	python3 -I scripts/release/check-candidate-legs.py --self-test
+	python3 -I scripts/release/check-tag-identity.py --self-test
 	bash scripts/release/tag-release.sh --self-test
 	bash scripts/release/check-publish-ref.sh --self-test
 	bash scripts/release/extract-release-notes.sh --self-test

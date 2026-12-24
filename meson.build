@@ -137,6 +137,13 @@ test('candidate-legs',
             '--self-test'],
      workdir: meson.project_source_root(),
      suite: 'fast')
+# ADR-0266: a release tag is signed and names the declared tagger.
+test('release-tag-identity',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'release' / 'check-tag-identity.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     suite: 'fast')
 test('release-notes',
      python_prog,
      args: ['-I', meson.project_source_root() / 'scripts' / 'release' / 'release_notes.py',

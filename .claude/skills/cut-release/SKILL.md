@@ -45,8 +45,12 @@ creates the GitHub release with five assets: `pelorus-ffmpeg-patches-vX.Y.Z.tar.
 5. **Tag + push** (signed tag via pre-tag guard):
 
    ```sh
-   bash scripts/release/tag-release.sh vX.Y.Z && git push origin vX.Y.Z
+   bash scripts/release/tag-release.sh vX.Y.Z --push
    ```
+
+   It refuses a tagger other than `scripts/release/release-tagger.json` and reads
+   the pushed tag back from the forge (ADR-0266). Read-back red: stop the release
+   run, do not move or delete the tag.
 
 6. Watch `gh run watch` for the release run; check `gh release view vX.Y.Z` lists
    the five assets, then verify them as `docs/development/build.md`

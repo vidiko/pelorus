@@ -3,7 +3,8 @@
 # tag-release.sh — pre-tag release guard (ADR-0176).
 #
 # Refuse to tag a release candidate or final release before candidate legs
-# are green, tag shape is valid, and meson.build version agrees.
+# are green, tag shape is valid, and meson.build version agrees. Refuse a
+# tagger other than the one declared in release-tagger.json (ADR-0266).
 #
 # Copyright 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
@@ -24,7 +25,8 @@ trap cleanup EXIT
 
 usage() {
     cat <<'EOF'
-Usage: tag-release.sh vX.Y.Z[-rc.N] [--sha SHA] [--repo OWNER/NAME] [--runs-file FILE] [--dry-run]
+Usage: tag-release.sh vX.Y.Z[-rc.N] [--sha SHA] [--repo OWNER/NAME] [--runs-file FILE]
+                      [--dry-run | --push [--forge-tag-file FILE]]
        tag-release.sh --self-test
 
 Options:
@@ -32,6 +34,10 @@ Options:
   --repo OWNER/NAME  GitHub repository (default: $GITHUB_REPOSITORY, else vidiko/pelorus)
   --runs-file FILE   Path to workflow runs JSON file (skips git fetch)
   --dry-run          Print tag command without creating the tag
+  --push             Push the tag, then read its tagger and verification back
+                     from the forge
+  --forge-tag-file FILE
+                     Read the forge's tag object from FILE (self-tests)
   --self-test        Run internal regression and planted-defect test suite
   -h, --help         Show this help message
 EOF
@@ -54,7 +60,15 @@ isolate_from_invoking_repository() {
     done
     export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
     export GIT_AUTHOR_NAME=self-test GIT_AUTHOR_EMAIL=self-test@pelorus.invalid
-    export GIT_COMMITTER_NAME=self-test GIT_COMMITTER_EMAIL=self-test@pelorus.invalid
+    # The tagger is the committer identity; the fixtures tag as the declared one.
+    GIT_COMMITTER_NAME="$(declared_field name)" || return 1
+    GIT_COMMITTER_EMAIL="$(declared_field email)" || return 1
+    export GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+}
+
+declared_field() {
+    python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))[sys.argv[2]])' \
+        "$SCRIPT_DIR/release-tagger.json" "$1"
 }
 
 init_fixture_repo() {
@@ -129,6 +143,72 @@ run_green_case() {
     return 1
 }
 
+# A throwaway SSH key signs the fixture tags; origin is a bare fixture.
+init_signing_fixture() {
+    local tmp="$1" repo="$2"
+    ssh-keygen -q -t ed25519 -N '' -C fixture -f "$tmp/key" || return 1
+    printf '%s %s\n' "$GIT_COMMITTER_EMAIL" "$(cat "$tmp/key.pub")" >"$tmp/signers"
+    git -C "$repo" config gpg.format ssh
+    git -C "$repo" config user.signingKey "$tmp/key"
+    git -C "$repo" config gpg.ssh.allowedSignersFile "$tmp/signers"
+    git init -q --bare "$tmp/origin.git"
+    git -C "$repo" remote add origin "$tmp/origin.git"
+}
+
+write_forge_tag() {
+    local file="$1" sha="$2" verified="$3"
+    cat <<EOF >"$file"
+{"tag": "v0.4.0-rc.1", "object": {"type": "commit", "sha": "$sha"},
+ "tagger": {"name": "$GIT_COMMITTER_NAME", "email": "$GIT_COMMITTER_EMAIL"},
+ "verification": {"verified": $verified, "reason": "fixture"}}
+EOF
+}
+
+# Fails unless the fixture tag exists locally and on origin as told (yes/no).
+expect_tag_state() {
+    local tmp="$1" name="$2" want_local="$3" want_origin="$4" local_state=no origin_state=no
+    git -C "$tmp/repo" rev-parse -q --verify refs/tags/v0.4.0-rc.1 >/dev/null && local_state=yes
+    git -C "$tmp/origin.git" rev-parse -q --verify refs/tags/v0.4.0-rc.1 >/dev/null && origin_state=yes
+    if [ "$local_state/$origin_state" != "$want_local/$want_origin" ]; then
+        echo "self-test FAIL: $name left tag local=$local_state origin=$origin_state" >&2
+        return 1
+    fi
+}
+
+self_test_identity() {
+    local tmp="$1" sha="$2" repo="$1/repo" failures=0
+    local -a args=(v0.4.0-rc.1 --sha "$sha" --runs-file "$tmp/runs-green.json" --push)
+    init_signing_fixture "$tmp" "$repo" || return 1
+    write_forge_tag "$tmp/forge-good.json" "$sha" true
+    write_forge_tag "$tmp/forge-bad.json" "$sha" false
+
+    GIT_COMMITTER_NAME=scratch GIT_COMMITTER_EMAIL=scratch@example.invalid \
+        run_planted_case "$repo" "wrong tagger" "${args[@]}" --forge-tag-file "$tmp/forge-good.json" || failures=$((failures + 1))
+    expect_tag_state "$tmp" "wrong tagger" no no || failures=$((failures + 1))
+    GIT_COMMITTER_NAME=scratch GIT_COMMITTER_EMAIL=scratch@example.invalid \
+        run_planted_case "$repo" "wrong tagger in --dry-run" "${args[@]:0:5}" --dry-run || failures=$((failures + 1))
+
+    mv "$tmp/signers" "$tmp/signers.off" && : >"$tmp/signers"
+    run_planted_case "$repo" "signature of an unknown key" "${args[@]}" --forge-tag-file "$tmp/forge-good.json" || failures=$((failures + 1))
+    expect_tag_state "$tmp" "signature of an unknown key" no no || failures=$((failures + 1))
+    mv "$tmp/signers.off" "$tmp/signers"
+
+    run_planted_case "$repo" "tag the forge reads as unverified" "${args[@]}" --forge-tag-file "$tmp/forge-bad.json" || failures=$((failures + 1))
+    expect_tag_state "$tmp" "tag the forge reads as unverified" yes yes || failures=$((failures + 1))
+    git -C "$repo" push -q origin :refs/tags/v0.4.0-rc.1
+    git -C "$repo" tag -d v0.4.0-rc.1 >/dev/null
+
+    if (cd "$repo" && bash "$SCRIPT_PATH" "${args[@]}" --forge-tag-file "$tmp/forge-good.json" >"$tmp/push.out" 2>&1); then
+        echo "self-test PASS: declared tagger tagged and pushed"
+    else
+        cat "$tmp/push.out" >&2
+        echo "self-test FAIL: declared tagger was refused" >&2
+        failures=$((failures + 1))
+    fi
+    expect_tag_state "$tmp" "declared tagger" yes yes || failures=$((failures + 1))
+    [ "$failures" -eq 0 ]
+}
+
 self_test() {
     isolate_from_invoking_repository || return 1
     SELF_TEST_TMP="$(mktemp -d)"
@@ -153,11 +233,13 @@ self_test() {
 
     run_green_case "$repo" "$tmp/green.out" v0.4.0-rc.1 --sha "$commit_rc1" --runs-file "$tmp/runs-green.json" --dry-run || failures=$((failures + 1))
 
+    self_test_identity "$tmp" "$commit_rc1" || failures=$((failures + 1))
+
     if [ "$failures" -ne 0 ]; then
         echo "tag-release: self-test FAILED ($failures failure(s))" >&2
         return 1
     fi
-    echo "tag-release: self-test passed (7 cases)"
+    echo "tag-release: self-test passed (12 cases)"
 }
 
 resolve_sha() {
@@ -235,24 +317,44 @@ check_candidate_legs() {
     fi
 }
 
+tag_identity() {
+    python3 -I "$SCRIPT_DIR/check-tag-identity.py" "$@"
+}
+
 emit_tag() {
     local tag="$1"
     local sha="$2"
     local dry_run="$3"
     local tag_msg="Pelorus ${tag#v}"
+    tag_identity config || return 1
     if [ "$dry_run" -eq 1 ]; then
         echo "git tag -s $tag $sha -m \"$tag_msg\""
         echo "git push origin $tag"
     else
         git tag -s "$tag" "$sha" -m "$tag_msg"
+        # The tag has not left this clone, so a bad one can still go.
+        if ! tag_identity object "$tag"; then
+            git tag -d "$tag"
+            return 1
+        fi
         echo "Created tag $tag pointing to $sha"
-        echo "To push:"
-        echo "  git push origin $tag"
+    fi
+}
+
+push_tag() {
+    local tag="$1" sha="$2" repo="$3" forge_tag_file="$4"
+    local -a source=(--repo "$repo")
+    [ -z "$forge_tag_file" ] || source=(--tag-file "$forge_tag_file")
+    git push origin "refs/tags/$tag"
+    if ! tag_identity forge "$tag" --sha "$sha" "${source[@]}"; then
+        echo "error: the pushed tag '$tag' is not verified; stop its release run, do not move the tag" >&2
+        return 1
     fi
 }
 
 main() {
     local tag="" sha="" repo="${GITHUB_REPOSITORY:-vidiko/pelorus}" runs_file="" dry_run=0 self_test_mode=0
+    local push=0 forge_tag_file=""
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -260,7 +362,9 @@ main() {
             --sha) [ $# -ge 2 ] || { echo "error: --sha requires an argument" >&2; exit 2; }; sha="$2"; shift 2 ;;
             --repo) [ $# -ge 2 ] || { echo "error: --repo requires an argument" >&2; exit 2; }; repo="$2"; shift 2 ;;
             --runs-file) [ $# -ge 2 ] || { echo "error: --runs-file requires an argument" >&2; exit 2; }; runs_file="$2"; shift 2 ;;
+            --forge-tag-file) [ $# -ge 2 ] || { echo "error: --forge-tag-file requires an argument" >&2; exit 2; }; forge_tag_file="$2"; shift 2 ;;
             --dry-run) dry_run=1; shift ;;
+            --push) push=1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) echo "error: unknown option: $1" >&2; usage >&2; exit 2 ;;
             *)
@@ -273,6 +377,7 @@ main() {
 
     [ "$self_test_mode" -eq 1 ] && { self_test; return $?; }
     [ -z "$tag" ] && { echo "error: missing required tag argument" >&2; usage >&2; exit 2; }
+    [ "$dry_run$push" = 11 ] && { echo "error: --dry-run and --push exclude each other" >&2; exit 2; }
 
     sha="$(resolve_sha "$sha" "$runs_file")"
     check_tag_shape "$tag"
@@ -280,6 +385,12 @@ main() {
     check_meson_version "$sha" "$tag"
     check_candidate_legs "$sha" "$repo" "$runs_file"
     emit_tag "$tag" "$sha" "$dry_run"
+    if [ "$push" -eq 1 ]; then
+        push_tag "$tag" "$sha" "$repo" "$forge_tag_file"
+    elif [ "$dry_run" -eq 0 ]; then
+        echo "Push it with: git push origin refs/tags/$tag"
+        echo "Then run: python3 -I scripts/release/check-tag-identity.py forge $tag --sha $sha --repo $repo"
+    fi
 }
 
 main "$@"

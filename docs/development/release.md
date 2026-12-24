@@ -92,8 +92,13 @@ exist.
 3. Merge. Dispatch `Tester publish` from the default branch with an empty `ref`
    (the commit must be the merge commit), wait for the environment approval and a
    green run ([runbook](tester-image.md)).
-4. Tag that commit with the pre-tag guard and push the tag:
-   `bash scripts/release/tag-release.sh vX.Y.Z-rc.N && git push origin vX.Y.Z-rc.N`.
+4. Tag that commit and push the tag with the pre-tag guard:
+   `bash scripts/release/tag-release.sh vX.Y.Z-rc.N --push`. It refuses a tagger
+   other than the one in `scripts/release/release-tagger.json`, and after the push
+   it reads tagger and verification back from the forge
+   ([ADR-0266](../adr/0266-release-tag-identity.md)). When that last read fails,
+   stop the release run and leave the tag as it is until you have decided what to
+   do with it; the run's first job, `tag-identity`, refuses the same tag.
 5. Watch the run. The result is a prerelease with the same assets as a release
    plus `CANDIDATE_LEGS.json`. `gh release view vX.Y.Z-rc.N --json isPrerelease`
    must print `true`.
@@ -101,7 +106,7 @@ exist.
 ## Cut the final release
 
 Same steps with `X.Y.Z`, without the suffix. Tag with
-`bash scripts/release/tag-release.sh vX.Y.Z && git push origin vX.Y.Z`.
+`bash scripts/release/tag-release.sh vX.Y.Z --push`.
 The `## [X.Y.Z]` section is the
 whole release: merge the bullets of the candidate sections into it, write its
 `### Highlights` subsection by hand (3 to 6 user-facing bullets for the whole
@@ -131,8 +136,12 @@ request with signed commits and the required checks.
 3. Dispatch `Tester publish` **from master** with `ref` set to the full 40-hex
    SHA of the patch-branch tip; a branch name or short SHA is refused, so the
    run name names the commit.
-4. Tag with `bash scripts/release/tag-release.sh --sha <full sha> vX.Y.Z+1` and
-   push the tag; `release.yml` runs CI on the tag and builds the release.
+4. From a master checkout, tag and push with
+   `bash scripts/release/tag-release.sh --sha <full sha> vX.Y.Z+1 --push`;
+   `release.yml` runs CI on the tag and builds the release. The workflow file comes
+   from the tagged commit, so a patch branch cut before ADR-0266 runs without the
+   `tag-identity` job: the read-back of `--push` is then the only check of the
+   pushed tag.
 
 ## Rehearse
 
@@ -142,6 +151,7 @@ test the rules directly: `python3 -I scripts/release/verify-release.py --self-te
 `python3 -I scripts/release/check-candidate-legs.py --self-test`,
 `python3 -I scripts/release/check-changelog-staleness.py --self-test`,
 `python3 -I scripts/release/open-render-pr.py --self-test`,
+`python3 -I scripts/release/check-tag-identity.py --self-test`,
 `bash scripts/release/tag-release.sh --self-test`,
 `bash scripts/release/check-publish-ref.sh --self-test` and
 `bash scripts/release/extract-release-notes.sh --self-test`.

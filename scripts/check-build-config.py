@@ -3245,6 +3245,18 @@ def validate_soak_defaults(relative: str, text: str) -> list[str]:
 
 
 CI_CALL_USES = "uses: ./.github/workflows/ci.yml"
+# ADR-0266: the first release job refuses a tag the forge reads as unverified or
+# by another tagger; the ci call, and so everything after it, needs that job.
+TAG_IDENTITY_JOB = "tag-identity"
+TAG_IDENTITY_NEEDS = f"needs: {TAG_IDENTITY_JOB}"
+TAG_IDENTITY_STEP = (
+    "        if: startsWith(github.ref, 'refs/tags/')\n"
+    "        env:\n"
+    "          GH_TOKEN: ${{ github.token }}\n"
+    "        run: |\n"
+    '          python3 -I scripts/release/check-tag-identity.py forge "$GITHUB_REF_NAME" \\\n'
+    '            --sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"\n'
+)
 TAG_GUARD = "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
 # ADR-0169: release.yml calls the reusable release build, which builds, attests
 # SLSA provenance, writes the SBOM and signs SHA256SUMS in one job; the publish
@@ -3308,13 +3320,13 @@ def workflow_triggers(text: str) -> list[str]:
 
 
 def is_reusable_ci_call(block: str) -> bool:
-    """True when a job's whole body is the job-level call of ci.yml."""
+    """True when a job only calls ci.yml, at most after the tag identity job."""
     body = [
         line.strip()
         for line in block.splitlines()[1:]
         if line.strip() and not line.strip().startswith("#")
     ]
-    return body == [CI_CALL_USES]
+    return body in ([CI_CALL_USES], [TAG_IDENTITY_NEEDS, CI_CALL_USES])
 
 
 def job_needs(block: str) -> set[str]:
@@ -3338,12 +3350,32 @@ def job_needs(block: str) -> set[str]:
     return set()
 
 
+def _validate_tag_identity(
+    relative: str, jobs: dict[str, str], calls: list[str]
+) -> list[str]:
+    """ADR-0266: the tag identity job runs its check and precedes the ci call."""
+    errors: list[str] = []
+    block = jobs.get(TAG_IDENTITY_JOB, "")
+    if TAG_IDENTITY_STEP not in block:
+        errors.append(
+            f"{relative}: job {TAG_IDENTITY_JOB} must check the pushed tag on the forge"
+        )
+    if "continue-on-error" in block or re.search(r"^    if:", block, re.MULTILINE):
+        errors.append(
+            f"{relative}: job {TAG_IDENTITY_JOB} must run and fail unconditionally"
+        )
+    if any(TAG_IDENTITY_JOB not in job_needs(jobs[name]) for name in calls):
+        errors.append(f"{relative}: the ci call must need {TAG_IDENTITY_JOB}")
+    return errors
+
+
 def _validate_release_gate(relative: str, jobs: dict[str, str]) -> list[str]:
     """A14/A15 + ADR-0169: CI call -> release build call -> tag-only publish."""
     errors: list[str] = []
     calls = [name for name, block in jobs.items() if is_reusable_ci_call(block)]
     if not calls:
         errors.append(f"{relative}: missing job that calls ./.github/workflows/ci.yml")
+    errors.extend(_validate_tag_identity(relative, jobs, calls))
     build = jobs.get(RELEASE_BUILD_JOB, "")
     if RELEASE_BUILD_CALL_USES not in build:
         errors.append(
@@ -4851,27 +4883,42 @@ def _rejected(relative: str, original: str, cases: dict[str, tuple[str, str]]) -
     return failures
 
 
-def release_gate_regressions(source: str, relative: str) -> list[str]:
-    """Prove the A14/A15 + ADR-0169 release gate and ci.yml workflow_call."""
-    release_path = WORKFLOWS[1]
-    release = release_path.read_text(encoding="utf-8")
-    release_rel = release_path.relative_to(ROOT).as_posix()
-    guard_line = f"    {TAG_GUARD}\n"
-    failures = _rejected(release_rel, release, {
-        "release build without needs: ci": (
-            release.replace("    needs: ci\n", "", 1),
-            "release build job must list the ci call",
+def _tag_identity_cases(release: str) -> dict[str, tuple[str, str]]:
+    """ADR-0266: mutations of the first release job the validator must reject."""
+    unchecked = "must check the pushed tag on the forge"
+    step_if = "        if: startsWith(github.ref, 'refs/tags/')\n"
+    return {
+        "release without the tag identity job": (
+            release.replace(f"  {TAG_IDENTITY_JOB}:\n", "  other:\n", 1),
+            unchecked,
         ),
-        "release build needs lists only another job": (
-            release.replace("    needs: ci\n", "    needs: [other]\n", 1),
-            "release build job must list the ci call",
+        "tag identity not read from the forge": (
+            release.replace(
+                "check-tag-identity.py forge", "check-tag-identity.py object", 1
+            ),
+            unchecked,
         ),
-        "release without ci call job": (
-            release.replace(CI_CALL_USES, "uses: ./.github/workflows/other.yml", 1),
-            "missing job that calls ./.github/workflows/ci.yml",
+        "tag identity skipped on a tag": (
+            release.replace(step_if, "        if: false\n", 1),
+            unchecked,
         ),
+        "tag identity result ignored": (
+            release.replace(step_if, "        continue-on-error: true\n" + step_if, 1),
+            "must run and fail unconditionally",
+        ),
+        "ci does not wait for the tag identity": (
+            release.replace(f"    {TAG_IDENTITY_NEEDS}\n", "", 1),
+            f"the ci call must need {TAG_IDENTITY_JOB}",
+        ),
+    }
+
+
+def _publish_job_cases(release: str) -> dict[str, tuple[str, str]]:
+    """A14/A15: mutations of the publish job the validator must reject."""
+    head, publish = release.split(f"  {PUBLISH_JOB}:\n", 1)
+    return {
         "publish on every run": (
-            release.replace(guard_line, "", 1),
+            release.replace(f"    {TAG_GUARD}\n", "", 1),
             "publish job must run only on a v* tag push",
         ),
         "publish before the release build": (
@@ -4883,18 +4930,49 @@ def release_gate_regressions(source: str, relative: str) -> list[str]:
             "publish job is missing SHA256SUMS.sigstore.json",
         ),
         "publish rebuilds from a checkout": (
-            release.replace(
+            head
+            + f"  {PUBLISH_JOB}:\n"
+            + publish.replace(
                 "    steps:\n",
                 "    steps:\n      - uses: actions/checkout@" + "0" * 40 + "\n",
                 1,
             ),
             "publish job must publish the attested files only",
         ),
-        "release build may write contents": (
-            release.replace("      id-token: write\n", "      contents: write\n", 1),
-            "only the publish job may hold contents: write",
-        ),
-    })
+    }
+
+
+def release_gate_regressions(source: str, relative: str) -> list[str]:
+    """Prove the A14/A15 + ADR-0169 release gate and ci.yml workflow_call."""
+    release_path = WORKFLOWS[1]
+    release = release_path.read_text(encoding="utf-8")
+    release_rel = release_path.relative_to(ROOT).as_posix()
+    failures = _rejected(
+        release_rel,
+        release,
+        _tag_identity_cases(release)
+        | _publish_job_cases(release)
+        | {
+            "release build without needs: ci": (
+                release.replace("    needs: ci\n", "", 1),
+                "release build job must list the ci call",
+            ),
+            "release build needs lists only another job": (
+                release.replace("    needs: ci\n", "    needs: [other]\n", 1),
+                "release build job must list the ci call",
+            ),
+            "release without ci call job": (
+                release.replace(CI_CALL_USES, "uses: ./.github/workflows/other.yml", 1),
+                "missing job that calls ./.github/workflows/ci.yml",
+            ),
+            "release build may write contents": (
+                release.replace(
+                    "      id-token: write\n", "      contents: write\n", 1
+                ),
+                "only the publish job may hold contents: write",
+            ),
+        },
+    )
     # Boundary: needs as flow and block lists with other entries stay accepted.
     for label, needs in (
         ("flow", "    needs: [other, ci]\n"),
@@ -4908,7 +4986,9 @@ def release_gate_regressions(source: str, relative: str) -> list[str]:
         "must declare workflow_call" in e
         for e in validate_workflow_text(relative, no_call)
     ):
-        failures.append("workflow regression: ci.yml without workflow_call was accepted")
+        failures.append(
+            "workflow regression: ci.yml without workflow_call was accepted"
+        )
     return failures + release_build_regressions()
 
 
