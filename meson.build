@@ -3,7 +3,7 @@
 project(
   'pelorus',
   'c',
-  version: '0.4.1',
+  version: '0.4.2',
   license: 'EUPL-1.2',
   default_options: [
     'c_std=c11',

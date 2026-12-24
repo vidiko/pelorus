@@ -128,7 +128,8 @@ section-mask rule of `pelorus_sei_fit.h` switched off, that test fails
 **Date:** 2026-12-05.
 
 The shared series repository moved to another owner after its `v0.5.0`
-release (pinned in `build-config.env`). From then on the provenance check of
+release, the pin on master at that time; the `lts-0.4` branch pins `v0.2.0`,
+where `--repo` and `--owner` give the same results (2026-12-24). From then on the provenance check of
 `scripts/fetch-ffmpeg-series.sh` failed every CI run at
 `gh attestation verify --repo`, and `--self-test` refused the genuine release
 (CI run 44437030385).
@@ -151,8 +152,8 @@ row says otherwise:
 The attestation API still serves the attestation by the owner that made it,
 but no longer by repository after the move. The script now looks it up by the
 owner part of `FFMPEG_SERIES_REPO`. The signer workflow, source ref and source
-commit stay pinned, so an attestation that another repository of the same
-owner made is still refused, and `--self-test` still refuses a wrong commit at
+commit stay pinned, so an attestation by another signer workflow is still
+refused, and `--self-test` still refuses a wrong commit at
 this check.
 
 The alternative, `--bundle` with the provenance file each release publishes,
