@@ -423,8 +423,10 @@ The provenance check looks the attestation up by owner, not by repository:
 once a repository moves to another owner, GitHub answers 404 for the
 repository-scoped lookup (`--repo`) of attestations made before the move, while
 the owner that made them still serves them (CI run 44437030385). The signer
-workflow, source ref and source commit stay pinned, so an attestation from any
-other repository of that owner still fails.
+workflow, source ref and source commit stay pinned, so an attestation from
+another signer workflow, tag or commit fails. The lookup itself no longer names
+the repository that asked for the attestation; the pinned sha256 of the archive
+still fixes its bytes.
 
 Apply order, wherever FFmpeg is patched: the series in its own `series.txt`
 order, then `ffmpeg-patches/series.txt`. To do it by hand, in an FFmpeg
@@ -1246,8 +1248,13 @@ Only `publish` holds `packages: write`, with `id-token`, `attestations`, and
 `artifact-metadata` for the attestation. Check a published digest with:
 
 ```bash
-gh attestation verify oci://ghcr.io/vmafx/pelorus-dev@sha256:<digest> --repo VMAFx/pelorus
+gh attestation verify oci://ghcr.io/vmafx/pelorus-dev@sha256:<digest> --owner VMAFx
 ```
+
+The owner is the one that published the digest. The repository moved from
+`VMAFx` to `vidiko`, and GitHub answers 404 for `--repo` on attestations made
+before the move. For an image published after it, use the `vidiko` owner in the
+image name and in `--owner`.
 
 A failed gate, digest comparison or attestation stops `publish` before any tag
 moves. Its per-tag check in `Promote tags` runs after both tags are written and
@@ -1266,8 +1273,8 @@ Every publish moves `latest`, so a later run may own it by now. List the
 publishing runs, pushes to `master` and manual dispatches:
 
 ```bash
-gh run list --repo VMAFx/pelorus --workflow devcontainer-image.yml --event push --json databaseId,headSha,status,conclusion,updatedAt
-gh run list --repo VMAFx/pelorus --workflow devcontainer-image.yml --event workflow_dispatch --json databaseId,headSha,status,conclusion,updatedAt
+gh run list --repo vidiko/pelorus --workflow devcontainer-image.yml --event push --json databaseId,headSha,status,conclusion,updatedAt
+gh run list --repo vidiko/pelorus --workflow devcontainer-image.yml --event workflow_dispatch --json databaseId,headSha,status,conclusion,updatedAt
 ```
 
 While one of them is queued or in progress, wait for it. If a run updated after
@@ -1296,7 +1303,7 @@ Refresh the pin whenever `.devcontainer/base/Containerfile` changes:
 2. Read the new digest from the `publish` run summary, or from
    `gh api 'orgs/VMAFx/packages/container/pelorus-dev/versions?per_page=5'`
    (the version tagged with the commit SHA).
-3. Verify it: `gh attestation verify oci://ghcr.io/vmafx/pelorus-dev@sha256:<digest> --repo VMAFx/pelorus`.
+3. Verify it: `gh attestation verify oci://ghcr.io/vmafx/pelorus-dev@sha256:<digest> --owner VMAFx`.
 4. Re-render, never hand-edit:
    `praetorctl devcontainer --force --source-root <Praetor checkout at the pin>
    --base-image ghcr.io/vmafx/pelorus-dev@sha256:<digest>`.
@@ -1551,15 +1558,17 @@ Each release carries five files besides the notes. Verify them with the GitHub
 CLI, cosign v3 or newer, and `sha256sum`:
 
 ```bash
-TAG=v0.2.3
-gh release download "$TAG" --repo VMAFx/pelorus
+TAG=v0.4.1
+# the owner that made the release: VMAFx up to v0.4.1, vidiko from v0.4.2 on
+OWNER=VMAFx
+gh release download "$TAG" --repo vidiko/pelorus
 # SLSA provenance: signed by the reusable release build, built from the tag
-gh attestation verify "pelorus-ffmpeg-patches-$TAG.tar.gz" -R VMAFx/pelorus \
-  --signer-workflow VMAFx/pelorus/.github/workflows/release-build.yml \
+gh attestation verify "pelorus-ffmpeg-patches-$TAG.tar.gz" --owner "$OWNER" \
+  --signer-workflow "$OWNER/pelorus/.github/workflows/release-build.yml" \
   --source-ref "refs/tags/$TAG"
 # cosign signature over the checksums
 cosign verify-blob \
-  --certificate-identity "https://github.com/VMAFx/pelorus/.github/workflows/release-build.yml@refs/tags/$TAG" \
+  --certificate-identity "https://github.com/$OWNER/pelorus/.github/workflows/release-build.yml@refs/tags/$TAG" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --bundle SHA256SUMS.sigstore.json \
   SHA256SUMS

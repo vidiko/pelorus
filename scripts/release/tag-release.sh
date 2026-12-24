@@ -29,7 +29,7 @@ Usage: tag-release.sh vX.Y.Z[-rc.N] [--sha SHA] [--repo OWNER/NAME] [--runs-file
 
 Options:
   --sha SHA          Target commit SHA (default: origin/master after git fetch)
-  --repo OWNER/NAME  GitHub repository (default: VMAFx/pelorus)
+  --repo OWNER/NAME  GitHub repository (default: $GITHUB_REPOSITORY, else vidiko/pelorus)
   --runs-file FILE   Path to workflow runs JSON file (skips git fetch)
   --dry-run          Print tag command without creating the tag
   --self-test        Run internal regression and planted-defect test suite
@@ -252,7 +252,7 @@ emit_tag() {
 }
 
 main() {
-    local tag="" sha="" repo="VMAFx/pelorus" runs_file="" dry_run=0 self_test_mode=0
+    local tag="" sha="" repo="${GITHUB_REPOSITORY:-vidiko/pelorus}" runs_file="" dry_run=0 self_test_mode=0
 
     while [ $# -gt 0 ]; do
         case "$1" in
