@@ -31,13 +31,14 @@ Usage: tag-release.sh vX.Y.Z[-rc.N] [--sha SHA] [--repo OWNER/NAME] [--runs-file
 
 Options:
   --sha SHA          Target commit SHA (default: origin/master after git fetch)
-  --repo OWNER/NAME  GitHub repository (default: $GITHUB_REPOSITORY, else vidiko/pelorus)
+  --repo OWNER/NAME  GitHub repository (default: $GITHUB_REPOSITORY, else vidiko/pelorus);
+                     a fork must name itself, or --push reads the wrong one
   --runs-file FILE   Path to workflow runs JSON file (skips git fetch)
   --dry-run          Print tag command without creating the tag
   --push             Push the tag, then read its tagger and verification back
                      from the forge
   --forge-tag-file FILE
-                     Read the forge's tag object from FILE (self-tests)
+                     Read the forge's tag object from FILE (self-tests; needs --push)
   --self-test        Run internal regression and planted-defect test suite
   -h, --help         Show this help message
 EOF
@@ -175,6 +176,26 @@ expect_tag_state() {
     fi
 }
 
+# A push that origin refuses must fail and name the recovery.
+self_test_failed_push() {
+    local tmp="$1" ok=1
+    shift
+    printf '#!/bin/sh\nexit 1\n' >"$tmp/origin.git/hooks/pre-receive"
+    chmod +x "$tmp/origin.git/hooks/pre-receive"
+    if (cd "$tmp/repo" && bash "$SCRIPT_PATH" "$@" >"$tmp/failed-push.out" 2>&1); then
+        ok=0
+    fi
+    grep -qF 'git tag -d v0.4.0-rc.1' "$tmp/failed-push.out" || ok=0
+    expect_tag_state "$tmp" "failed push" yes no || ok=0
+    rm "$tmp/origin.git/hooks/pre-receive"
+    git -C "$tmp/repo" tag -d v0.4.0-rc.1 >/dev/null || ok=0
+    if [ "$ok" -eq 0 ]; then
+        echo "self-test FAIL: failed push" >&2
+        return 1
+    fi
+    echo "self-test PASS: failed push refused with its recovery"
+}
+
 self_test_identity() {
     local tmp="$1" sha="$2" repo="$1/repo" failures=0
     local -a args=(v0.4.0-rc.1 --sha "$sha" --runs-file "$tmp/runs-green.json" --push)
@@ -197,6 +218,10 @@ self_test_identity() {
     expect_tag_state "$tmp" "tag the forge reads as unverified" yes yes || failures=$((failures + 1))
     git -C "$repo" push -q origin :refs/tags/v0.4.0-rc.1
     git -C "$repo" tag -d v0.4.0-rc.1 >/dev/null
+
+    run_planted_case "$repo" "--forge-tag-file without --push" "${args[@]:0:5}" --forge-tag-file "$tmp/forge-good.json" || failures=$((failures + 1))
+    expect_tag_state "$tmp" "--forge-tag-file without --push" no no || failures=$((failures + 1))
+    self_test_failed_push "$tmp" "${args[@]}" --forge-tag-file "$tmp/forge-good.json" || failures=$((failures + 1))
 
     if (cd "$repo" && bash "$SCRIPT_PATH" "${args[@]}" --forge-tag-file "$tmp/forge-good.json" >"$tmp/push.out" 2>&1); then
         echo "self-test PASS: declared tagger tagged and pushed"
@@ -239,7 +264,7 @@ self_test() {
         echo "tag-release: self-test FAILED ($failures failure(s))" >&2
         return 1
     fi
-    echo "tag-release: self-test passed (12 cases)"
+    echo "tag-release: self-test passed (14 cases)"
 }
 
 resolve_sha() {
@@ -345,7 +370,11 @@ push_tag() {
     local tag="$1" sha="$2" repo="$3" forge_tag_file="$4"
     local -a source=(--repo "$repo")
     [ -z "$forge_tag_file" ] || source=(--tag-file "$forge_tag_file")
-    git push origin "refs/tags/$tag"
+    if ! git push origin "refs/tags/$tag"; then
+        echo "error: the push failed; check that origin does not hold '$tag'" >&2
+        echo "Then delete the local tag (git tag -d $tag) and run this script again, so that the pushed tag is read back" >&2
+        return 1
+    fi
     if ! tag_identity forge "$tag" --sha "$sha" "${source[@]}"; then
         echo "error: the pushed tag '$tag' is not verified; stop its release run, do not move the tag" >&2
         return 1
@@ -378,6 +407,7 @@ main() {
     [ "$self_test_mode" -eq 1 ] && { self_test; return $?; }
     [ -z "$tag" ] && { echo "error: missing required tag argument" >&2; usage >&2; exit 2; }
     [ "$dry_run$push" = 11 ] && { echo "error: --dry-run and --push exclude each other" >&2; exit 2; }
+    [ -n "$forge_tag_file" ] && [ "$push" -eq 0 ] && { echo "error: --forge-tag-file needs --push" >&2; exit 2; }
 
     sha="$(resolve_sha "$sha" "$runs_file")"
     check_tag_shape "$tag"

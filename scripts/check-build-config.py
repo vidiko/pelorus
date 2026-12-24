@@ -3366,6 +3366,11 @@ def _validate_tag_identity(
         )
     if any(TAG_IDENTITY_JOB not in job_needs(jobs[name]) for name in calls):
         errors.append(f"{relative}: the ci call must need {TAG_IDENTITY_JOB}")
+    # is_reusable_ci_call already refuses any extra key on the ci call.
+    if re.search(r"^    if:", jobs.get(RELEASE_BUILD_JOB, ""), re.MULTILINE):
+        errors.append(
+            f"{relative}: job {RELEASE_BUILD_JOB} must not run after a refused tag"
+        )
     return errors
 
 
@@ -4909,6 +4914,18 @@ def _tag_identity_cases(release: str) -> dict[str, tuple[str, str]]:
         "ci does not wait for the tag identity": (
             release.replace(f"    {TAG_IDENTITY_NEEDS}\n", "", 1),
             f"the ci call must need {TAG_IDENTITY_JOB}",
+        ),
+        "ci runs after a refused tag": (
+            release.replace(
+                f"    {TAG_IDENTITY_NEEDS}\n",
+                f"    {TAG_IDENTITY_NEEDS}\n    if: always()\n",
+                1,
+            ),
+            "missing job that calls ./.github/workflows/ci.yml",
+        ),
+        "build runs after a refused tag": (
+            release.replace("    needs: ci\n", "    needs: ci\n    if: always()\n", 1),
+            f"job {RELEASE_BUILD_JOB} must not run after a refused tag",
         ),
     }
 

@@ -1241,7 +1241,7 @@ SHA-256. The `Dev container image` workflow
 | Trigger | Job | Result |
 | --- | --- | --- |
 | Pull request touching `.devcontainer/base/**`, the licence gate, `scripts/check-devcontainer-image.py`, the `Makefile`, or the workflow | `build` | builds and loads the image, runs `make verify-offline` offline inside it, pushes nothing; on a draft its first step fails by design |
-| Push to `master` touching the same paths, or manual dispatch | `publish` | builds and loads the image, runs `make verify-offline` offline inside it, pushes `ghcr.io/vmafx/pelorus-dev` by digest without a tag, requires the pushed digest to equal the loaded one, attests SLSA build provenance for that digest, and only then points the commit SHA and `latest` tags at it |
+| Push to `master` touching the same paths, or manual dispatch | `publish` | builds and loads the image, runs `make verify-offline` offline inside it, pushes `ghcr.io/vidiko/pelorus-dev` by digest without a tag, requires the pushed digest to equal the loaded one, attests SLSA build provenance for that digest, and only then points the commit SHA and `latest` tags at it |
 
 To run the same smoke check locally:
 
@@ -1254,13 +1254,13 @@ Only `publish` holds `packages: write`, with `id-token`, `attestations`, and
 `artifact-metadata` for the attestation. Check a published digest with:
 
 ```bash
-gh attestation verify oci://ghcr.io/vmafx/pelorus-dev@sha256:<digest> --owner VMAFx
+gh attestation verify oci://ghcr.io/vidiko/pelorus-dev@sha256:<digest> --owner vidiko
 ```
 
 The owner is the one that published the digest. The repository moved from
 `VMAFx` to `vidiko`, and GitHub answers 404 for `--repo` on attestations made
-before the move. For an image published after it, use the `vidiko` owner in the
-image name and in `--owner`.
+before the move. For an image published before it, such as the pinned base image
+below, use `ghcr.io/vmafx/pelorus-dev` and `--owner VMAFx`.
 
 A failed gate, digest comparison or attestation stops `publish` before any tag
 moves. Its per-tag check in `Promote tags` runs after both tags are written and
@@ -1271,8 +1271,8 @@ commit SHA tag belongs to the failed run's commit alone: point it back at the
 gated digest and check that it prints that digest:
 
 ```bash
-docker buildx imagetools create --prefer-index=false --tag ghcr.io/vmafx/pelorus-dev:<commit-sha> ghcr.io/vmafx/pelorus-dev@sha256:<digest>
-docker buildx imagetools inspect --format '{{.Manifest.Digest}}' ghcr.io/vmafx/pelorus-dev:<commit-sha>
+docker buildx imagetools create --prefer-index=false --tag ghcr.io/vidiko/pelorus-dev:<commit-sha> ghcr.io/vidiko/pelorus-dev@sha256:<digest>
+docker buildx imagetools inspect --format '{{.Manifest.Digest}}' ghcr.io/vidiko/pelorus-dev:<commit-sha>
 ```
 
 Every publish moves `latest`, so a later run may own it by now. List the
@@ -1290,8 +1290,8 @@ failed run is the last one to reach `Promote tags`, point `latest` back too and
 check it:
 
 ```bash
-docker buildx imagetools create --prefer-index=false --tag ghcr.io/vmafx/pelorus-dev:latest ghcr.io/vmafx/pelorus-dev@sha256:<digest>
-docker buildx imagetools inspect --format '{{.Manifest.Digest}}' ghcr.io/vmafx/pelorus-dev:latest
+docker buildx imagetools create --prefer-index=false --tag ghcr.io/vidiko/pelorus-dev:latest ghcr.io/vidiko/pelorus-dev@sha256:<digest>
+docker buildx imagetools inspect --format '{{.Manifest.Digest}}' ghcr.io/vidiko/pelorus-dev:latest
 ```
 
 The bundle builds on that image. `.devcontainer/Dockerfile.praetor` and the
@@ -1307,12 +1307,15 @@ Refresh the pin whenever `.devcontainer/base/Containerfile` changes:
 
 1. Merge the Containerfile change to `master`; wait for `publish` to push.
 2. Read the new digest from the `publish` run summary, or from
-   `gh api 'orgs/VMAFx/packages/container/pelorus-dev/versions?per_page=5'`
+   `gh api 'orgs/vidiko/packages/container/pelorus-dev/versions?per_page=5'`
    (the version tagged with the commit SHA).
-3. Verify it: `gh attestation verify oci://ghcr.io/vmafx/pelorus-dev@sha256:<digest> --owner VMAFx`.
+3. Verify it: `gh attestation verify oci://ghcr.io/vidiko/pelorus-dev@sha256:<digest> --owner vidiko`.
 4. Re-render, never hand-edit:
    `praetorctl devcontainer --force --source-root <Praetor checkout at the pin>
-   --base-image ghcr.io/vmafx/pelorus-dev@sha256:<digest>`.
+   --base-image ghcr.io/vidiko/pelorus-dev@sha256:<digest>`.
+   The digest must resolve without a login: GHCR creates a package as private,
+   so the first pin to `ghcr.io/vidiko/pelorus-dev` needs its visibility set to
+   public in the package settings first.
 5. Run `praetorctl audit --offline` and confirm `DevContainer bundle` reports in sync.
 
 #### Licence record and notices
