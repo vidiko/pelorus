@@ -16,6 +16,7 @@ _cdr = __import__("importlib").import_module("check-doc-recipes")
 
 split_blocks = _cdr.split_blocks
 parse_block = _cdr.parse_block
+GateError = _cdr.GateError
 strip_comment = _cdr.strip_comment
 is_ffmpeg_start = _cdr.is_ffmpeg_start
 
@@ -164,7 +165,7 @@ def collect_marked_recipes(text):
         end = k + 1
         while end < len(lines) and not lines[end].startswith("```"):
             end += 1
-        _comments, commands = parse_block(lines, k + 1, end)
+        _comments, commands = parse_block(DOC_PATH, lines, k + 1, end)
         if commands:
             _first_no, cmd, nos = commands[0]
             # keep the first: check_doc refuses a duplicate id
@@ -190,7 +191,7 @@ def _marker_findings(path, lines, i, marker_id, seen_markers, anchor=None):
         findings.append(
             (path, i + 1, "recipe-run marker is not followed by a code fence")
         )
-    elif not parse_block(lines, k + 1, _fence_end(lines, k + 1))[1]:
+    elif not parse_block(path, lines, k + 1, _fence_end(lines, k + 1))[1]:
         findings.append(
             (path, i + 1, "recipe-run marker fence contains no ffmpeg command")
         )
@@ -212,7 +213,8 @@ def _marker_findings(path, lines, i, marker_id, seen_markers, anchor=None):
 
 def _unmarked_fence_finding(path, lines, fence_start, anchor):
     """Finding when an ffmpeg fence in a boundary section lacks a marker, else None."""
-    if not parse_block(lines, fence_start + 1, _fence_end(lines, fence_start + 1))[1]:
+    end = _fence_end(lines, fence_start + 1)
+    if not parse_block(path, lines, fence_start + 1, end)[1]:
         return None
     prev = fence_start - 1
     while prev >= 0 and not lines[prev].strip():
@@ -223,8 +225,8 @@ def _unmarked_fence_finding(path, lines, fence_start, anchor):
     return (path, fence_start + 1, msg)
 
 
-def check_doc(path, text):
-    """Static gate for docs/usage/ffmpeg.md: exit 0 clean, 1 findings."""
+def _doc_findings(path, text):
+    """Findings for the recipe-run markers in ``text``."""
     lines = text.split("\n")
     findings = []
     boundary_anchors = extract_boundary_anchors(text)
@@ -255,6 +257,17 @@ def check_doc(path, text):
             findings.append((path, 1, msg))
         if spec_id not in seen_markers:
             findings.append((path, 1, f"SPEC id '{spec_id}' has no marker in doc"))
+    return findings
+
+
+def check_doc(path, text):
+    """Static gate for docs/usage/ffmpeg.md: exit 0 clean, 1 findings, 2 when the
+    text cannot be read as sh reads it."""
+    try:
+        findings = _doc_findings(path, text)
+    except GateError as exc:
+        print(f"doc-recipes-smoke --check-doc: {exc}")
+        return 2
     for p, line_no, msg in findings:
         print(f"{p}:{line_no}: [check-doc] {msg}")
     if findings:

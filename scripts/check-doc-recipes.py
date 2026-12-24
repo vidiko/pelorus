@@ -108,9 +108,11 @@ MARKER_RE = re.compile(r"`{3}|~{3}")
 # What can open an HTML block in Markdown, what ends that block, and that end in
 # words. Markdown wants the start at the start of the text; the gate takes it
 # anywhere in the line, so it needs no list of the markers that may stand before
-# it.
+# it. Only ASCII letters match without case: Python alone also takes the long s
+# (U+017F) for an s, and would end a script that Markdown leaves open.
+HTML_FLAGS = re.IGNORECASE | re.ASCII
 HTML_BLOCKS = [
-    (re.compile(start, re.IGNORECASE), re.compile(end, re.IGNORECASE), words)
+    (re.compile(start, HTML_FLAGS), re.compile(end, HTML_FLAGS), words)
     for start, end, words in (
         ("<!--", "-->", "-->"),
         (r"<\?", r"\?>", "?>"),
@@ -124,6 +126,8 @@ HTML_BLOCKS = [
     )
 ]
 FRONT_MATTER = "---"
+# The characters that separate words in sh.
+SHELL_BLANKS = " \t\n"
 
 
 class GateError(Exception):
@@ -156,13 +160,26 @@ def shell_scan(text):
         elif ch == "#" and word_start:
             return i, "", False
         else:
-            word_start = ch.isspace()
+            word_start = ch in SHELL_BLANKS
     return len(text), quote, escaped
 
 
 def strip_comment(line):
     """Drop a trailing shell comment (see shell_scan)."""
     return line[: shell_scan(line)[0]]
+
+
+def refuse_other_blank(path, line_no, text):
+    """Refuse shell ``text`` with a character that Python takes for white space
+    and sh takes for part of a word, such as a no-break space: the gate would
+    split words where sh does not."""
+    for ch in text:
+        if ch.isspace() and ch not in SHELL_BLANKS:
+            raise GateError(
+                "%s:%d: this line or the command that starts on it holds U+%04X, which"
+                " separates no words in sh; write a space instead"
+                % (path, line_no, ord(ch))
+            )
 
 
 def is_ffmpeg_start(line):
@@ -229,8 +246,8 @@ def fence_end(path, lines, start, opener):
         closed = closes_fence(lines[at], opener)
         if closed is None:
             raise GateError(
-                "%s:%d: this line may be too deep to close the code block opened on"
-                " line %d, or may end the list item that holds it; put the closing"
+                "%s:%d: this line may stand in the wrong column to close the code block"
+                " opened on line %d, or may end the list item that holds it; put the closing"
                 " fence in the same column as the opening one, and no text to the left"
                 " of it" % (path, at + 1, start + 1)
             )
@@ -293,20 +310,21 @@ def split_blocks(path, text):
     """Yield (comment_text, [(first_line_no, command_text, [line_nos])]) per fence."""
     lines = doc_lines(text)
     for start, end in fences(path, lines):
-        yield parse_block(lines, start, end)
+        yield parse_block(path, lines, start, end)
 
 
-def parse_block(lines, start, end):
+def parse_block(path, lines, start, end):
     comments = []
     commands = []
     k = start
     while k < end:
         raw = lines[k]
-        if raw.lstrip().startswith("#"):
-            comments.append(raw.lstrip()[1:])
+        if raw.lstrip(SHELL_BLANKS).startswith("#"):
+            comments.append(raw.lstrip(SHELL_BLANKS)[1:])
             k += 1
             continue
-        if "#" in raw and not raw.lstrip().startswith("#"):
+        refuse_other_blank(path, k + 1, strip_comment(raw))
+        if "#" in raw:
             tail = raw[len(strip_comment(raw)) :]
             if tail.strip().startswith("#"):
                 comments.append(tail.strip()[1:])
@@ -315,7 +333,7 @@ def parse_block(lines, start, end):
             continue
         text, nos = "", []
         while k < end:
-            text += lines[k].rstrip()
+            text += lines[k].rstrip(SHELL_BLANKS)
             nos.append(k + 1)
             k += 1
             # As sh does: a backslash-newline joins with nothing, a newline
@@ -328,6 +346,7 @@ def parse_block(lines, start, end):
             else:
                 text = text[:cut]
                 break
+        refuse_other_blank(path, nos[0], text)
         commands.append((nos[0], text, nos))
     return " ".join(comments), commands
 
@@ -1190,6 +1209,7 @@ def self_test():
     failures += self_test_constants()
     failures += self_test_unreadable_options()
     failures += self_test_strip_comment()
+    failures += self_test_other_blanks()
     failures += self_test_fences()
     failures += self_test_unclear_fences()
     failures += self_test_stray_markers()
@@ -1392,11 +1412,40 @@ def self_test_strip_comment():
         ("ffmpeg -vf 'drawtext=text= #1' o.mkv", None),
         ('ffmpeg -vf "drawtext=text= #1" o.mkv', None),
         ("ffmpeg -vf drawtext=text=a#1 o.mkv", None),
+        ("ffmpeg -i a\u00a0#1 o.mkv", None),
     ):
         got = strip_comment(line)
         if got != (line if want is None else want):
             failures += 1
             print("self-test FAIL: strip_comment(%r) = %r" % (line, got))
+    return failures
+
+
+def self_test_other_blanks():
+    """White space that separates no words in sh stops the gate inside a command,
+    where it could hide the rest of a recipe, and passes inside a comment."""
+    failures = 0
+    rest = "-vf hwdownload -c:v hevc_nvenc o.mkv"
+    for blank in "\u00a0\u2028\u3000\x0b\x1c\x85":
+        for name, lines, at in (
+            ("before a #", ("ffmpeg -i a%s#b " % blank + rest,), 2),
+            ("in an assignment", ("A=a%sb ffmpeg -i a " % blank + rest,), 2),
+            ("after a backslash", ("ffmpeg -i a \\" + blank, rest), 2),
+            ("in front of a comment", (blank + "# a", "ffmpeg -i a b"), 2),
+            ("on the last line", ("ffmpeg \\", "-i a \\" + blank, rest), 2),
+            ("on a later line", ("", "ffmpeg -i a \\", "b%s#c " % blank + rest), 3),
+            ("after quoted lines", ("ffmpeg -i 'a", "#' b%s#c " % blank + rest), 2),
+            ("in comments", ("# a%sb" % blank, "ffmpeg -i a b # a%sb" % blank), None),
+        ):
+            try:
+                check_recipes("t.md", fence(*lines), SELF_CONSTS, ())
+                got = "accepted"
+            except GateError as exc:
+                got = str(exc)
+            want = "accepted" if at is None else "t.md:%d: this line or" % at
+            if not got.startswith(want):
+                failures += 1
+                print("self-test FAIL: U+%04X %s: got %r" % (ord(blank), name, got))
     return failures
 
 
@@ -1799,6 +1848,10 @@ def html_cases():
         ("script", ("<script>", ""), 1),
         ("style", ("<style>", ""), 1),
         ("textarea", ("<textarea>", ""), 1),
+        ("long s ends no script", ("<script>", "</\u017fcript>", ""), 1),
+        ("long s ends no style", ("<style>", "</\u017ftyle>", ""), 1),
+        ("dotless i ends no script", ("<script>", "</scr\u0131pt>", ""), 1),
+        ("dotted I ends no script", ("<script>", "</SCR\u0130PT>", ""), 1),
         ("tag", ("", "<div>"), 2),
         ("end tag", ("</div>",), 1),
         ("no-break space is no blank line", ("<div>", "\u00a0"), 1),

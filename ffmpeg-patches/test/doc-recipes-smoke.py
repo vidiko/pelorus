@@ -393,7 +393,11 @@ def generate_clips(ffmpeg_bin, tmp_dir, kinds):
 def run_smoke(ffmpeg_bin, output_root=None, recipes_filter=None):
     """Execute smoke test against ffmpeg_bin. Return exit code 0, 1, or 77."""
     doc_text = DOC_PATH.read_text(encoding="utf-8")
-    marked = collect_marked_recipes(doc_text)
+    try:
+        marked = collect_marked_recipes(doc_text)
+    except _cdr.GateError as exc:
+        print(f"FAIL: {exc}")
+        return 1
 
     if recipes_filter:
         selected_ids = [rid.strip() for rid in recipes_filter.split(",") if rid.strip()]

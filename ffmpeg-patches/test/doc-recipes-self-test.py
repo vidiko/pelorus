@@ -70,6 +70,22 @@ def _self_test_line_ends(clean_doc):
     return failures
 
 
+def _self_test_other_blank(clean_doc):
+    """A no-break space in a recipe splits no words in sh: check-doc refuses it."""
+    failures = 0
+    marker = "<!-- recipe-run: vulkan-hevc -->"
+    recipe = "```sh\nffmpeg -i a\u00a0#b o.mkv\n```\n"
+    for name, plant in (
+        ("with a marker", clean_doc.replace(marker, f"{marker}\n\n{recipe}", 1)),
+        ("without a marker", clean_doc.replace(marker, f"{recipe}\n{marker}", 1)),
+    ):
+        rc = _quiet(R.check_doc, "test.md", plant)
+        if rc != 2:
+            print(f"self-test FAIL: no-break space {name}: rc {rc}, want 2")
+            failures += 1
+    return failures
+
+
 def _self_test_doc(clean_doc):
     """Doc plants for --check-doc. Return the failure count."""
     failures = 0
@@ -106,6 +122,7 @@ def _self_test_doc(clean_doc):
         ),
     ]
     failures += _self_test_line_ends(clean_doc)
+    failures += _self_test_other_blank(clean_doc)
     for name, ptext in plants_doc:
         rc = _quiet(R.check_doc, "test.md", ptext)
         if rc != 1:

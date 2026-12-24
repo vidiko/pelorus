@@ -260,8 +260,11 @@ not open or close a code block on its own line, such as a fence that opens right
 behind a list marker. Every opening fence names a language (`text` if there is
 none), every code block has a closing fence, and none opens inside HTML or front
 matter that is still open. Put a closing fence in the column of its opening
-fence; the check insists on it from the fifth column on. It also counts HTML in
-inline code: end a comment with `-->` and a tag such as `<div>` with a blank line.
+fence: the check refuses some other columns, and every other one from the fifth
+column on. It also counts HTML in inline code: end a comment with `-->` and a tag
+such as `<div>` with a blank line. In a code block, only spaces and tabs may
+separate words outside comments; the check refuses a no-break space there,
+because a shell reads it as part of a word.
 
 When a filter skips the per-frame wait, each command buffer also holds its
 input and output frames until reuse. FFmpeg uses four command buffers per
