@@ -39,7 +39,9 @@ Scope: every fenced code block in README.md and docs/**/*.md that holds an
                   gate stops (exit 2). It reads a command only if the line
                   starts with ``ffmpeg``, after assignments at most, so it
                   refuses ``sudo ffmpeg``, a path to ffmpeg, a filter chain
-                  on its own and a comment line alike.
+                  on its own and a comment line alike. It also refuses a
+                  command that sh starts on an earlier line with anything
+                  but assignments.
 
 A line with three or more backticks or tildes in a row must open or close a
 code block where the gate can read it: after nothing but spaces or tabs, and
@@ -50,7 +52,8 @@ without a closing fence, and one that opens where HTML or front matter may
 still be open: no fence counts there, so the gate would pair the wrong ones.
 White space other than a space or a tab separates no words in sh, so it stops
 the gate too, except in a comment or in a line of a ``text`` block that is no
-``ffmpeg`` command.
+``ffmpeg`` command. So does white space after a backslash at the end of a
+command line, since the backslash then joins no lines.
 
 Exit 0 clean, 1 findings, 2 the gate could not run or could not read a
 document: a missing source, a document that is not UTF-8, an unreadable
@@ -195,7 +198,7 @@ def refuse_other_blank(path, line_no, text):
 
 def is_ffmpeg_start(line):
     words = strip_comment(line).split()
-    while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+    while words and ASSIGNMENT_RE.match(words[0]):
         words.pop(0)
     return bool(words) and words[0] == "ffmpeg"
 
@@ -402,6 +405,7 @@ FILE_OPTION_RE = re.compile(r"-/.+|-[a-z_]+_script([:<>&].*)?")
 # File options whose value is known to hold no filtergraph. This is an allow-list,
 # so an option that is not in it is refused.
 PLAIN_FILE_OPTION_RE = re.compile(r"-/metadata(:.*)?")
+ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
 
 def shell_forms(command):
@@ -534,20 +538,30 @@ def filter_lines(lines, start, end):
 
 
 def starts_command(lines, start, at):
-    """Whether the ffmpeg line at index ``at`` still starts with ffmpeg once the
-    lines before it that end in a backslash, down to ``start``, are joined to it."""
-    text = lines[at]
-    while at > start and shell_scan(lines[at - 1])[2]:
-        at -= 1
-        text = lines[at][:-1] + text
-    return is_ffmpeg_start(text)
+    """Whether sh starts a command with the ffmpeg line at index ``at``, or with
+    assignments joined to it from the lines before. The lines are read from
+    ``start`` on, since an open quote or a joining backslash can reach over
+    several of them."""
+    before = ""
+    for line in lines[start:at]:
+        before += line
+        _, quote, escaped = shell_scan(before)
+        if escaped:
+            before = before[:-1]
+        elif quote:
+            before += "\n"
+        else:
+            before = ""
+    return all(ASSIGNMENT_RE.match(word) for word in before.split()) and (
+        is_ffmpeg_start(before + lines[at])
+    )
 
 
 def refuse_unread_filters(path, lines, block, commands):
     """Refuse a line of the fence ``block``, (start, end), that names a
     frame-keeping filter outside the ``commands`` read from it, or in a command
-    that starts on an earlier line than the gate read. A shell can start ffmpeg in too many ways to
-    list, so the rule goes by the name of the filter."""
+    that starts on an earlier line than the gate read. A shell can start ffmpeg
+    in too many ways to list, so the rule goes by the name of the filter."""
     start, end = block
     if is_text_block(lines, start):
         return
@@ -556,9 +570,9 @@ def refuse_unread_filters(path, lines, block, commands):
     for first, _, nos in commands:
         if named & set(nos) and not starts_command(lines, start, first - 1):
             raise GateError(
-                "%s:%d: the line before this one ends in a backslash, so the command"
-                " starts there and the gate would miss a part of it; start the"
-                " command with ffmpeg" % (path, first)
+                "%s:%d: a backslash or an open quote joins this line to the one"
+                " before it, so the command starts there and the gate would miss a"
+                " part of it; start the command with ffmpeg" % (path, first)
             )
     unread = named - read_lines
     if unread:
@@ -566,8 +580,7 @@ def refuse_unread_filters(path, lines, block, commands):
             "%s:%d: this line names a filter that keeps frames, but it is in no"
             " command the gate reads; start the command with ffmpeg, or put a"
             " fragment, output, source code or a command of another program in a"
-            " text block"
-            % (path, min(unread))
+            " text block" % (path, min(unread))
         )
 
 
@@ -1806,6 +1819,13 @@ def unread_name_cases():
         ("$FF -hwaccel vulkan \\\n%s" % good, "refused"),
         ("$FF -hwaccel cuda \\\n%s" % good.replace("mc_v", "mc_\\\nv"), "refused"),
         ("$FF \\\nA=1 \\\n%s" % good, "refused"),
+        ("ffmpeg\\\n -hwaccel cuda \\\n%s" % good, "refused"),
+        ("$FF -metadata t='x\ny' -hwaccel cuda \\\n%s" % good, "refused"),
+        ("$FF -metadata t='x\n# y' -hwaccel cuda \\\n%s" % good, "refused"),
+        ("$FF -hwaccel cuda x\\\n#y \\\n%s" % good, "refused"),
+        ("echo 'a\n%s" % good, "refused"),
+        ("echo 'a\nb'\n%s" % good, []),
+        ("A='x\ny' \\\n%s" % good, "refused"),
         ("A=1\\\n%s" % good, "refused"),
         ("$FF -hwaccel vulkan \\\nffmpeg -i a o.mkv", []),
         ("B=2 \\\nA=1 \\\n%s" % good, []),

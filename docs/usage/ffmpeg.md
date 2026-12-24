@@ -271,10 +271,11 @@ In every code block other than a `text` block, a line that names
 check reads. It reads a command whose line starts with `ffmpeg`, or with variable
 assignments before `ffmpeg`, and refuses the filter name anywhere else: behind
 `sudo` or a path to ffmpeg, in a filter chain on its own, or in a comment line.
-It also refuses such a command if the line before it ends in a backslash. Put a
-fragment, program output, source code or a command of another program in a `text`
-block. There the check reads only the lines that start with `ffmpeg`, as
-commands, and accepts the filter name and a no-break space on every other line.
+It also refuses such a command if a backslash or an open quote joins its line to
+an earlier one that holds more than variable assignments. Put a fragment, program
+output, source code or a command of another program in a `text` block. There the
+check reads only the lines that start with `ffmpeg`, as commands, and accepts the
+filter name and a no-break space on every other line.
 
 In a command, a backslash that joins two lines must be the last character of its
 line. The check refuses white space after it, because a shell then ends the
