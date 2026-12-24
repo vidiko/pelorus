@@ -25,7 +25,7 @@ say which vmafx phase they serve.
 
 ## Where to start
 
-- **Using Pelorus now**: the latest final release is v0.4.1 with interop
+- **Using Pelorus now**: the latest final release is v0.4.2 with interop
   ABI 1.5; see the [README](../README.md).
 - **Checking what ships next**: [0.5](#05-zero-copy-and-live-integration)
   is the next milestone.
