@@ -159,26 +159,64 @@ def _self_test_unrelated_fence(clean_doc):
 
 
 def _self_test_repeated_id(clean_doc):
-    """A second marker with the id of a selected recipe stops the run: it would
-    test the first block, which can be an example. Other ids do not matter."""
+    """A second marker with the id of a selected recipe stops the run: it could
+    test the wrong block. Other ids do not matter. A marker inside a code block
+    is an example; behind a block without an end it stops the run."""
     failures = 0
     marker = "<!-- recipe-run: vulkan-hevc -->"
     tick = "`" * 3
     example = f"{marker}\n\n~~~sh\nffmpeg -i a b\n~~~\n"
-    for name, text in (
-        ("in an example", f"{tick}text\n{example}{tick}\n\n{clean_doc}"),
-        ("before the recipe", f"{example}\n{clean_doc}"),
-        ("after the recipe", f"{clean_doc}\n{example}"),
-        ("without a code block", f"{marker}\n\na\n\n{clean_doc}"),
+    literal = f"{tick}text\n{example}{tick}\n"
+    opened = f"{tick}sh\na\n"
+    clean = R.collect_marked_recipes(clean_doc)
+    unmarked = clean_doc.replace(marker, "")
+    one, other = ["vulkan-hevc"], ["qsv-hevc"]
+    for name, text, wanted, ids in (
+        ("in an example before", f"{literal}\n{clean_doc}", one, one),
+        ("in an example after", f"{clean_doc}\n{literal}", one, one),
+        ("in an example, all ids", f"{literal}\n{clean_doc}", None, [*clean]),
+        ("only in an example", f"{literal}\n{unmarked}", one, []),
+        ("in an example, fault later", f"{literal}\n{clean_doc}\n{opened}", one, one),
+        (
+            "alone in an example",
+            f"{tick}text\n{marker}\n{tick}\n\n{clean_doc}",
+            one,
+            one,
+        ),
+        ("in a longer fence", f"{tick}{literal}{tick}{tick}\n\n{clean_doc}", one, one),
+        ("behind an open block", f"{opened}{marker}\n\n{unmarked}", one, None),
+        (
+            "behind an open block, other id",
+            f"{opened}{marker}\n\n{unmarked}",
+            other,
+            other,
+        ),
+        (
+            "behind an open block at the end",
+            f"{unmarked}\n{opened}{marker}\n",
+            one,
+            None,
+        ),
+        (
+            "behind a doubtful end",
+            f"- a\n\n  {tick}sh\nb\n{marker}\n  {tick}\n",
+            one,
+            None,
+        ),
+        ("before the recipe", f"{example}\n{clean_doc}", one, None),
+        ("before the recipe, all ids", f"{example}\n{clean_doc}", None, None),
+        ("before the recipe, other id", f"{example}\n{clean_doc}", other, other),
+        ("after the recipe", f"{clean_doc}\n{example}", one, None),
+        ("without a code block", f"{marker}\n\na\n\n{clean_doc}", one, None),
     ):
-        for wanted, refused in ((["vulkan-hevc"], True), (["qsv-hevc"], False)):
-            try:
-                got = [*R.collect_marked_recipes(text, wanted)]
-            except R._cdr.GateError:
-                got = None
-            if got != (None if refused else wanted):
-                print(f"self-test FAIL: repeated id {name}, {wanted}: got {got}")
-                failures += 1
+        try:
+            got = R.collect_marked_recipes(text, wanted)
+        except R._cdr.GateError:
+            got = None
+        ok = got is None if ids is None else got is not None and [*got] == ids
+        if not ok or any(got[i][2] != clean[i][2] for i in ids or ()):
+            print(f"self-test FAIL: repeated id {name}: got {got}, want {ids}")
+            failures += 1
     return failures
 
 

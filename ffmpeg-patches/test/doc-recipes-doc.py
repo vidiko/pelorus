@@ -17,6 +17,7 @@ _cdr = __import__("importlib").import_module("check-doc-recipes")
 doc_lines = _cdr.doc_lines
 fences = _cdr.fences
 fence_end = _cdr.fence_end
+closes_fence = _cdr.closes_fence
 FENCE_RE = _cdr.FENCE_RE
 parse_block = _cdr.parse_block
 GateError = _cdr.GateError
@@ -157,25 +158,63 @@ def _fence_blocks(path, lines):
     return blocks, inside
 
 
+def _example_end(lines, start, opener):
+    """(index of the line that ends the block ``opener`` opens on line ``start``,
+    whether it surely closes it). A block is not surely closed if it meets a new
+    opener of its own kind, the end of the document, or a line that may end it."""
+    fence = opener.group(2)
+    sure = True
+    for at in range(start + 1, len(lines)):
+        closed = closes_fence(lines[at], opener)
+        if closed:
+            return at, sure
+        sure = sure and closed is not None
+        inner = FENCE_RE.match(lines[at])
+        if inner and inner.group(2).startswith(fence):
+            return at, False
+    return len(lines), False
+
+
+def _example_lines(lines):
+    """Two sets of line indexes: inside a closed code block, where a marker is only
+    an example, and behind an opener without an end, where nobody can tell. Unlike
+    fences() it reads on after a fault, so a device run survives one elsewhere."""
+    inside, unsure = set(), set()
+    at = 0
+    while at < len(lines):
+        opener = FENCE_RE.match(lines[at])
+        if not opener:
+            at += 1
+            continue
+        end, closed = _example_end(lines, at, opener)
+        (inside if closed else unsure).update(range(at, end))
+        at = end
+    return inside, unsure
+
+
 def collect_marked_recipes(text, wanted=None):
     """Return dict of {recipe_id: (marker_line_no, fence_line_no, command_str, nos)}
-    for the ids in ``wanted``, or for all. It reads only the code block behind each
-    marker, so a fault elsewhere in the document cannot stop a device run;
-    check_doc reads the whole document and refuses that fault. Two markers with
-    one id raise GateError, also when one is an example inside a code block:
-    the run could test the example instead of the recipe."""
+    for the ids in ``wanted``, or for all. A marker inside a code block is an
+    example and is skipped, as in check_doc. Only the commands behind a selected
+    marker are parsed, so a fault elsewhere in the document cannot stop a device
+    run; check_doc refuses that fault. Two markers with one id, or a marker behind
+    a block without an end, raise GateError: the run could test the wrong block."""
     lines = doc_lines(text)
+    examples, unsure = _example_lines(lines)
     recipes = {}
     marked_at = {}
     for idx, line in enumerate(lines):
         m = MARKER_RE.match(line.strip())
-        if not m:
+        if not m or idx in examples:
             continue
         raw_id = m.group(1)
         if raw_id.startswith("none:") or raw_id == "none":
             continue
         if wanted is not None and raw_id not in wanted:
             continue
+        if idx in unsure:
+            msg = f"recipe-run id '{raw_id}' follows a code block without an end"
+            raise GateError(f"{DOC_PATH}:{idx + 1}: {msg}")
         if raw_id in marked_at:
             msg = f"recipe-run id '{raw_id}' is marked on line {marked_at[raw_id]} too"
             raise GateError(f"{DOC_PATH}:{idx + 1}: {msg}")
