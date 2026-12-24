@@ -3249,14 +3249,27 @@ CI_CALL_USES = "uses: ./.github/workflows/ci.yml"
 # by another tagger; the ci call, and so everything after it, needs that job.
 TAG_IDENTITY_JOB = "tag-identity"
 TAG_IDENTITY_NEEDS = f"needs: {TAG_IDENTITY_JOB}"
-TAG_IDENTITY_STEP = (
-    "        if: startsWith(github.ref, 'refs/tags/')\n"
-    "        env:\n"
-    "          GH_TOKEN: ${{ github.token }}\n"
-    "        run: |\n"
-    '          python3 -I scripts/release/check-tag-identity.py forge "$GITHUB_REF_NAME" \\\n'
-    '            --sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"\n'
-)
+# The whole job is agreed text, so no added key, step or command can hide a
+# refused tag. The update bot may move the action pin and the runner version.
+TAG_IDENTITY_TEXT = """\
+  tag-identity:
+    runs-on: ubuntu-<version>
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@<pin>
+        with:
+          persist-credentials: false
+      - name: Load build configuration
+        uses: ./.github/actions/load-build-config
+      - name: Tag is verified and by the declared tagger
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I scripts/release/check-tag-identity.py forge "$GITHUB_REF_NAME" \\
+            --sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"
+"""
+RELEASE_ALLOWED_TOP_KEYS = frozenset({"name", "on", "permissions", "jobs"})
 TAG_GUARD = "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
 # ADR-0169: release.yml calls the reusable release build, which builds, attests
 # SLSA provenance, writes the SBOM and signs SHA256SUMS in one job; the publish
@@ -3350,19 +3363,32 @@ def job_needs(block: str) -> set[str]:
     return set()
 
 
+def _tag_identity_text(block: str) -> str:
+    """Return the job without comments, its pin and runner version left open."""
+    lines = [
+        line
+        for line in block.splitlines(keepends=True)
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    text = re.sub(
+        r"(?m)(actions/checkout@)[0-9a-f]{40} # v[0-9.]+$", r"\1<pin>", "".join(lines)
+    )
+    return re.sub(r"(?m)^(    runs-on: ubuntu-)[0-9.]+$", r"\1<version>", text)
+
+
 def _validate_tag_identity(
-    relative: str, jobs: dict[str, str], calls: list[str]
+    relative: str, text: str, jobs: dict[str, str], calls: list[str]
 ) -> list[str]:
     """ADR-0266: the tag identity job runs its check and precedes the ci call."""
-    errors: list[str] = []
-    block = jobs.get(TAG_IDENTITY_JOB, "")
-    if TAG_IDENTITY_STEP not in block:
+    errors = [
+        f"{relative}: release.yml must not set top-level {key}"
+        for key in _mapping_keys(text, 0)
+        if key not in RELEASE_ALLOWED_TOP_KEYS
+    ]
+    if _tag_identity_text(jobs.get(TAG_IDENTITY_JOB, "")) != TAG_IDENTITY_TEXT:
         errors.append(
-            f"{relative}: job {TAG_IDENTITY_JOB} must check the pushed tag on the forge"
-        )
-    if "continue-on-error" in block or re.search(r"^    if:", block, re.MULTILINE):
-        errors.append(
-            f"{relative}: job {TAG_IDENTITY_JOB} must run and fail unconditionally"
+            f"{relative}: job {TAG_IDENTITY_JOB} must check the pushed tag on the forge "
+            "with the text in TAG_IDENTITY_TEXT"
         )
     if any(TAG_IDENTITY_JOB not in job_needs(jobs[name]) for name in calls):
         errors.append(f"{relative}: the ci call must need {TAG_IDENTITY_JOB}")
@@ -3374,13 +3400,13 @@ def _validate_tag_identity(
     return errors
 
 
-def _validate_release_gate(relative: str, jobs: dict[str, str]) -> list[str]:
+def _validate_release_gate(relative: str, text: str, jobs: dict[str, str]) -> list[str]:
     """A14/A15 + ADR-0169: CI call -> release build call -> tag-only publish."""
     errors: list[str] = []
     calls = [name for name, block in jobs.items() if is_reusable_ci_call(block)]
     if not calls:
         errors.append(f"{relative}: missing job that calls ./.github/workflows/ci.yml")
-    errors.extend(_validate_tag_identity(relative, jobs, calls))
+    errors.extend(_validate_tag_identity(relative, text, jobs, calls))
     build = jobs.get(RELEASE_BUILD_JOB, "")
     if RELEASE_BUILD_CALL_USES not in build:
         errors.append(
@@ -4149,7 +4175,7 @@ def _validate_workflow_specialized_jobs(
     elif rel_name == "release.yml":
         if "workflow_dispatch:" not in text:
             errors.append(f"{relative}: release gate needs workflow_dispatch")
-        errors.extend(_validate_release_gate(relative, jobs))
+        errors.extend(_validate_release_gate(relative, text, jobs))
     elif rel_name == "release-build.yml":
         errors.extend(_validate_release_build(relative, text, jobs))
     return errors
@@ -4888,10 +4914,61 @@ def _rejected(relative: str, original: str, cases: dict[str, tuple[str, str]]) -
     return failures
 
 
+TAG_IDENTITY_UNCHECKED = "must check the pushed tag on the forge"
+TAG_IDENTITY_STEP_IF = "        if: startsWith(github.ref, 'refs/tags/')\n"
+
+
+def _tag_identity_masking_cases(release: str) -> dict[str, tuple[str, str]]:
+    """ADR-0266: mutations that run the tag check but hide its result."""
+    unchecked = TAG_IDENTITY_UNCHECKED
+    step_if = TAG_IDENTITY_STEP_IF
+    command = "          python3 -I scripts/release/check-tag-identity.py"
+    command_end = '--sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"'
+    return {
+        "tag identity result ignored": (
+            release.replace(step_if, "        continue-on-error: true\n" + step_if, 1),
+            unchecked,
+        ),
+        "tag identity under another shell": (
+            release.replace(step_if, "        shell: bash {0} || true\n" + step_if, 1),
+            unchecked,
+        ),
+        "tag identity error masked in the command": (
+            release.replace(command_end, command_end + " || true", 1),
+            unchecked,
+        ),
+        "tag identity error switched off before the command": (
+            release.replace(command, "          set +e\n" + command, 1),
+            unchecked,
+        ),
+        "tag identity followed by a command that passes": (
+            release.replace(command_end, command_end + "\n          true", 1),
+            unchecked,
+        ),
+        "tag identity after a step that changes the shell": (
+            release.replace(
+                "      - name: Tag is verified",
+                '      - run: echo BASH_ENV=x >> "$GITHUB_ENV"\n'
+                "      - name: Tag is verified",
+                1,
+            ),
+            unchecked,
+        ),
+        "release with a default shell": (
+            release.replace(
+                "\njobs:\n",
+                "\ndefaults:\n  run:\n    shell: bash {0} || true\n\njobs:\n",
+                1,
+            ),
+            "must not set top-level defaults",
+        ),
+    }
+
+
 def _tag_identity_cases(release: str) -> dict[str, tuple[str, str]]:
     """ADR-0266: mutations of the first release job the validator must reject."""
-    unchecked = "must check the pushed tag on the forge"
-    step_if = "        if: startsWith(github.ref, 'refs/tags/')\n"
+    unchecked = TAG_IDENTITY_UNCHECKED
+    step_if = TAG_IDENTITY_STEP_IF
     return {
         "release without the tag identity job": (
             release.replace(f"  {TAG_IDENTITY_JOB}:\n", "  other:\n", 1),
@@ -4906,10 +4983,6 @@ def _tag_identity_cases(release: str) -> dict[str, tuple[str, str]]:
         "tag identity skipped on a tag": (
             release.replace(step_if, "        if: false\n", 1),
             unchecked,
-        ),
-        "tag identity result ignored": (
-            release.replace(step_if, "        continue-on-error: true\n" + step_if, 1),
-            "must run and fail unconditionally",
         ),
         "ci does not wait for the tag identity": (
             release.replace(f"    {TAG_IDENTITY_NEEDS}\n", "", 1),
@@ -4968,6 +5041,7 @@ def release_gate_regressions(source: str, relative: str) -> list[str]:
         release_rel,
         release,
         _tag_identity_cases(release)
+        | _tag_identity_masking_cases(release)
         | _publish_job_cases(release)
         | {
             "release build without needs: ci": (

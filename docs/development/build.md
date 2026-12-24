@@ -1254,13 +1254,20 @@ Only `publish` holds `packages: write`, with `id-token`, `attestations`, and
 `artifact-metadata` for the attestation. Check a published digest with:
 
 ```bash
-gh attestation verify oci://ghcr.io/vidiko/pelorus-dev@sha256:<digest> --owner vidiko
+gh attestation verify oci://ghcr.io/vidiko/pelorus-dev@sha256:<digest> --owner vidiko \
+  --signer-workflow vidiko/pelorus/.github/workflows/devcontainer-image.yml
 ```
 
-The owner is the one that published the digest. The repository moved from
-`VMAFx` to `vidiko`, and GitHub answers 404 for `--repo` on attestations made
-before the move. For an image published before it, such as the pinned base image
-below, use `ghcr.io/vmafx/pelorus-dev` and `--owner VMAFx`.
+The owner is the one that published the digest, and `--signer-workflow` accepts
+only an attestation made by the image workflow of this repository. The
+repository moved from `VMAFx` to `vidiko`, and GitHub answers 404 for `--repo`
+on attestations made before the move. Check an image published before it, such
+as the pinned base image below, with the old names:
+
+```bash
+gh attestation verify oci://ghcr.io/vmafx/pelorus-dev@sha256:<digest> --owner VMAFx \
+  --signer-workflow VMAFx/pelorus/.github/workflows/devcontainer-image.yml
+```
 
 A failed gate, digest comparison or attestation stops `publish` before any tag
 moves. Its per-tag check in `Promote tags` runs after both tags are written and
@@ -1309,7 +1316,7 @@ Refresh the pin whenever `.devcontainer/base/Containerfile` changes:
 2. Read the new digest from the `publish` run summary, or from
    `gh api 'orgs/vidiko/packages/container/pelorus-dev/versions?per_page=5'`
    (the version tagged with the commit SHA).
-3. Verify it: `gh attestation verify oci://ghcr.io/vidiko/pelorus-dev@sha256:<digest> --owner vidiko`.
+3. Verify it: `gh attestation verify oci://ghcr.io/vidiko/pelorus-dev@sha256:<digest> --owner vidiko --signer-workflow vidiko/pelorus/.github/workflows/devcontainer-image.yml`.
 4. Re-render, never hand-edit:
    `praetorctl devcontainer --force --source-root <Praetor checkout at the pin>
    --base-image ghcr.io/vidiko/pelorus-dev@sha256:<digest>`.

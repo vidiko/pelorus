@@ -1,1 +1,0 @@
-- The documented checks of a release, of the tester images and of the development image work again after the repository moved to `vidiko/pelorus`: they look the attestation up by the owner that published it. `tag-release.sh` and the notice in the patch archive now default to the current repository.

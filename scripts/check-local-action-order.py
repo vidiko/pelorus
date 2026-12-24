@@ -44,7 +44,8 @@ DRAFT_STEP = """\
 GATE_RE = re.compile(
     rf"{re.escape(DRAFT_NAME)}|\bpull_request\.draft\b(?! != true(?: &&|$))"
 )
-JOB_RE = re.compile(r"^  [A-Za-z_][\w-]*:\s*(?:#.*)?$")
+# Any key at the job level starts a new job, however the key is written.
+JOB_RE = re.compile(r"^  [^\s#]")
 STEP_USES_RE = re.compile(r"^(?:      - |        )uses:\s+([^\s\"'#]+)\s*(?:#.*)?$")
 REUSABLE_RE = re.compile(r"^    uses:\s+\./\.github/workflows/[\w.-]+\.yml\s*(?:#.*)?$")
 LOCAL_USES_RE = re.compile(r"\buses[\"']?\s*:\s*[\"']?\.{1,2}/")
@@ -108,10 +109,47 @@ def validate(text: str) -> list[str]:
     return errors
 
 
+CASE_HEAD = "jobs:\n  one:\n    runs-on: x\n    steps:\n"
+CASE_CHECKOUT = f"      - uses: actions/checkout@{'0' * 40} # v7\n"
+
+
+def planted_gate_cases() -> dict[str, tuple[str, str | None]]:
+    """Return draft gates in another place or with another text."""
+    head, checkout = CASE_HEAD, CASE_CHECKOUT
+    return {
+        "gate name after its condition": (
+            head
+            + checkout
+            + "      - if: always()\n"
+            + f"        name: {DRAFT_NAME}\n"
+            + "        run: exit 0\n",
+            "not the agreed text",
+        ),
+        "gate after checkout": (head + checkout + DRAFT_STEP, "must be the first step"),
+        "gate with another message": (
+            head + DRAFT_STEP.replace("is a draft.", "is a sketch."),
+            "not the agreed text",
+        ),
+        "gate under another name": (
+            head + DRAFT_STEP.replace(DRAFT_NAME, "Draft gate"),
+            "not the agreed text",
+        ),
+        "gate that starts with its condition": (
+            head
+            + "      - if: github.event.pull_request.draft == true\n"
+            + "        run: exit 1\n",
+            "not the agreed text",
+        ),
+        "gate that passes": (
+            head + DRAFT_STEP.replace("          exit 1\n", ""),
+            "not the agreed text",
+        ),
+    }
+
+
 def planted_cases() -> dict[str, tuple[str, str | None]]:
     """Return workflow text and the expected finding, None for a clean form."""
-    head = "jobs:\n  one:\n    runs-on: x\n    steps:\n"
-    checkout = f"      - uses: actions/checkout@{'0' * 40} # v7\n"
+    head, checkout = CASE_HEAD, CASE_CHECKOUT
     named = f"      - name: Source\n        uses: actions/checkout@{'0' * 40} # v7\n"
     local = "      - name: Load\n        uses: ./.github/actions/load-build-config\n"
     old_gate = (
@@ -137,24 +175,9 @@ def planted_cases() -> dict[str, tuple[str, str | None]]:
             head + checkout + "  two:\n    steps:\n" + local,
             before,
         ),
-        "gate after checkout": (head + checkout + DRAFT_STEP, "must be the first step"),
-        "gate with another message": (
-            head + DRAFT_STEP.replace("is a draft.", "is a sketch."),
-            "not the agreed text",
-        ),
-        "gate under another name": (
-            head + DRAFT_STEP.replace(DRAFT_NAME, "Draft gate"),
-            "not the agreed text",
-        ),
-        "gate that starts with its condition": (
-            head
-            + "      - if: github.event.pull_request.draft == true\n"
-            + "        run: exit 1\n",
-            "not the agreed text",
-        ),
-        "gate that passes": (
-            head + DRAFT_STEP.replace("          exit 1\n", ""),
-            "not the agreed text",
+        "checkout of a job before a quoted key": (
+            head + checkout + '  "two":\n    steps:\n' + local,
+            before,
         ),
         "quoted path": (head + local.replace("./", '"./', 1) + checkout, "cannot read"),
         "flow notation": (head + "      - {uses: ./a}\n" + checkout, "cannot read"),
@@ -168,7 +191,7 @@ def planted_cases() -> dict[str, tuple[str, str | None]]:
 def self_test() -> list[str]:
     """Plant each defect; the clean forms must pass."""
     failures = []
-    for name, (text, expected) in planted_cases().items():
+    for name, (text, expected) in (planted_cases() | planted_gate_cases()).items():
         errors = validate(text)
         if expected is None and errors:
             failures.append(f"self-test: {name} was refused: {errors}")

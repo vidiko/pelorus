@@ -185,11 +185,31 @@ init_signing_fixture() {
 
 write_forge_tag() {
     local file="$1" sha="$2" verified="$3"
-    cat <<EOF >"$file"
-{"tag": "v0.4.0-rc.1", "object": {"type": "commit", "sha": "$sha"},
- "tagger": {"name": "$GIT_COMMITTER_NAME", "email": "$GIT_COMMITTER_EMAIL"},
- "verification": {"verified": $verified, "reason": "fixture"}}
+    python3 -I - "$sha" "$verified" "$GIT_COMMITTER_NAME" "$GIT_COMMITTER_EMAIL" <<'EOF' >"$file"
+import json
+import sys
+
+sha, verified, name, email = sys.argv[1:]
+tag = {
+    "tag": "v0.4.0-rc.1",
+    "object": {"type": "commit", "sha": sha},
+    "tagger": {"name": name, "email": email},
+    "verification": {"verified": verified == "true", "reason": "fixture"},
+}
+json.dump(tag, sys.stdout)
 EOF
+}
+
+# A declared name may hold any character JSON has to escape.
+self_test_quoted_tagger() {
+    local file="$1/forge-quoted.json" name='Ann "A\B" Example'
+    GIT_COMMITTER_NAME="$name" write_forge_tag "$file" 0 true
+    if ! python3 -I -c 'import json, sys
+sys.exit(json.load(open(sys.argv[1]))["tagger"]["name"] != sys.argv[2])' "$file" "$name"; then
+        echo "self-test FAIL: quoted tagger name" >&2
+        return 1
+    fi
+    echo "self-test PASS: quoted tagger name kept"
 }
 
 # Fails unless the fixture tag exists locally and on origin as told (yes/no).
@@ -229,6 +249,7 @@ self_test_identity() {
     init_signing_fixture "$tmp" "$repo" || return 1
     write_forge_tag "$tmp/forge-good.json" "$sha" true
     write_forge_tag "$tmp/forge-bad.json" "$sha" false
+    self_test_quoted_tagger "$tmp" || failures=$((failures + 1))
 
     GIT_COMMITTER_NAME=scratch GIT_COMMITTER_EMAIL=scratch@example.invalid \
         run_planted_case "$repo" "wrong tagger" "${args[@]}" --forge-tag-file "$tmp/forge-good.json" || failures=$((failures + 1))
@@ -291,7 +312,7 @@ self_test() {
         echo "tag-release: self-test FAILED ($failures failure(s))" >&2
         return 1
     fi
-    echo "tag-release: self-test passed (14 cases)"
+    echo "tag-release: self-test passed (15 cases)"
 }
 
 resolve_sha() {
