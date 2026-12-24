@@ -1,0 +1,1 @@
+- The release build checks the signature of `SHA256SUMS` against the repository that runs the workflow instead of the fixed name `VMAFx/pelorus`. After the repository moved to another owner, a tag build would have refused its own signature ([ADR-0169](docs/adr/0169-release-provenance-slsa3.md)).

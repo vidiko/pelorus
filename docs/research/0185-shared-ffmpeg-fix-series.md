@@ -123,6 +123,44 @@ section-mask rule of `pelorus_sei_fit.h` switched off, that test fails
 | `hevc_qsv`, `h264_qsv` in the tester | same | `not_run`: the tester opened no QSV session on this three-GPU host (`Error creating a MFX session: -9`) |
 | `hevc_qsv`, `h264_qsv` (Arc A380) | `pelorus_analyze_vulkan=maps=1:cell=32` at 640x360 into `-udu_sei 1`, VAAPI device `renderD130`, then a decode | 8 of 8 pictures carry the Pelorus blob on each encoder |
 
+## Provenance lookup after the repository move
+
+**Date:** 2026-12-05.
+
+The shared series repository moved to another owner after its `v0.5.0`
+release (pinned in `build-config.env`). From then on the provenance check of
+`scripts/fetch-ffmpeg-series.sh` failed every CI run at
+`gh attestation verify --repo`, and `--self-test` refused the genuine release
+(CI run 44437030385).
+
+Probes of the real `v0.5.0` tarball with gh 2.106.0, each with
+`--signer-workflow` set to the series release workflow, `--source-ref
+refs/tags/v0.5.0` and `--source-digest` set to the pinned commit unless the
+row says otherwise:
+
+| Lookup | Result |
+| --- | --- |
+| `--repo` with the old repository name | rc 1, HTTP 404 from the repository-id attestation endpoint |
+| `--repo` with the old repository name, plus `--bundle` with the release's provenance file | rc 0 |
+| `--owner` with the old owner | rc 0 |
+| `--owner` with the old owner and the script's full pin set (adds `--cert-oidc-issuer` and `--deny-self-hosted-runners`) | rc 0 |
+| `--owner` with the old owner, wrong `--source-digest` | rc 1, digest mismatch |
+| `--owner` with the old owner, signer workflow of another repository of that owner | rc 1 |
+| `--owner` with the new owner | rc 1, HTTP 404 from the organisation attestation endpoint |
+
+The attestation API still serves the attestation by the owner that made it,
+but no longer by repository after the move. The script now looks it up by the
+owner part of `FFMPEG_SERIES_REPO`. The signer workflow, source ref and source
+commit stay pinned, so an attestation that another repository of the same
+owner made is still refused, and `--self-test` still refuses a wrong commit at
+this check.
+
+The alternative, `--bundle` with the provenance file each release publishes,
+also passes with the same pins. It was not taken because it adds a second
+release file to download and keep for every pin, while the owner lookup needs
+no file beyond the tarball. Raw probe output:
+`.workingdir/evidence/pelorus-633-render-land/att-probe-20261205.log` (local).
+
 ## Not executed here
 
 - The three tester image kits were not built locally; only the shared `build`
@@ -135,4 +173,5 @@ section-mask rule of `pelorus_sei_fit.h` switched off, that test fails
 
 - Shared series release notes and README (apply order, release files, verification commands), read from the verified tarball.
 - `cosign verify-blob --help` (v2.6.3) and `gh attestation verify --help` (2.102.0) for the flags the verifier passes.
+- `gh attestation verify --help` (2.106.0) for the `--owner`, `--repo` and `--bundle` lookups of the moved-repository probes.
 - FFmpeg `n9.0.2` `libavcodec/nvenc.c` with series patches 0003 and 0004 applied (`prepare_sei_data_array()`, `nvenc_hevc_sei_fits()`, `nvenc_drop_truncated_udu_sei()`).
