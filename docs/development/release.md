@@ -94,8 +94,10 @@ exist.
    green run ([runbook](tester-image.md)).
 4. Tag that commit and push the tag with the pre-tag guard:
    `bash scripts/release/tag-release.sh vX.Y.Z-rc.N --push`. It refuses a tagger
-   other than the one in `scripts/release/release-tagger.json`, and after the push
-   it reads tagger and verification back from the forge
+   other than the one in `scripts/release/release-tagger.json`, and it refuses to
+   tag when `origin` pushes to anything but the repository it reads back
+   (`vidiko/pelorus`, or the one named with `--repo` or `GITHUB_REPOSITORY`).
+   After the push it reads tagger and verification back from the forge
    ([ADR-0266](../adr/0266-release-tag-identity.md)). When that last read fails,
    stop the release run and leave the tag as it is until you have decided what to
    do with it; the run's first job, `tag-identity`, refuses the same tag.

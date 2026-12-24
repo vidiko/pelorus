@@ -32,13 +32,14 @@ Usage: tag-release.sh vX.Y.Z[-rc.N] [--sha SHA] [--repo OWNER/NAME] [--runs-file
 Options:
   --sha SHA          Target commit SHA (default: origin/master after git fetch)
   --repo OWNER/NAME  GitHub repository (default: $GITHUB_REPOSITORY, else vidiko/pelorus);
-                     a fork must name itself, or --push reads the wrong one
+                     origin must push to it and nowhere else
   --runs-file FILE   Path to workflow runs JSON file (skips git fetch)
   --dry-run          Print tag command without creating the tag
   --push             Push the tag, then read its tagger and verification back
                      from the forge
   --forge-tag-file FILE
-                     Read the forge's tag object from FILE (self-tests; needs --push)
+                     Read the forge's tag object from FILE and accept any push
+                     destination (self-tests; needs --push)
   --self-test        Run internal regression and planted-defect test suite
   -h, --help         Show this help message
 EOF
@@ -243,12 +244,57 @@ self_test_failed_push() {
     echo "self-test PASS: failed push refused with its recovery"
 }
 
+# Only the push URLs count, and all of them. Reads the git configuration only.
+self_test_destination() {
+    local repo="$1/destination" name=vidiko/pelorus ok=1
+    local good="https://github.com/$name.git"
+    local other=https://github.com/fork/pelorus.git
+    git init -q "$repo"
+    git -C "$repo" remote add origin "$other"
+    git -C "$repo" remote set-url --push origin "$good"
+    (cd "$repo" && tag_identity destination --repo "$name") >/dev/null || ok=0
+    git -C "$repo" remote set-url --push --add origin "$other"
+    if (cd "$repo" && tag_identity destination --repo "$name") >/dev/null 2>&1; then ok=0; fi
+    git -C "$repo" remote set-url --push --delete origin "$good"
+    git -C "$repo" remote set-url origin "$good"
+    if (cd "$repo" && tag_identity destination --repo "$name") >/dev/null 2>&1; then ok=0; fi
+    if [ "$ok" -eq 0 ]; then
+        echo "self-test FAIL: push destination of origin" >&2
+        return 1
+    fi
+    echo "self-test PASS: every push URL of origin checked"
+}
+
+# The search asks the repository that receives the push, not the fetch side,
+# and a repository it cannot list is no proof that the tag is free.
+self_test_tag_search() {
+    local repo="$1/repo" push="$1/origin.git" fetch="$1/fetch.git" ok=1
+    git init -q --bare "$fetch"
+    git -C "$repo" remote set-url origin "$fetch"
+    git -C "$repo" remote set-url --push origin "$push"
+    (cd "$repo" && check_tag_exists v0.4.0-rc.1 "") || ok=0
+    git -C "$repo" push -q origin "HEAD:refs/tags/v0.4.0-rc.1"
+    if (cd "$repo" && check_tag_exists v0.4.0-rc.1 "") 2>/dev/null; then ok=0; fi
+    git -C "$repo" push -q origin :refs/tags/v0.4.0-rc.1
+    git -C "$repo" remote set-url --push origin "$1/missing.git"
+    if (cd "$repo" && check_tag_exists v0.4.0-rc.1 "") 2>/dev/null; then ok=0; fi
+    git -C "$repo" remote set-url --delete --push origin "$1/missing.git"
+    git -C "$repo" remote set-url origin "$push"
+    if [ "$ok" -eq 0 ]; then
+        echo "self-test FAIL: search for an existing tag" >&2
+        return 1
+    fi
+    echo "self-test PASS: existing tag searched at the push destination"
+}
+
 self_test_identity() {
     local tmp="$1" sha="$2" repo="$1/repo" failures=0
     local -a args=(v0.4.0-rc.1 --sha "$sha" --runs-file "$tmp/runs-green.json" --push)
     init_signing_fixture "$tmp" "$repo" || return 1
     write_forge_tag "$tmp/forge-good.json" "$sha" true
     write_forge_tag "$tmp/forge-bad.json" "$sha" false
+    self_test_destination "$tmp" || failures=$((failures + 1))
+    self_test_tag_search "$tmp" || failures=$((failures + 1))
     self_test_quoted_tagger "$tmp" || failures=$((failures + 1))
 
     GIT_COMMITTER_NAME=scratch GIT_COMMITTER_EMAIL=scratch@example.invalid \
@@ -269,6 +315,9 @@ self_test_identity() {
 
     run_planted_case "$repo" "--forge-tag-file without --push" "${args[@]:0:5}" --forge-tag-file "$tmp/forge-good.json" || failures=$((failures + 1))
     expect_tag_state "$tmp" "--forge-tag-file without --push" no no || failures=$((failures + 1))
+    # The fixture origin is no forge repository, so nothing may be tagged.
+    run_planted_case "$repo" "push to another repository" "${args[@]}" || failures=$((failures + 1))
+    expect_tag_state "$tmp" "push to another repository" no no || failures=$((failures + 1))
     self_test_failed_push "$tmp" "${args[@]}" --forge-tag-file "$tmp/forge-good.json" || failures=$((failures + 1))
 
     if (cd "$repo" && bash "$SCRIPT_PATH" "${args[@]}" --forge-tag-file "$tmp/forge-good.json" >"$tmp/push.out" 2>&1); then
@@ -312,7 +361,7 @@ self_test() {
         echo "tag-release: self-test FAILED ($failures failure(s))" >&2
         return 1
     fi
-    echo "tag-release: self-test passed (15 cases)"
+    echo "tag-release: self-test passed (18 cases)"
 }
 
 resolve_sha() {
@@ -338,13 +387,18 @@ check_tag_shape() {
 
 check_tag_exists() {
     local tag="$1"
-    local runs_file="$2"
+    local runs_file="$2" url listing
     if git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
         echo "error: tag '$tag' already exists locally" >&2
         return 1
     fi
-    if [ -z "$runs_file" ] && git remote get-url origin >/dev/null 2>&1; then
-        if [ -n "$(git ls-remote --tags origin "refs/tags/$tag" 2>/dev/null)" ]; then
+    # Ask where the push goes: origin may fetch from another repository.
+    if [ -z "$runs_file" ] && url="$(git remote get-url --push origin 2>/dev/null)"; then
+        if ! listing="$(git ls-remote --tags "$url" "refs/tags/$tag")"; then
+            echo "error: cannot list the tags of origin's push destination" >&2
+            return 1
+        fi
+        if [ -n "$listing" ]; then
             echo "error: tag '$tag' already exists on origin" >&2
             return 1
         fi
@@ -462,6 +516,8 @@ main() {
     check_tag_exists "$tag" "$runs_file"
     check_meson_version "$sha" "$tag"
     check_candidate_legs "$sha" "$repo" "$runs_file"
+    # The read-back proves nothing about a tag that went to another repository.
+    [ "$dry_run" -eq 1 ] || [ -n "$forge_tag_file" ] || tag_identity destination --repo "$repo"
     emit_tag "$tag" "$sha" "$dry_run"
     if [ "$push" -eq 1 ]; then
         push_tag "$tag" "$sha" "$repo" "$forge_tag_file"

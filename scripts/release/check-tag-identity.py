@@ -5,6 +5,7 @@
 
   check-tag-identity.py config
   check-tag-identity.py object TAG
+  check-tag-identity.py destination --repo OWNER/NAME
   check-tag-identity.py forge TAG --sha SHA (--repo OWNER/NAME | --tag-file FILE)
   check-tag-identity.py --self-test
 
@@ -14,6 +15,9 @@ replaces it with its own.
   config   the identity git would write into a new tag here is the declared one;
   object   the local TAG is an annotated tag by the declared tagger and
            `git verify-tag` accepts its signature;
+  destination
+           `git push origin` writes to OWNER/NAME on github.com and nowhere
+           else, so that `forge` reads the repository that received the tag;
   forge    the TAG on the forge points at SHA, names the declared tagger and
            the forge reports its signature as verified. --tag-file reads the
            tag object from a file instead (self-tests).
@@ -34,6 +38,12 @@ import time
 from pathlib import Path
 
 DECLARED = Path(__file__).with_name("release-tagger.json")
+FORGE_HOST = "github.com"
+PUSH_URL = re.compile(
+    r"(?:https://(?:[^/@#?\\]+@)?|ssh://git@|git@)"
+    + re.escape(FORGE_HOST)
+    + r"(?P<separator>[:/])(?P<repo>[^/:]+/[^/:]+?)(?:\.git)?/?"
+)
 IDENT = re.compile(r"(?P<name>.*) <(?P<email>[^<>]*)> \d+ [+-]\d{4}")
 # HISS-02: deadline per call and a bounded wait for a tag pushed a moment ago.
 CALL_TIMEOUT_S = 30
@@ -109,6 +119,19 @@ def forge_errors(
     return errors
 
 
+def destination_errors(urls: list[str], repo: str) -> list[str]:
+    """origin must push to exactly one URL, and that URL must name repo."""
+    if len(urls) != 1:
+        return [f"origin pushes to {len(urls)} URLs, expected one"]
+    match = PUSH_URL.fullmatch(urls[0])
+    # `git@host:path` separates with a colon, a URL with a scheme with a slash.
+    if match is None or (match["separator"] == ":") != urls[0].startswith("git@"):
+        return [f"origin does not push to a {FORGE_HOST} repository"]
+    if match["repo"].lower() != repo.lower():
+        return [f"origin pushes to {match['repo']}, the read-back asks {repo}"]
+    return []
+
+
 def run(*command: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # nosec B603 - git or gh argv, no shell  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit - git or gh argv, no shell
         command, check=False, capture_output=True, text=True, timeout=CALL_TIMEOUT_S
@@ -136,20 +159,28 @@ def check_object(tag: str, declared: tuple[str, str]) -> list[str]:
     return errors
 
 
+def check_destination(repo: str) -> list[str]:
+    done = run("git", "remote", "get-url", "--push", "--all", "origin")
+    if done.returncode != 0:
+        return [f"git names no push URL for origin: {done.stderr.strip()}"]
+    return destination_errors(done.stdout.splitlines(), repo)
+
+
 def fetch_forge_tag(repo: str, tag: str) -> object:
     """The forge's tag object, or OSError after a bounded number of attempts."""
+    forge_api = ("gh", "api", "--hostname", FORGE_HOST)
     problem = ""
     for attempt in range(FORGE_ATTEMPTS):
         if attempt:
             time.sleep(FORGE_PAUSE_S)
-        done = run("gh", "api", f"repos/{repo}/git/ref/tags/{tag}")
+        done = run(*forge_api, f"repos/{repo}/git/ref/tags/{tag}")
         if done.returncode == 0:
             target = json.loads(done.stdout)["object"]
             if target["type"] != "tag":
                 raise OSError(
                     f"{tag} is a lightweight tag on the forge, it has no signature"
                 )
-            done = run("gh", "api", f"repos/{repo}/git/tags/{target['sha']}")
+            done = run(*forge_api, f"repos/{repo}/git/tags/{target['sha']}")
             if done.returncode == 0:
                 return json.loads(done.stdout)
         problem = done.stderr.strip()
@@ -214,6 +245,36 @@ def _forge_failures(declared: tuple[str, str]) -> list[str]:
     return failures
 
 
+def _destination_failures() -> list[str]:
+    repo = "vidiko/pelorus"
+    cases = [
+        ("https", [f"https://github.com/{repo}.git"], False),
+        ("https without .git", [f"https://github.com/{repo.capitalize()}"], False),
+        ("https with a user", [f"https://x@github.com/{repo}.git"], False),
+        ("scp form", ["git@github.com:vidiko/pelorus.git"], False),
+        ("ssh", [f"ssh://git@github.com/{repo}.git"], False),
+        ("no URL", [], True),
+        ("two URLs", [f"https://github.com/{repo}.git"] * 2, True),
+        ("another owner", ["https://github.com/fork/pelorus.git"], True),
+        ("another name", [f"https://github.com/{repo}2.git"], True),
+        ("another host", ["https://example.com/vidiko/pelorus.git"], True),
+        (
+            "the host as a user",
+            ["https://github.com@example.com/vidiko/pelorus.git"],
+            True,
+        ),
+        ("a fragment", [f"https://example.com#@github.com/{repo}"], True),
+        ("a longer path", ["https://github.com/a/vidiko/pelorus.git"], True),
+        ("a colon in https", ["https://github.com:vidiko/pelorus.git"], True),
+        ("a local path", ["/srv/vidiko/pelorus.git"], True),
+    ]
+    return [
+        f"tag identity: push URL case {label} was {'accepted' if refused else 'refused'}"
+        for label, urls, refused in cases
+        if bool(destination_errors(urls, repo)) != refused
+    ]
+
+
 def _declared_failures() -> list[str]:
     good = {"schema": 1, "name": "n", "email": "e"}
     failures = []
@@ -234,7 +295,10 @@ def _declared_failures() -> list[str]:
 
 def self_test(declared: tuple[str, str]) -> list[str]:
     return (
-        _identity_failures(declared) + _forge_failures(declared) + _declared_failures()
+        _identity_failures(declared)
+        + _forge_failures(declared)
+        + _destination_failures()
+        + _declared_failures()
     )
 
 
@@ -244,6 +308,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     modes = parser.add_subparsers(dest="mode")
     modes.add_parser("config")
     modes.add_parser("object").add_argument("tag")
+    modes.add_parser("destination").add_argument("--repo", required=True)
     forge = modes.add_parser("forge")
     forge.add_argument("tag")
     forge.add_argument("--sha", required=True)
@@ -252,7 +317,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     source.add_argument("--tag-file")
     args = parser.parse_args(argv)
     if not args.self_test and args.mode is None:
-        parser.error("name a mode: config, object or forge")
+        parser.error("name a mode: config, object, destination or forge")
     return args
 
 
@@ -263,6 +328,8 @@ def check(args: argparse.Namespace, declared: tuple[str, str]) -> list[str]:
         return check_config(declared)
     if args.mode == "object":
         return check_object(args.tag, declared)
+    if args.mode == "destination":
+        return check_destination(args.repo)
     if args.tag_file:
         doc = json.loads(Path(args.tag_file).read_text(encoding="utf-8"))
     else:
