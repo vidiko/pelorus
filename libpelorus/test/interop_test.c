@@ -54,13 +54,19 @@
 
 static int g_fail;
 
-#define CHECK(cond)                                                                                \
-    do {                                                                                           \
-        if (!(cond)) {                                                                             \
-            (void)fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                  \
-            g_fail++;                                                                              \
-        }                                                                                          \
-    } while (0)
+/* Records the result of one CHECK. It is a function, so a CHECK adds no
+ * branch to the test it stands in: clang-tidy readability-function-size counts
+ * the branches a macro expands to, and vmafx lints its copy of this file with a
+ * lower limit than Pelorus does. */
+static void record_check(int passed, int line, const char *expr)
+{
+    if (!passed) {
+        (void)fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, line, expr);
+        g_fail++;
+    }
+}
+
+#define CHECK(cond) record_check((cond) != 0, __LINE__, #cond)
 
 /* Record an unconditional failure with a message (no string literal as a condition). */
 #define FAIL(msg)                                                                                  \
@@ -387,12 +393,14 @@ static int fixture_equals(const char *path, const char *expected)
 /* 1 when the path exists (checked by opening it, so a link is followed). */
 static int fixture_path_exists(const char *path)
 {
+    int closed;
     FILE *fp = fixture_open_read(path);
 
     if (fp == NULL) {
         return 0;
     }
-    CHECK(fclose(fp) == 0);
+    closed = fclose(fp);
+    CHECK(closed == 0);
     return 1;
 }
 
