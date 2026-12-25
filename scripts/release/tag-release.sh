@@ -15,9 +15,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 
-# The self-test puts this file into the bare repository it creates, and names
-# that repository to the runs it starts in PELORUS_SELF_TEST_ORIGIN.
-FIXTURE_MARK=pelorus-self-test-origin
 SELF_TEST_TMP=""
 cleanup() {
     if [ -n "${SELF_TEST_TMP:-}" ] && [ -d "${SELF_TEST_TMP:-}" ]; then
@@ -29,7 +26,7 @@ trap cleanup EXIT
 usage() {
     cat <<'EOF'
 Usage: tag-release.sh vX.Y.Z[-rc.N] [--sha SHA] [--repo OWNER/NAME] [--runs-file FILE]
-                      [--dry-run | --push [--forge-tag-file FILE]]
+                      [--dry-run | --push]
        tag-release.sh --self-test
 
 Options:
@@ -40,9 +37,6 @@ Options:
   --dry-run          Print tag command without creating the tag
   --push             Push the tag, then read its tagger and verification back
                      from the forge
-  --forge-tag-file FILE
-                     Read the forge's tag object from FILE (self-tests; needs
-                     --push and the origin that --self-test creates)
   --self-test        Run internal regression and planted-defect test suite
   -h, --help         Show this help message
 EOF
@@ -76,9 +70,40 @@ declared_field() {
         "$SCRIPT_DIR/release-tagger.json" "$1"
 }
 
-# Origin is a bare fixture.
+# The self-test runs the same push and read-back as a release, so no option or
+# variable of this script swaps the forge. Only the programs git and gh start are
+# stubs: ssh reaches the bare fixture instead of github.com, and gh shows a tag
+# once that fixture holds it. No repository fixture/name is ours, so a run that
+# missed the stubs would still find nothing to push to.
+write_forge_stubs() {
+    local tmp="$1" bin="$1/forge-bin"
+    mkdir "$bin"
+    cat >"$bin/ssh-stub" <<EOF
+#!/bin/sh
+[ "\$1" = git@github.com ] || exit 1
+case "\$2" in
+"git-receive-pack 'fixture/name.git'") exec git receive-pack "$tmp/origin.git" ;;
+"git-upload-pack 'fixture/name.git'") exec git upload-pack "$tmp/origin.git" ;;
+esac
+exit 1
+EOF
+    cat >"$bin/gh" <<EOF
+#!/bin/sh
+sha="\$(git --git-dir="$tmp/origin.git" rev-parse -q --verify refs/tags/v0.4.0-rc.1)" || exit 1
+case "\$*" in
+"api --hostname github.com repos/fixture/name/git/ref/tags/v0.4.0-rc.1")
+    printf '{"object": {"type": "tag", "sha": "%s"}}' "\$sha" ;;
+"api --hostname github.com repos/fixture/name/git/tags/\$sha") cat "$tmp/forge.json" ;;
+*) exit 1 ;;
+esac
+EOF
+    chmod +x "$bin/ssh-stub" "$bin/gh"
+    export PATH="$bin:$PATH" GIT_SSH_COMMAND="'$bin/ssh-stub'" GIT_SSH_VARIANT=simple
+}
+
+# Origin is a bare fixture behind the stubs.
 init_fixture_repo() {
-    local repo="$1" origin="$2"
+    local repo="$1" bare="$2"
     mkdir -p "$repo"
     git -C "$repo" init -q
     git -C "$repo" config commit.gpgSign false
@@ -103,9 +128,8 @@ project(
 EOF
     git -C "$repo" commit -q -am "mismatch commit"
 
-    git init -q --bare "$origin"
-    : >"$origin/$FIXTURE_MARK"
-    git -C "$repo" remote add origin "$origin"
+    git init -q --bare "$bare"
+    git -C "$repo" remote add origin git@github.com:fixture/name.git
 }
 
 write_fixture_runs() {
@@ -249,6 +273,44 @@ self_test_failed_push() {
     echo "self-test PASS: failed push refused with its recovery"
 }
 
+# Nothing may be tagged unless origin pushes to the named forge repository and
+# nowhere else. A local repository never counts, not even the fixture itself.
+self_test_refused_push() {
+    local tmp="$1" repo="$1/repo" own=git@github.com:fixture/name.git failures=0
+    shift
+    run_planted_case "$repo" "push to another repository" "$@" --repo fixture/other || failures=$((failures + 1))
+    git -C "$repo" remote set-url --push origin "$tmp/origin.git"
+    run_planted_case "$repo" "push to a local repository" "$@" || failures=$((failures + 1))
+    # The first URL is the right one. Nothing listens on the second.
+    git -C "$repo" remote set-url --push origin "$own"
+    git -C "$repo" remote set-url --push --add origin https://forge.invalid/a/b.git
+    run_planted_case "$repo" "second push URL" "$@" || failures=$((failures + 1))
+    git -C "$repo" config --unset-all remote.origin.pushurl
+    expect_tag_state "$tmp" "refused push" no no || failures=$((failures + 1))
+    [ "$failures" -eq 0 ]
+}
+
+# A tag that reaches the push destination after the checks stops the push. The
+# signing program runs between the two, so the case plants the tag from there.
+self_test_late_candidate() {
+    local tmp="$1" repo="$1/repo" bare="$1/origin.git" ok=1 commit
+    shift
+    commit="$(git -C "$repo" rev-parse HEAD~1)"
+    cat >"$tmp/late-stub" <<EOF
+#!/bin/sh
+git --git-dir="$bare" update-ref refs/tags/v0.4.0-rc.9 $commit
+exec "$tmp/gpg-stub" "\$@"
+EOF
+    chmod +x "$tmp/late-stub"
+    git -C "$repo" config gpg.program "$tmp/late-stub"
+    run_planted_case "$repo" "candidate pushed during the run" "$@" || ok=0
+    git -C "$bare" rev-parse -q --verify refs/tags/v0.4.0-rc.9 >/dev/null || ok=0
+    expect_tag_state "$tmp" "candidate pushed during the run" no no || ok=0
+    git -C "$bare" update-ref -d refs/tags/v0.4.0-rc.9
+    git -C "$repo" config gpg.program "$tmp/gpg-stub"
+    [ "$ok" -eq 1 ]
+}
+
 # Only the push URLs count, and all of them. Reads the git configuration only.
 self_test_destination() {
     local repo="$1/destination" name=vidiko/pelorus ok=1
@@ -268,30 +330,6 @@ self_test_destination() {
         return 1
     fi
     echo "self-test PASS: every push URL of origin checked"
-}
-
-# Each part of the rule is planted alone: no self-test running, a marked
-# repository of someone else, the named one without its mark, and two push URLs.
-self_test_local_destination() {
-    local repo="$1/local-destination" own="$PELORUS_SELF_TEST_ORIGIN" ok=1
-    git init -q "$repo"
-    git -C "$repo" remote add origin "$own"
-    (cd "$repo" && local_destination) || ok=0
-    if (cd "$repo" && unset PELORUS_SELF_TEST_ORIGIN && local_destination) 2>/dev/null; then ok=0; fi
-    git -C "$repo" remote set-url --push origin "$own"
-    git -C "$repo" remote set-url --push --add origin "$own"
-    if (cd "$repo" && local_destination) 2>/dev/null; then ok=0; fi
-    git init -q --bare "$1/other.git"
-    git -C "$repo" config --unset-all remote.origin.pushurl
-    git -C "$repo" remote set-url origin "$1/other.git"
-    if (cd "$repo" && PELORUS_SELF_TEST_ORIGIN="$1/other.git" && local_destination) 2>/dev/null; then ok=0; fi
-    : >"$1/other.git/$FIXTURE_MARK"
-    if (cd "$repo" && local_destination) 2>/dev/null; then ok=0; fi
-    if [ "$ok" -eq 0 ]; then
-        echo "self-test FAIL: local push destination" >&2
-        return 1
-    fi
-    echo "self-test PASS: a tag file needs the push destination of the self-test"
 }
 
 # Put a declaration into a new commit of the fixture and print the commit.
@@ -350,7 +388,8 @@ tag_is_free() {
 # The search asks the repository that receives the push, not the fetch side,
 # and a repository it cannot list is no proof that the tag is free.
 self_test_tag_search() {
-    local repo="$1/repo" push="$1/origin.git" fetch="$1/fetch.git" ok=1
+    local repo="$1/repo" push="$1/origin.git" fetch="$1/fetch.git" ok=1 own
+    own="$(git -C "$repo" remote get-url origin)"
     git init -q --bare "$fetch"
     git -C "$repo" remote set-url origin "$fetch"
     git -C "$repo" remote set-url --push origin "$push"
@@ -369,7 +408,7 @@ self_test_tag_search() {
     if (cd "$repo" && tag_is_free v0.4.0-rc.1) 2>/dev/null; then ok=0; fi
     git -C "$repo" config --remove-section "url.$fetch"
     git -C "$repo" config --remove-section "url.$push"
-    git -C "$repo" remote set-url origin "$push"
+    git -C "$repo" remote set-url origin "$own"
     if [ "$ok" -eq 0 ]; then
         echo "self-test FAIL: search for an existing tag" >&2
         return 1
@@ -411,6 +450,8 @@ EOF
     if shape_with_forge "$repo" "$bin" v0.4.0; then ok=0; fi
     rm "$bin/releases.json"
     if shape_with_forge "$repo" "$bin" v0.4.0; then ok=0; fi
+    # v0.3.0 needs no candidate, so an unreadable list does not stop it.
+    shape_with_forge "$repo" "$bin" v0.3.0 || ok=0
     if [ "$ok" -eq 0 ]; then
         echo "self-test FAIL: final release without a published candidate" >&2
         return 1
@@ -436,45 +477,36 @@ self_test_failed_fetch() {
 
 self_test_identity() {
     local tmp="$1" sha="$2" repo="$1/repo" failures=0
-    local -a args=(v0.4.0-rc.1 --sha "$sha" --runs-file "$tmp/runs-green.json" --push)
+    local -a args=(v0.4.0-rc.1 --sha "$sha" --runs-file "$tmp/runs-green.json" --repo fixture/name --push)
     init_signing_fixture "$tmp" "$repo" || return 1
-    write_forge_tag "$tmp/forge-good.json" "$sha" true
-    write_forge_tag "$tmp/forge-bad.json" "$sha" false
+    write_forge_tag "$tmp/forge.json" "$sha" true
     self_test_destination "$tmp" || failures=$((failures + 1))
-    self_test_local_destination "$tmp" || failures=$((failures + 1))
     self_test_tag_search "$tmp" || failures=$((failures + 1))
     self_test_quoted_tagger "$tmp" || failures=$((failures + 1))
 
     GIT_COMMITTER_NAME=scratch GIT_COMMITTER_EMAIL=scratch@example.invalid \
-        run_planted_case "$repo" "wrong tagger" "${args[@]}" --forge-tag-file "$tmp/forge-good.json" || failures=$((failures + 1))
+        run_planted_case "$repo" "wrong tagger" "${args[@]}" || failures=$((failures + 1))
     expect_tag_state "$tmp" "wrong tagger" no no || failures=$((failures + 1))
     GIT_COMMITTER_NAME=scratch GIT_COMMITTER_EMAIL=scratch@example.invalid \
-        run_planted_case "$repo" "wrong tagger in --dry-run" "${args[@]:0:5}" --dry-run || failures=$((failures + 1))
+        run_planted_case "$repo" "wrong tagger in --dry-run" "${args[@]:0:7}" --dry-run || failures=$((failures + 1))
 
     rm "$tmp/trusted"
-    run_planted_case "$repo" "signature of an unknown key" "${args[@]}" --forge-tag-file "$tmp/forge-good.json" || failures=$((failures + 1))
+    run_planted_case "$repo" "signature of an unknown key" "${args[@]}" || failures=$((failures + 1))
     expect_tag_state "$tmp" "signature of an unknown key" no no || failures=$((failures + 1))
     : >"$tmp/trusted"
 
-    run_planted_case "$repo" "tag the forge reads as unverified" "${args[@]}" --forge-tag-file "$tmp/forge-bad.json" || failures=$((failures + 1))
+    write_forge_tag "$tmp/forge.json" "$sha" false
+    run_planted_case "$repo" "tag the forge reads as unverified" "${args[@]}" || failures=$((failures + 1))
     expect_tag_state "$tmp" "tag the forge reads as unverified" yes yes || failures=$((failures + 1))
     git -C "$repo" push -q origin :refs/tags/v0.4.0-rc.1
     git -C "$repo" tag -d v0.4.0-rc.1 >/dev/null
+    write_forge_tag "$tmp/forge.json" "$sha" true
 
-    run_planted_case "$repo" "--forge-tag-file without --push" "${args[@]:0:5}" --forge-tag-file "$tmp/forge-good.json" || failures=$((failures + 1))
-    expect_tag_state "$tmp" "--forge-tag-file without --push" no no || failures=$((failures + 1))
-    # The fixture origin is no forge repository, so nothing may be tagged.
-    run_planted_case "$repo" "push to another repository" "${args[@]}" || failures=$((failures + 1))
-    expect_tag_state "$tmp" "push to another repository" no no || failures=$((failures + 1))
-    # Both URLs count: the first one is the local fixture. Nothing listens on the second.
-    git -C "$repo" remote set-url --push origin "$tmp/origin.git"
-    git -C "$repo" remote set-url --push --add origin https://forge.invalid/a/b.git
-    run_planted_case "$repo" "tag file with a remote push URL" "${args[@]}" --forge-tag-file "$tmp/forge-good.json" || failures=$((failures + 1))
-    expect_tag_state "$tmp" "tag file with a remote push URL" no no || failures=$((failures + 1))
-    git -C "$repo" config --unset-all remote.origin.pushurl
-    self_test_failed_push "$tmp" "${args[@]}" --forge-tag-file "$tmp/forge-good.json" || failures=$((failures + 1))
+    self_test_refused_push "$tmp" "${args[@]}" || failures=$((failures + 1))
+    self_test_late_candidate "$tmp" "${args[@]}" || failures=$((failures + 1))
+    self_test_failed_push "$tmp" "${args[@]}" || failures=$((failures + 1))
 
-    if (cd "$repo" && bash "$SCRIPT_PATH" "${args[@]}" --forge-tag-file "$tmp/forge-good.json" >"$tmp/push.out" 2>&1); then
+    if (cd "$repo" && bash "$SCRIPT_PATH" "${args[@]}" >"$tmp/push.out" 2>&1); then
         echo "self-test PASS: declared tagger tagged and pushed"
     else
         cat "$tmp/push.out" >&2
@@ -490,8 +522,8 @@ self_test() {
     SELF_TEST_TMP="$(mktemp -d)"
     local tmp="$SELF_TEST_TMP"
     local repo="$tmp/repo"
-    export PELORUS_SELF_TEST_ORIGIN="$tmp/origin.git"
-    init_fixture_repo "$repo" "$PELORUS_SELF_TEST_ORIGIN"
+    write_forge_stubs "$tmp"
+    init_fixture_repo "$repo" "$tmp/origin.git"
 
     local commit_rc1 commit_mismatch failures=0
     commit_rc1="$(git -C "$repo" rev-parse HEAD~1)"
@@ -557,17 +589,18 @@ destination_tags() {
     cut -d/ -f3- <<<"$listing"
 }
 
-# Only a final vX.Y.0 follows a candidate, so only that asks the forge which
-# candidates were published.
+# Only a final vX.Y.0 can need a published candidate, so only that asks the forge.
+# Which versions do need one is the rule of verify-release.py: without the list
+# it refuses those and accepts the others.
 check_tag_shape() {
     local tag="$1" repo="$2" tags="$3" releases
     local -a args=(tag "$tag")
     if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.0$ ]]; then
-        if ! releases="$(gh api --hostname github.com --paginate --slurp "repos/$repo/releases?per_page=100")"; then
-            echo "error: cannot list the releases of $repo" >&2
-            return 1
+        if releases="$(gh api --hostname github.com --paginate --slurp "repos/$repo/releases?per_page=100")"; then
+            args+=(--releases-file /dev/stdin)
+        else
+            echo "warning: cannot list the releases of $repo" >&2
         fi
-        args+=(--releases-file /dev/stdin)
     fi
     if ! python3 -I "$SCRIPT_DIR/verify-release.py" "${args[@]}" --tags-file <(printf '%s\n' "$tags") \
         <<<"${releases:-}" >/dev/null; then
@@ -627,17 +660,6 @@ check_candidate_legs() {
     fi
 }
 
-# A tag file stands in for the forge, so the push may only reach the one
-# repository that the self-test created. A local repository can be a real one.
-local_destination() {
-    local url
-    url="$(git remote get-url --push --all origin)" || return 1
-    if [[ "$url" != "${PELORUS_SELF_TEST_ORIGIN:-}" || ! -f "$url/$FIXTURE_MARK" ]]; then
-        echo "error: --forge-tag-file is for the self-test and needs the origin it creates" >&2
-        return 1
-    fi
-}
-
 tag_identity() {
     python3 -I "$SCRIPT_DIR/check-tag-identity.py" "$@"
 }
@@ -662,16 +684,22 @@ emit_tag() {
     fi
 }
 
+# The checks read the tags once. A candidate pushed since then would leave a
+# refused final tag in public; the release build stays the backstop for one that
+# arrives during the push itself.
 push_tag() {
-    local tag="$1" sha="$2" repo="$3" forge_tag_file="$4"
-    local -a source=(--repo "$repo")
-    [ -z "$forge_tag_file" ] || source=(--tag-file "$forge_tag_file")
+    local tag="$1" sha="$2" repo="$3" checked="$4" now
+    if ! now="$(destination_tags)" || [ "$now" != "$checked" ]; then
+        echo "error: the tags of origin's push destination changed or cannot be read; run this script again" >&2
+        git tag -d "$tag"
+        return 1
+    fi
     if ! git push origin "refs/tags/$tag"; then
         echo "error: the push failed; check that origin does not hold '$tag'" >&2
         echo "Then delete the local tag (git tag -d $tag) and run this script again, so that the pushed tag is read back" >&2
         return 1
     fi
-    if ! tag_identity forge "$tag" --sha "$sha" "${source[@]}"; then
+    if ! tag_identity forge "$tag" --sha "$sha" --repo "$repo"; then
         echo "error: the pushed tag '$tag' is not verified; stop its release run, do not move the tag" >&2
         return 1
     fi
@@ -679,7 +707,7 @@ push_tag() {
 
 main() {
     local tag="" sha="" repo="${GITHUB_REPOSITORY:-vidiko/pelorus}" runs_file="" tags dry_run=0 self_test_mode=0
-    local push=0 forge_tag_file=""
+    local push=0
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -687,7 +715,6 @@ main() {
             --sha) [ $# -ge 2 ] || { echo "error: --sha requires an argument" >&2; exit 2; }; sha="$2"; shift 2 ;;
             --repo) [ $# -ge 2 ] || { echo "error: --repo requires an argument" >&2; exit 2; }; repo="$2"; shift 2 ;;
             --runs-file) [ $# -ge 2 ] || { echo "error: --runs-file requires an argument" >&2; exit 2; }; runs_file="$2"; shift 2 ;;
-            --forge-tag-file) [ $# -ge 2 ] || { echo "error: --forge-tag-file requires an argument" >&2; exit 2; }; forge_tag_file="$2"; shift 2 ;;
             --dry-run) dry_run=1; shift ;;
             --push) push=1; shift ;;
             -h|--help) usage; exit 0 ;;
@@ -703,7 +730,6 @@ main() {
     [ "$self_test_mode" -eq 1 ] && { self_test; return $?; }
     [ -z "$tag" ] && { echo "error: missing required tag argument" >&2; usage >&2; exit 2; }
     [ "$dry_run$push" = 11 ] && { echo "error: --dry-run and --push exclude each other" >&2; exit 2; }
-    [ -n "$forge_tag_file" ] && [ "$push" -eq 0 ] && { echo "error: --forge-tag-file needs --push" >&2; exit 2; }
 
     sha="$(resolve_sha "$sha" "$runs_file")"
     tags="$(destination_tags)"
@@ -712,15 +738,13 @@ main() {
     check_meson_version "$sha" "$tag"
     check_candidate_legs "$sha" "$repo" "$runs_file"
     # The read-back proves nothing about a tag that went to another repository.
-    if [ -n "$forge_tag_file" ]; then
-        local_destination
-    elif [ "$dry_run" -eq 0 ]; then
+    if [ "$dry_run" -eq 0 ]; then
         tag_identity destination --repo "$repo"
     fi
     tag_identity declaration --sha "$sha"
     emit_tag "$tag" "$sha" "$dry_run"
     if [ "$push" -eq 1 ]; then
-        push_tag "$tag" "$sha" "$repo" "$forge_tag_file"
+        push_tag "$tag" "$sha" "$repo" "$tags"
     elif [ "$dry_run" -eq 0 ]; then
         echo "Push it with: git push origin refs/tags/$tag"
         echo "Then run: python3 -I scripts/release/check-tag-identity.py forge $tag --sha $sha --repo $repo"

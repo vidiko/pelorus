@@ -7,7 +7,7 @@
   check-tag-identity.py object TAG
   check-tag-identity.py declaration --sha SHA
   check-tag-identity.py destination --repo OWNER/NAME
-  check-tag-identity.py forge TAG --sha SHA (--repo OWNER/NAME | --tag-file FILE)
+  check-tag-identity.py forge TAG --sha SHA --repo OWNER/NAME
   check-tag-identity.py --self-test
 
 The declared identity lives in scripts/release/release-tagger.json; a fork
@@ -24,8 +24,7 @@ replaces it with its own.
            `git push origin` writes to OWNER/NAME on github.com and nowhere
            else, so that `forge` reads the repository that received the tag;
   forge    the TAG on the forge points at SHA, names the declared tagger and
-           the forge reports its signature as verified. --tag-file reads the
-           tag object from a file instead (self-tests).
+           the forge reports its signature as verified.
 
 A good signature alone is not enough: the key signs whatever tagger the git
 configuration names, and the forge then reports the tag as unverified.
@@ -346,9 +345,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     forge = modes.add_parser("forge")
     forge.add_argument("tag")
     forge.add_argument("--sha", required=True)
-    source = forge.add_mutually_exclusive_group(required=True)
-    source.add_argument("--repo")
-    source.add_argument("--tag-file")
+    forge.add_argument("--repo", required=True)
     args = parser.parse_args(argv)
     if not args.self_test and args.mode is None:
         parser.error("name a mode: config, object, declaration, destination or forge")
@@ -366,10 +363,7 @@ def check(args: argparse.Namespace, declared: tuple[str, str]) -> list[str]:
         return check_declaration(args.sha, declared)
     if args.mode == "destination":
         return check_destination(args.repo)
-    if args.tag_file:
-        doc = json.loads(Path(args.tag_file).read_text(encoding="utf-8"))
-    else:
-        doc = fetch_forge_tag(args.repo, args.tag)
+    doc = fetch_forge_tag(args.repo, args.tag)
     return forge_errors(doc, args.tag, args.sha, declared)
 
 
