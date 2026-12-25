@@ -270,7 +270,8 @@ self_test_failed_push() {
 
     printf '#!/bin/sh\n: >"%s"\nexit 1\n' "$tmp/unreadable" >"$hook"
     if (cd "$repo" && bash "$SCRIPT_PATH" "$@" >"$tmp/failed-push.out" 2>&1) ||
-        ! grep -qF 'check-tag-identity.py forge v0.4.0-rc.1 --sha' "$tmp/failed-push.out"; then
+        ! grep -qF 'check-tag-identity.py forge v0.4.0-rc.1 --sha' "$tmp/failed-push.out" ||
+        ! grep -qF 'git tag -d v0.4.0-rc.1' "$tmp/failed-push.out"; then
         echo "self-test FAIL: failed push with an unreadable origin" >&2
         failures=$((failures + 1))
     fi
@@ -291,7 +292,8 @@ self_test_lost_answer() {
     run_planted_case "$repo" "stored tag of a failed push reads as unverified" "$@" || failures=$((failures + 1))
     drop_fixture_tag "$repo" || failures=$((failures + 1))
     write_forge_tag "$tmp/forge.json" "$sha" true
-    if ! (cd "$repo" && bash "$SCRIPT_PATH" "$@" >"$tmp/lost-answer.out" 2>&1); then
+    if ! (cd "$repo" && bash "$SCRIPT_PATH" "$@" >"$tmp/lost-answer.out" 2>&1) ||
+        ! grep -qF 'the push reported a failure' "$tmp/lost-answer.out"; then
         cat "$tmp/lost-answer.out" >&2
         echo "self-test FAIL: stored tag of a failed push was refused" >&2
         failures=$((failures + 1))
@@ -301,6 +303,22 @@ self_test_lost_answer() {
     drop_fixture_tag "$repo" || failures=$((failures + 1))
     [ "$failures" -eq 0 ] || return 1
     echo "self-test PASS: stored tag of a failed push read back"
+}
+
+# A tag of that name on origin that is not the local one is somebody else's.
+self_test_foreign_tag() {
+    local tmp="$1" repo="$1/repo" sha="$2" ok=1
+    git -C "$repo" push -q origin "$sha:refs/tags/v0.4.0-rc.1"
+    git -C "$repo" tag -a -m fixture v0.4.0-rc.1 "$sha"
+    if (cd "$repo" && after_failed_push v0.4.0-rc.1 "$sha" fixture/name) >"$tmp/foreign.out" 2>&1; then ok=0; fi
+    grep -qF 'origin holds another' "$tmp/foreign.out" || ok=0
+    expect_tag_state "$tmp" "foreign tag on origin" no yes || ok=0
+    git -C "$repo" push -q origin :refs/tags/v0.4.0-rc.1
+    if [ "$ok" -eq 0 ]; then
+        echo "self-test FAIL: foreign tag on origin after a failed push" >&2
+        return 1
+    fi
+    echo "self-test PASS: foreign tag on origin is not read back as ours"
 }
 
 drop_fixture_tag() {
@@ -543,6 +561,7 @@ self_test_identity() {
     self_test_late_candidate "$tmp" "${args[@]}" || failures=$((failures + 1))
     self_test_failed_push "$tmp" "${args[@]}" || failures=$((failures + 1))
     self_test_lost_answer "$tmp" "$sha" "${args[@]}" || failures=$((failures + 1))
+    self_test_foreign_tag "$tmp" "$sha" || failures=$((failures + 1))
 
     if (cd "$repo" && bash "$SCRIPT_PATH" "${args[@]}" >"$tmp/push.out" 2>&1); then
         echo "self-test PASS: declared tagger tagged and pushed"
@@ -589,7 +608,7 @@ self_test() {
         echo "tag-release: self-test FAILED ($failures failure(s))" >&2
         return 1
     fi
-    echo "tag-release: self-test passed (27 cases)"
+    echo "tag-release: self-test passed (28 cases)"
 }
 
 resolve_sha() {
@@ -608,8 +627,8 @@ resolve_sha() {
 # The release build judges a tag by the tags of the repository that receives the
 # push, so this script does too: local tags can be stale, and origin may fetch
 # from another repository.
-destination_tags() {
-    local url listing
+destination_refs() {
+    local url
     if ! url="$(git remote get-url --push origin)"; then
         echo "error: origin has no push destination to read the tags from" >&2
         return 1
@@ -620,10 +639,15 @@ destination_tags() {
         echo "error: an insteadOf rule sends the tag search away from origin's push destination; remove the rule" >&2
         return 1
     fi
-    if ! listing="$(git ls-remote --tags --refs "$url")"; then
+    if ! git ls-remote --tags --refs "$url"; then
         echo "error: cannot list the tags of origin's push destination" >&2
         return 1
     fi
+}
+
+destination_tags() {
+    local listing
+    listing="$(destination_refs)" || return 1
     cut -d/ -f3- <<<"$listing"
 }
 
@@ -723,17 +747,22 @@ emit_tag() {
 }
 
 # Origin can store a tag although git reports a failed push, for example when the
-# connection breaks before the answer. Succeeds when origin holds the tag.
+# connection breaks before the answer. Succeeds when origin holds this very tag.
 after_failed_push() {
-    local tag="$1" sha="$2" repo="$3" now
-    if ! now="$(destination_tags)"; then
+    local tag="$1" sha="$2" repo="$3" now object
+    object="$(git rev-parse "refs/tags/$tag")" || return 1
+    if ! now="$(destination_refs)"; then
         echo "error: the push failed and origin cannot be read. Look for '$tag' there before anything else:" >&2
-        echo "  origin holds it: do not move it, run python3 -I scripts/release/check-tag-identity.py forge $tag --sha $sha --repo $repo" >&2
+        echo "  origin holds it: do not move it, run python3 -I $SCRIPT_DIR/check-tag-identity.py forge $tag --sha $sha --repo $repo" >&2
         echo "  origin does not hold it: run git tag -d $tag, then this script again" >&2
         return 1
     fi
-    if ! grep -qxF -- "$tag" <<<"$now"; then
-        echo "error: the push failed and origin does not hold '$tag'; run this script again" >&2
+    if ! grep -qxF -- "$object"$'\t'"refs/tags/$tag" <<<"$now"; then
+        if cut -f2 <<<"$now" | grep -xF -- "refs/tags/$tag" >/dev/null; then
+            echo "error: the push failed and origin holds another '$tag'; do not move it, find out who pushed it" >&2
+        else
+            echo "error: the push failed and origin does not hold '$tag'; run this script again" >&2
+        fi
         git tag -d "$tag"
         return 1
     fi
@@ -801,7 +830,7 @@ main() {
         push_tag "$tag" "$sha" "$repo" "$tags"
     elif [ "$dry_run" -eq 0 ]; then
         echo "Push it with: git push origin refs/tags/$tag"
-        echo "Then run: python3 -I scripts/release/check-tag-identity.py forge $tag --sha $sha --repo $repo"
+        echo "Then run: python3 -I $SCRIPT_DIR/check-tag-identity.py forge $tag --sha $sha --repo $repo"
     fi
 }
 

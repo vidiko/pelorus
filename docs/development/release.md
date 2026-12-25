@@ -95,7 +95,9 @@ exist.
 3. Merge. Dispatch `Tester publish` from the default branch with an empty `ref`
    (the commit must be the merge commit), wait for the environment approval and a
    green run ([runbook](tester-image.md)).
-4. Tag that commit and push the tag with the pre-tag guard:
+4. Check out that commit: with the repository's hooks installed, Git refuses to
+   push a tag on any commit but the checked-out one. Tag it and push the tag with
+   the pre-tag guard:
    `bash scripts/release/tag-release.sh vX.Y.Z-rc.N --push`. It refuses a tagger
    other than the one in `scripts/release/release-tagger.json`, and it refuses to
    tag when `origin` pushes to anything but the repository it reads back
@@ -171,8 +173,12 @@ request with signed commits and the required checks.
 3. Dispatch `Tester publish` **from master** with `ref` set to the full 40-hex
    SHA of the patch-branch tip; a branch name or short SHA is refused, so the
    run name names the commit.
-4. From a master checkout, tag and push with
-   `bash scripts/release/tag-release.sh --sha <full sha> vX.Y.Z+1 --push`;
+4. Tag and push with the script of a master checkout, but run it inside a second
+   checkout of the commit to tag: with the repository's hooks installed, Git
+   refuses to push a tag on any commit but the checked-out one. From the master
+   checkout, `git worktree add --detach ../pelorus-lts <full sha>` and
+   `cd ../pelorus-lts` lead there. Then run
+   `bash <master checkout>/scripts/release/tag-release.sh --sha <full sha> vX.Y.Z+1 --push`;
    `release.yml` runs CI on the tag and builds the release. The workflow file comes
    from the tagged commit, so a patch branch cut before ADR-0266 runs without the
    `tag-identity` job: the read-back of `--push` is then the only check of the
