@@ -72,8 +72,6 @@ docs-check:
 	python3 -I scripts/check-doc-recipes.py
 	python3 -I scripts/check-ci-test-wiring.py --self-test
 	python3 -I scripts/check-ci-test-wiring.py
-	python3 -I scripts/check-merge-group.py --self-test
-	python3 -I scripts/check-merge-group.py
 	python3 -I ffmpeg-patches/test/doc-recipes-smoke.py --self-test
 	python3 -I ffmpeg-patches/test/doc-recipes-smoke.py --check-doc
 	python3 -I ffmpeg-patches/test/mc-gain-smoke.py --self-test

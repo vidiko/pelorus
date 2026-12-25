@@ -895,29 +895,24 @@ required check therefore also has the `merge_group` trigger.
 | Builds, tests, scans, documentation and lint | Run on the merged content; diffs start at the group's base commit, and the Markdown check covers every file |
 | Commit messages, DCO sign-off, co-change rules, 20 h changelog render limit | Decided on the pull request; a step in the same job says so |
 
-`scripts/check-merge-group.py` compares `.github/rulesets/main.json` with the
-workflows. It runs in `make docs-check` and in the CI `docs` job, and it fails
-when:
+No local check compares the workflows with the ruleset yet. When you add a required
+check to `.github/rulesets/main.json`, or change a job that carries one:
 
-- a required check is not reported by exactly one job, matrix legs included;
-- the workflow lacks the trigger, or narrows it;
-- the job has an `if:` or `needs:`, because GitHub counts a skipped job as passed;
-- a step has a condition that the script does not list as holding in a merge
-  group, or as skipped there on purpose;
-- the workflow header, the job or a step reads an expression or a `GITHUB_`
-  variable that the script does not list as usable in a merge group.
+- give its workflow the `merge_group` trigger;
+- set no `if:` or `needs:` on the job, because GitHub counts a skipped job as passed;
+- take a diff base from `github.event.merge_group.base_sha`, because
+  `github.base_ref` and the pull request fields are empty in a merge group.
 
-The script reads the workflow files only, not the scripts and composite actions
-they call. A pass does not show that GitHub ran the checks: after the queue rule
-is switched on, look at one merge group and compare its check names with the
-ruleset. To undo the triggers, remove the queue rule first; otherwise the queue
-waits for checks that never report.
+After the queue rule is switched on, look at one merge group and compare its check
+names with the ruleset. To undo the triggers, remove the queue rule first;
+otherwise the queue waits for checks that never report.
 
 A changelog render pull request can pass on its own and fail in the queue, when a
 pull request ahead of it brings a new fragment. The rendered `CHANGELOG.md` then
 lacks that fragment, so the failure is correct. Once the fragment has landed, the
-hourly render workflow refreshes its pull request and arms auto-merge again; a
-render made by hand needs a new render on the current `master`.
+hourly render workflow refreshes its pull request and arms auto-merge again as
+soon as a render is due; a render made by hand needs a new render on the current
+`master`.
 
 ### CodeQL code scanning
 

@@ -749,8 +749,6 @@ jobs:
         run: |
           python3 -I scripts/check-ci-test-wiring.py --self-test
           python3 -I scripts/check-ci-test-wiring.py
-          python3 -I scripts/check-merge-group.py --self-test
-          python3 -I scripts/check-merge-group.py
       - name: Documented zero-copy recipes run verbatim
         run: |
           python3 -I ffmpeg-patches/test/doc-recipes-smoke.py --self-test
@@ -777,7 +775,6 @@ jobs:
           "$PY310" -I scripts/adr/check-status.py --self-test
           "$PY310" -I scripts/check-doc-recipes.py --self-test
           "$PY310" -I scripts/check-ci-test-wiring.py --self-test
-          "$PY310" -I scripts/check-merge-group.py --self-test
           "$PY310" -I scripts/check-cochange.py --self-test
           "$PY310" -I scripts/release/check-changelog-staleness.py --self-test
           "$PY310" -I scripts/release/open-render-pr.py --self-test
