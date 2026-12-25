@@ -8,6 +8,8 @@ on:
       - master
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
 
 concurrency:
   group: standards-${{ github.workflow }}-${{ github.ref }}
@@ -76,17 +78,23 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: python3 -I scripts/check-dco.py --base "origin/${BASE_REF}" --head "${HEAD_SHA}" --pr-author "${PR_AUTHOR}"
 
+      # A merge group holds the commits the queue wrote, not the pull request's
+      # own commits and trailers, so both checks were decided on the pull request.
+      - name: Checks decided on the pull request
+        if: github.event_name == 'merge_group'
+        run: echo "Commit message policy and DCO sign-off were decided on the pull request."
+
       # HISS-13 ratchet (ADR-0145), in two steps. `--base` turns on the engine's
       # growth guard: the committed baseline may not record more findings than
-      # the one on the target (pull request) or the replaced commit (push),
-      # unless the increase was recorded with `baseline --record
+      # the one on the target (pull request, merge group) or the replaced
+      # commit (push), unless the increase was recorded with `baseline --record
       # --allow-increase --reason`, which the audit prints as a WARN. `--base`
       # alone would also revoke every baselined finding in a touched file
       # (zero-debt mode, still deferred); the debt-delta reason instead fails a
       # touched file only when one of its rules gains a finding.
       - name: Audit HISS invariants against baseline
         env:
-          AUDIT_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+          AUDIT_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.merge_group.base_sha || github.event.before }}
           DEBT_DELTA_REASON: >-
             ADR-0145 baseline ratchet; touched files keep baselined debt
             but may not add findings; zero-debt mode deferred

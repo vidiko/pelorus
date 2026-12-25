@@ -884,6 +884,36 @@ the `Makefile`, and the managed block at the end of `.gitattributes` byte for
 byte with the pinned engine's assets. Refresh them only with the adoption
 command in the ADR, never by hand.
 
+### Checks in a merge queue
+
+A GitHub merge queue tests each group of pull requests on a temporary branch and
+merges only when every required check reports there. Each workflow that carries a
+required check therefore also has the `merge_group` trigger.
+
+| Kind of check | In a merge group |
+| --- | --- |
+| Builds, tests, scans, documentation and lint | Run on the merged content; diffs start at the group's base commit, and the Markdown check covers every file |
+| Commit messages, DCO sign-off, co-change rules, 20 h changelog render limit | Decided on the pull request; a step in the same job says so |
+
+No local check compares the workflows with the ruleset yet. When you add a required
+check to `.github/rulesets/main.json`, or change a job that carries one:
+
+- give its workflow the `merge_group` trigger;
+- set no `if:` or `needs:` on the job, because GitHub counts a skipped job as passed;
+- take a diff base from `github.event.merge_group.base_sha`, because
+  `github.base_ref` and the pull request fields are empty in a merge group.
+
+After the queue rule is switched on, look at one merge group and compare its check
+names with the ruleset. To undo the triggers, remove the queue rule first;
+otherwise the queue waits for checks that never report.
+
+A changelog render pull request can pass on its own and fail in the queue, when a
+pull request ahead of it brings a new fragment. The rendered `CHANGELOG.md` then
+lacks that fragment, so the failure is correct. Once the fragment has landed, the
+hourly render workflow refreshes its pull request and arms auto-merge again as
+soon as a render is due; a render made by hand needs a new render on the current
+`master`.
+
 ### CodeQL code scanning
 
 The repository scans C/C++, Python, and GitHub Actions workflows with CodeQL
