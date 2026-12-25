@@ -15,7 +15,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 
-# Only the self-test puts this file into the bare repository it creates.
+# The self-test puts this file into the bare repository it creates, and names
+# that repository to the runs it starts in PELORUS_SELF_TEST_ORIGIN.
 FIXTURE_MARK=pelorus-self-test-origin
 SELF_TEST_TMP=""
 cleanup() {
@@ -75,8 +76,9 @@ declared_field() {
         "$SCRIPT_DIR/release-tagger.json" "$1"
 }
 
+# Origin is a bare fixture.
 init_fixture_repo() {
-    local repo="$1"
+    local repo="$1" origin="$2"
     mkdir -p "$repo"
     git -C "$repo" init -q
     git -C "$repo" config commit.gpgSign false
@@ -100,6 +102,10 @@ project(
 )
 EOF
     git -C "$repo" commit -q -am "mismatch commit"
+
+    git init -q --bare "$origin"
+    : >"$origin/$FIXTURE_MARK"
+    git -C "$repo" remote add origin "$origin"
 }
 
 write_fixture_runs() {
@@ -175,16 +181,12 @@ EOF
     : >"$dir/trusted"
 }
 
-# Origin is a bare fixture.
 init_signing_fixture() {
     local tmp="$1" repo="$2"
     write_signing_stub "$tmp" || return 1
     git -C "$repo" config gpg.format openpgp
     git -C "$repo" config gpg.program "$tmp/gpg-stub"
     git -C "$repo" config user.signingKey fixture
-    git init -q --bare "$tmp/origin.git"
-    : >"$tmp/origin.git/$FIXTURE_MARK"
-    git -C "$repo" remote add origin "$tmp/origin.git"
 }
 
 write_forge_tag() {
@@ -268,23 +270,22 @@ self_test_destination() {
     echo "self-test PASS: every push URL of origin checked"
 }
 
-# Each part of the rule is planted alone: a marked repository with a relative
-# URL, a local repository without the mark, and two marked ones.
+# Each part of the rule is planted alone: no self-test running, a marked
+# repository of someone else, the named one without its mark, and two push URLs.
 self_test_local_destination() {
-    local repo="$1/local-destination" url ok=1
+    local repo="$1/local-destination" own="$PELORUS_SELF_TEST_ORIGIN" ok=1
     git init -q "$repo"
-    mkdir "$repo/relative"
-    : >"$repo/relative/$FIXTURE_MARK"
-    git init -q --bare "$1/unmarked.git"
-    git -C "$repo" remote add origin "$1/origin.git"
+    git -C "$repo" remote add origin "$own"
     (cd "$repo" && local_destination) || ok=0
-    for url in relative "$1/unmarked.git"; do
-        git -C "$repo" remote set-url origin "$url"
-        if (cd "$repo" && local_destination) 2>/dev/null; then ok=0; fi
-    done
-    git -C "$repo" remote set-url origin "$1/origin.git"
-    git -C "$repo" remote set-url --push origin "$1/origin.git"
-    git -C "$repo" remote set-url --push --add origin "$1/origin.git"
+    if (cd "$repo" && unset PELORUS_SELF_TEST_ORIGIN && local_destination) 2>/dev/null; then ok=0; fi
+    git -C "$repo" remote set-url --push origin "$own"
+    git -C "$repo" remote set-url --push --add origin "$own"
+    if (cd "$repo" && local_destination) 2>/dev/null; then ok=0; fi
+    git init -q --bare "$1/other.git"
+    git -C "$repo" config --unset-all remote.origin.pushurl
+    git -C "$repo" remote set-url origin "$1/other.git"
+    if (cd "$repo" && PELORUS_SELF_TEST_ORIGIN="$1/other.git" && local_destination) 2>/dev/null; then ok=0; fi
+    : >"$1/other.git/$FIXTURE_MARK"
     if (cd "$repo" && local_destination) 2>/dev/null; then ok=0; fi
     if [ "$ok" -eq 0 ]; then
         echo "self-test FAIL: local push destination" >&2
@@ -341,6 +342,11 @@ self_test_declaration() {
     echo "self-test PASS: tagged commit with another declared tagger refused"
 }
 
+tag_is_free() {
+    local tags
+    tags="$(destination_tags)" && check_tag_exists "$1" "$tags"
+}
+
 # The search asks the repository that receives the push, not the fetch side,
 # and a repository it cannot list is no proof that the tag is free.
 self_test_tag_search() {
@@ -348,19 +354,19 @@ self_test_tag_search() {
     git init -q --bare "$fetch"
     git -C "$repo" remote set-url origin "$fetch"
     git -C "$repo" remote set-url --push origin "$push"
-    (cd "$repo" && check_tag_exists v0.4.0-rc.1 "") || ok=0
+    (cd "$repo" && tag_is_free v0.4.0-rc.1) || ok=0
     git -C "$repo" push -q origin "HEAD:refs/tags/v0.4.0-rc.1"
-    if (cd "$repo" && check_tag_exists v0.4.0-rc.1 "") 2>/dev/null; then ok=0; fi
+    if (cd "$repo" && tag_is_free v0.4.0-rc.1) 2>/dev/null; then ok=0; fi
     git -C "$repo" push -q origin :refs/tags/v0.4.0-rc.1
     git -C "$repo" remote set-url --push origin "$1/missing.git"
-    if (cd "$repo" && check_tag_exists v0.4.0-rc.1 "") 2>/dev/null; then ok=0; fi
+    if (cd "$repo" && tag_is_free v0.4.0-rc.1) 2>/dev/null; then ok=0; fi
     git -C "$repo" remote set-url --delete --push origin "$1/missing.git"
     # Pushes go to $push, but a search for that URL would be sent to $fetch.
     git -C "$repo" remote set-url origin alias:origin
     git -C "$repo" config "url.$push.pushInsteadOf" alias:origin
-    (cd "$repo" && check_tag_exists v0.4.0-rc.1 "") || ok=0
+    (cd "$repo" && tag_is_free v0.4.0-rc.1) || ok=0
     git -C "$repo" config "url.$fetch.insteadOf" "$push"
-    if (cd "$repo" && check_tag_exists v0.4.0-rc.1 "") 2>/dev/null; then ok=0; fi
+    if (cd "$repo" && tag_is_free v0.4.0-rc.1) 2>/dev/null; then ok=0; fi
     git -C "$repo" config --remove-section "url.$fetch"
     git -C "$repo" config --remove-section "url.$push"
     git -C "$repo" remote set-url origin "$push"
@@ -371,26 +377,45 @@ self_test_tag_search() {
     echo "self-test PASS: existing tag searched at the push destination"
 }
 
-# A candidate tag whose release run was refused must not admit the final.
+# Run the shape check as main does, with a stand-in for the forge.
+shape_with_forge() {
+    local repo="$1" bin="$2" tag="$3" tags
+    (cd "$repo" && tags="$(destination_tags)" &&
+        PATH="$bin:$PATH" check_tag_shape "$tag" fixture/name "$tags") 2>/dev/null
+}
+
+# A candidate tag whose release run was refused must not admit the final, and
+# neither may a candidate tag that only the local checkout has.
 self_test_published_candidate() {
     local repo="$1/published" bin="$1/gh-bin" ok=1
     local rc='{"tag_name": "v0.4.0-rc.1", "draft": false, "prerelease": true}'
     git clone -q "$1/repo" "$repo" 2>/dev/null
+    git init -q --bare "$1/published.git"
+    git -C "$repo" remote set-url --push origin "$1/published.git"
     git -C "$repo" tag v0.4.0-rc.1
     mkdir "$bin"
-    printf '#!/bin/sh\ncat "%s/releases.json"\n' "$bin" >"$bin/gh"
+    cat >"$bin/gh" <<EOF
+#!/bin/sh
+[ "\$*" = "api --hostname github.com --paginate --slurp repos/fixture/name/releases?per_page=100" ] || exit 1
+cat "$bin/releases.json"
+EOF
     chmod +x "$bin/gh"
     printf '[[%s]]' "$rc" >"$bin/releases.json"
-    (cd "$repo" && PATH="$bin:$PATH" check_tag_shape v0.4.0 fixture/name) || ok=0
+    if shape_with_forge "$repo" "$bin" v0.4.0; then ok=0; fi
+    if shape_with_forge "$repo" "$bin" v0.4.0-rc.2; then ok=0; fi
+    git -C "$repo" push -q origin v0.4.0-rc.1
+    git -C "$repo" tag -d v0.4.0-rc.1 >/dev/null
+    shape_with_forge "$repo" "$bin" v0.4.0 || ok=0
+    shape_with_forge "$repo" "$bin" v0.4.0-rc.2 || ok=0
     printf '[[]]' >"$bin/releases.json"
-    if (cd "$repo" && PATH="$bin:$PATH" check_tag_shape v0.4.0 fixture/name) 2>/dev/null; then ok=0; fi
+    if shape_with_forge "$repo" "$bin" v0.4.0; then ok=0; fi
     rm "$bin/releases.json"
-    if (cd "$repo" && PATH="$bin:$PATH" check_tag_shape v0.4.0 fixture/name) 2>/dev/null; then ok=0; fi
+    if shape_with_forge "$repo" "$bin" v0.4.0; then ok=0; fi
     if [ "$ok" -eq 0 ]; then
         echo "self-test FAIL: final release without a published candidate" >&2
         return 1
     fi
-    echo "self-test PASS: final release needs a published candidate"
+    echo "self-test PASS: final release needs a candidate published at the push destination"
 }
 
 self_test_identity() {
@@ -449,7 +474,8 @@ self_test() {
     SELF_TEST_TMP="$(mktemp -d)"
     local tmp="$SELF_TEST_TMP"
     local repo="$tmp/repo"
-    init_fixture_repo "$repo"
+    export PELORUS_SELF_TEST_ORIGIN="$tmp/origin.git"
+    init_fixture_repo "$repo" "$PELORUS_SELF_TEST_ORIGIN"
 
     local commit_rc1 commit_mismatch failures=0
     commit_rc1="$(git -C "$repo" rev-parse HEAD~1)"
@@ -492,47 +518,56 @@ resolve_sha() {
     fi
 }
 
+# The release build judges a tag by the tags of the repository that receives the
+# push, so this script does too: local tags can be stale, and origin may fetch
+# from another repository.
+destination_tags() {
+    local url listing
+    if ! url="$(git remote get-url --push origin)"; then
+        echo "error: origin has no push destination to read the tags from" >&2
+        return 1
+    fi
+    # Given a URL, ls-remote applies url.*.insteadOf to it once more.
+    if [ "$(git ls-remote --get-url "$url")" != "$url" ]; then
+        # The URL may hold a credential, so it is not printed.
+        echo "error: an insteadOf rule sends the tag search away from origin's push destination; remove the rule" >&2
+        return 1
+    fi
+    if ! listing="$(git ls-remote --tags --refs "$url")"; then
+        echo "error: cannot list the tags of origin's push destination" >&2
+        return 1
+    fi
+    cut -d/ -f3- <<<"$listing"
+}
+
 # Only a final vX.Y.0 follows a candidate, so only that asks the forge which
 # candidates were published.
 check_tag_shape() {
-    local tag="$1" repo="$2" releases
+    local tag="$1" repo="$2" tags="$3" releases
     local -a args=(tag "$tag")
     if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.0$ ]]; then
-        if ! releases="$(gh api --paginate --slurp "repos/$repo/releases?per_page=100")"; then
+        if ! releases="$(gh api --hostname github.com --paginate --slurp "repos/$repo/releases?per_page=100")"; then
             echo "error: cannot list the releases of $repo" >&2
             return 1
         fi
         args+=(--releases-file /dev/stdin)
     fi
-    if ! python3 -I "$SCRIPT_DIR/verify-release.py" "${args[@]}" <<<"${releases:-}" >/dev/null; then
+    if ! python3 -I "$SCRIPT_DIR/verify-release.py" "${args[@]}" --tags-file <(printf '%s\n' "$tags") \
+        <<<"${releases:-}" >/dev/null; then
         echo "error: tag '$tag' failed verification" >&2
         return 1
     fi
 }
 
 check_tag_exists() {
-    local tag="$1"
-    local runs_file="$2" url listing
+    local tag="$1" tags="$2"
     if git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
         echo "error: tag '$tag' already exists locally" >&2
         return 1
     fi
-    # Ask where the push goes: origin may fetch from another repository.
-    if [ -z "$runs_file" ] && url="$(git remote get-url --push origin 2>/dev/null)"; then
-        # Given a URL, ls-remote applies url.*.insteadOf to it once more.
-        if [ "$(git ls-remote --get-url "$url")" != "$url" ]; then
-            # The URL may hold a credential, so it is not printed.
-            echo "error: an insteadOf rule sends the tag search away from origin's push destination; remove the rule" >&2
-            return 1
-        fi
-        if ! listing="$(git ls-remote --tags "$url" "refs/tags/$tag")"; then
-            echo "error: cannot list the tags of origin's push destination" >&2
-            return 1
-        fi
-        if [ -n "$listing" ]; then
-            echo "error: tag '$tag' already exists on origin" >&2
-            return 1
-        fi
+    if grep -qxF -- "$tag" <<<"$tags"; then
+        echo "error: tag '$tag' already exists on origin" >&2
+        return 1
     fi
 }
 
@@ -580,7 +615,7 @@ check_candidate_legs() {
 local_destination() {
     local url
     url="$(git remote get-url --push --all origin)" || return 1
-    if [[ "$url" != /* || "$url" == *$'\n'* || ! -f "$url/$FIXTURE_MARK" ]]; then
+    if [[ "$url" != "${PELORUS_SELF_TEST_ORIGIN:-}" || ! -f "$url/$FIXTURE_MARK" ]]; then
         echo "error: --forge-tag-file is for the self-test and needs the origin it creates" >&2
         return 1
     fi
@@ -626,7 +661,7 @@ push_tag() {
 }
 
 main() {
-    local tag="" sha="" repo="${GITHUB_REPOSITORY:-vidiko/pelorus}" runs_file="" dry_run=0 self_test_mode=0
+    local tag="" sha="" repo="${GITHUB_REPOSITORY:-vidiko/pelorus}" runs_file="" tags dry_run=0 self_test_mode=0
     local push=0 forge_tag_file=""
 
     while [ $# -gt 0 ]; do
@@ -654,8 +689,9 @@ main() {
     [ -n "$forge_tag_file" ] && [ "$push" -eq 0 ] && { echo "error: --forge-tag-file needs --push" >&2; exit 2; }
 
     sha="$(resolve_sha "$sha" "$runs_file")"
-    check_tag_shape "$tag" "$repo"
-    check_tag_exists "$tag" "$runs_file"
+    tags="$(destination_tags)"
+    check_tag_shape "$tag" "$repo" "$tags"
+    check_tag_exists "$tag" "$tags"
     check_meson_version "$sha" "$tag"
     check_candidate_legs "$sha" "$repo" "$runs_file"
     # The read-back proves nothing about a tag that went to another repository.

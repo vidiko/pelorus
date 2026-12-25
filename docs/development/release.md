@@ -19,7 +19,9 @@ missing (`rc.3` without `rc.2`), an rc number that is not above the existing
 ones, an rc of a version that is already released, and a final `vX.Y.0` (from
 0.4.0) without any candidate or whose newest candidate is not a published
 prerelease. The release build runs it on every tag push, with the tag and
-release lists read from the remote; `tag-release.sh` runs it before it tags.
+release lists read from the remote. `tag-release.sh` runs it before it tags,
+with the tag list of the repository that `origin` pushes to, so a stale local
+tag does not count.
 
 ## Version strings
 
@@ -133,6 +135,12 @@ release), keep maintainer-internal items in the closing `### Maintenance`
 subsection, and remove the candidate headings (the prereleases keep their own
 notes). From 0.4.0 on, `tag-release.sh` and the release build refuse the tag
 when the newest candidate of that version was not published.
+
+If the release build still refuses a final tag that is already public, leave the
+tag where it is. No further candidate of that version can follow it. Publish the
+newest candidate first by re-running the failed jobs of its run, then re-run the
+run of the final tag. If that candidate cannot be published, the version stays
+unreleased: go on with the next minor version and its own candidates.
 
 ## Patch release from a patch branch
 

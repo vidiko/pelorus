@@ -73,8 +73,9 @@ From 0.4.0 every minor goes through `vX.Y.Z-rc.N` first; the full procedure is
   refuses the tag when its shape is wrong, when `rc.(N-1)` does not exist, or
   when a leg of `scripts/release/candidate-legs.json` is red. The release is a
   prerelease and never `latest`; check `gh release view vX.Y.Z-rc.N --json isPrerelease`.
-- The guard and the release build refuse the final `vX.Y.0` until the newest
-  candidate is a published prerelease; its tag alone does not count.
+- From 0.4.0 on, the guard and the release build refuse the final `vX.Y.0`
+  until the newest candidate is a published prerelease; its tag alone does not
+  count.
 
 ## Rules
 
