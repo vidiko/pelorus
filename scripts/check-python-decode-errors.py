@@ -317,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--self-test", action="store_true", help="Run the planted cases")
     parser.add_argument("paths", nargs="*", type=pathlib.Path,
                         help="Python files to check (default: git-tracked *.py)")
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)
     if args.self_test:
         return run_self_test()
     repo_root = pathlib.Path(__file__).resolve().parent.parent

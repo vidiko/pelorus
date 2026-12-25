@@ -632,6 +632,30 @@ A `with` statement counts as fall-through only when it names `contextlib.suppres
 other context managers that swallow exceptions are not recognised.
 `python-mixed-returns-self-test` runs the planted cases on every platform.
 
+Every `steps.<id>.outputs.<name>` reference in `.github/workflows/*.{yml,yaml}`
+and in any tracked `action.{yml,yaml}` must name a step defined earlier in the
+same job or composite action. Job-level and composite-action `outputs:` and a
+job's `environment:` are evaluated after all steps finish. An `id:` alone
+produces no output (pull request 513). The fast-suite test `step-outputs`
+(`scripts/check-step-outputs.py`) checks this without a YAML dependency:
+
+- a referenced `run:` step must send `<name>=` or `<name><<` to `GITHUB_OUTPUT`.
+  Accepted forms (`scripts/step_output_writes.py`) are a redirected command,
+  here-document or `{ }`, loop, `if` or `case` block, a pipe into `tee`, a file
+  the step wrote before and then copies, and a repository script that opens
+  `GITHUB_OUTPUT` itself or whose standard output is redirected to it;
+- a referenced local `uses: ./path` action must declare `<name>` in its
+  `outputs:`. Remote `uses:` actions are skipped because their metadata lives
+  outside the repository.
+
+A shell variable, a comment, a Python keyword argument or text sent to another
+file does not count as a write. The check reads text and runs nothing: a write
+that can never execute still counts, a script that prints `{key}={value}` pairs
+passes when the name is one of its strings, and any other form is reported as
+missing. Unrecognised YAML, an `if:` or `run:` over several lines without `|` or
+`>`, dynamic `steps[...]` forms and `steps` passed as a whole fail closed with
+`file:line`. `step-outputs-self-test` runs the planted cases on every platform.
+
 No call may name a keyword argument and also forward its function's `**kw`
 unless the function removes that keyword from `kw` first. In
 `def f(**kw): return g(timeout=60, **kw)`, a caller that passes `timeout` gets
@@ -698,7 +722,22 @@ and refuses:
   `argv is None` stays allowed;
 - the same `argv` operations anywhere in a module that has a command line (it
   reads `sys.argv` or defines `main` or `parse_args`) but does not import
-  `argparse`.
+  `argparse`;
+- `parser.parse_args()` on an `ArgumentParser` that defines at least one option
+  together with a positional `nargs` shape that refuses mixed positional and
+  option arguments (`FILE --opt FILE`, pull request 507): `*`, `+`, an integer
+  `>= 2`, or `?` when the parser defines two or more positionals (refused by
+  Python 3.10 and 3.11 only; the other shapes by 3.10 to 3.15). Such parsers
+  must call `parse_intermixed_args()`. Parsers using `add_subparsers()`,
+  `argparse.REMAINDER`, `argparse.PARSER`, or a positional inside
+  `add_mutually_exclusive_group()` are exempt because `parse_intermixed_args()`
+  raises `TypeError` on them. The check follows parser variables, including
+  module-level ones used in a function, plain aliases, argument groups,
+  `parents=[...]` lists, and helper functions in the same module that return a
+  parser. Parsers imported from other modules, passed as parameters, stored on
+  attributes or containers, or configured with non-literal flag names, dynamic
+  `nargs`, or `*args`/`**kwargs`, and a method kept in a name
+  (`parse = parser.parse_args`) are not followed.
 
 A module without a command line, such as a test helper whose `argv` is a
 recorded subprocess call, is out of scope. Two files are excepted in the script
@@ -760,7 +799,8 @@ A Ruff finding the code answers on purpose carries
 and `S607` are left to Bandit and its reviewed `# nosec` markers.
 
 `make verify-native` also runs `changed-lint`: its self-test plants a cppcheck
-`unreadVariable` and an unformatted Python file before the real scan
+`unreadVariable`, an unformatted Python file, and changed undocumented Python
+functions before the real scan
 ([ADR-0258](../adr/0258-changed-code-lint-gate.md)). Install `cppcheck` from your
 system packages, or point `CPPCHECK=/path/to/cppcheck` (the script's `--cppcheck`
 option) at another build; Ruff comes from `make python-lint`. The scan in
@@ -771,7 +811,12 @@ when C, headers or that list change. Finding counts keyed by file, rule and
 source text preserve existing debt through line moves. The FFmpeg-tree lane
 is outside this scan; Codacy remains its cppcheck barrier. For Python, new
 files must be formatted; existing files are checked only on added lines with
-`ruff format --check --range`, respecting `ruff.toml` exclusions.
+`ruff format --check --range`, respecting `ruff.toml` exclusions. Every
+top-level Python function or class method whose lines the committed diff touches
+must carry a non-empty docstring (`path:line: function NAME changed without a
+docstring`), exempting bodies of at most three statements (nested statements
+counted), `__*__` names, `@overload` signatures, functions nested inside another
+function, and pure file renames without content changes.
 
 The checker exits 0 for clean changes, 1 for findings and 2 for tool or Git
 errors. Fix format findings with the printed `ruff format --range START-END

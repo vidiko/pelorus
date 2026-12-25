@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # Copyright 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Check that Python scripts parse command lines with stdlib argparse.
+"""Check that Python scripts parse command lines safely with stdlib argparse.
 
-Rule:
+Rules:
 1. Every sys.argv reference must be sys.argv[0] or sys.argv[1:] passed directly
    as a call argument (e.g. main(sys.argv[1:])).
 2. Any Subscript, .index() or .pop() call, or "in", "not in", "==" or "!=" comparison on a variable named
@@ -13,6 +13,19 @@ Rule:
    line there; a hand check next to it bypasses the parser). A module without a
    command line, such as a test helper whose argv is a recorded subprocess call,
    is out of scope.
+3. An ArgumentParser with at least one option and a positional nargs shape that
+   fails mixed positional/option order ('FILE --opt FILE') must call
+   parse_intermixed_args() rather than parse_args(). Measured failing shapes:
+   nargs '*', '+' and an int >= 2 on Python 3.10 to 3.15; '?' when the parser has
+   two or more positionals on 3.10 and 3.11 only. Parsers using add_subparsers(), argparse.REMAINDER,
+   argparse.PARSER, or a positional in add_mutually_exclusive_group() are exempt
+   because parse_intermixed_args() raises TypeError on them.
+   Limits (Rule 3): follows parser variables (module-level ones into functions),
+   plain aliases, argument groups, parents=[...] lists, and module-level helper
+   functions returning a parser; parsers imported from other modules, passed as
+   parameters, stored on attributes/containers, or configured via non-literal
+   flag names, dynamic nargs, or *args/**kwargs, and a bound method kept in a
+   name (parse = parser.parse_args) are not followed.
 
 Usage:
     python3 -I scripts/check-python-argv.py
@@ -24,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from dataclasses import dataclass, field
 import pathlib
 import shutil
 import subprocess  # nosec B404 - fixed git argv, no shell, explicit deadline
@@ -70,7 +84,11 @@ SELF_TEST_CASES: list[tuple[str, str, int]] = [
     (
         "long_alias_chain_subscript",
         # Written last link first, so each alias pass resolves one more name.
-        "def main(argv):\n" + "".join(f"    a{i} = {'argv' if i == 0 else f'a{i - 1}'}\n" for i in reversed(range(12)))
+        "def main(argv):\n"
+        + "".join(
+            f"    a{i} = {'argv' if i == 0 else f'a{i - 1}'}\n"
+            for i in reversed(range(12))
+        )
         + "    return a11[0]\n",
         1,
     ),
@@ -162,6 +180,192 @@ SELF_TEST_CASES: list[tuple[str, str, int]] = [
     (
         "sys_argv_0_allowed",
         "import argparse\nimport sys\nprog = sys.argv[0]\n",
+        0,
+    ),
+    (
+        "intermixed_star_refused",
+        "import argparse\ndef main(argv=None):\n    p = argparse.ArgumentParser()\n"
+        "    p.add_argument('--opt')\n    p.add_argument('files', nargs='*')\n"
+        "    return p.parse_args(argv)\n",
+        1,
+    ),
+    (
+        "intermixed_plus_refused",
+        "import argparse\ndef main(argv=None):\n    p = argparse.ArgumentParser()\n"
+        "    p.add_argument('--opt')\n    p.add_argument('files', nargs='+')\n"
+        "    return p.parse_args(argv)\n",
+        1,
+    ),
+    (
+        "intermixed_int2_refused",
+        "import argparse\ndef main(argv=None):\n    p = argparse.ArgumentParser()\n"
+        "    p.add_argument('--opt')\n    p.add_argument('pair', nargs=2)\n"
+        "    return p.parse_args(argv)\n",
+        1,
+    ),
+    (
+        "intermixed_two_optional_pos_refused",
+        "import argparse\ndef main(argv=None):\n    p = argparse.ArgumentParser()\n"
+        "    p.add_argument('--self-test', action='store_true')\n"
+        "    p.add_argument('remote', nargs='?')\n    p.add_argument('url', nargs='?')\n"
+        "    return p.parse_args(argv)\n",
+        1,
+    ),
+    (
+        "intermixed_plain_alias_refused",
+        "import argparse\np = argparse.ArgumentParser()\nq = p\nq.add_argument('--o')\n"
+        "p.add_argument('f', nargs='*')\nq.parse_args()\n",
+        1,
+    ),
+    (
+        "intermixed_in_block_headers_refused",
+        "import argparse\ndef main(argv=None):\n    p = argparse.ArgumentParser()\n"
+        "    p.add_argument('--o')\n    p.add_argument('f', nargs='*')\n"
+        "    if p.parse_args(argv).o:\n        pass\n"
+        "    while p.parse_args(argv).o:\n        pass\n"
+        "    for _ in p.parse_args(argv).f:\n        pass\n"
+        "    with open(p.parse_args(argv).o):\n        pass\n"
+        "    match p.parse_args(argv).o:\n        case 'a' if p.parse_args(argv).f:\n            pass\n",
+        6,
+    ),
+    (
+        "intermixed_parents_refused",
+        "import argparse\nc = argparse.ArgumentParser(add_help=False)\nc.add_argument('--o')\n"
+        "p = argparse.ArgumentParser(parents=[c])\np.add_argument('f', nargs='*')\np.parse_args()\n",
+        1,
+    ),
+    (
+        "intermixed_prefix_chars_refused",
+        "import argparse\np = argparse.ArgumentParser(prefix_chars='+')\np.add_argument('+o')\n"
+        "p.add_argument('f', nargs='*')\np.parse_args()\n",
+        1,
+    ),
+    (
+        "intermixed_nargs_attribute_refused",
+        "import argparse\np = argparse.ArgumentParser()\np.add_argument('--o')\n"
+        "p.add_argument('f', nargs=argparse.ZERO_OR_MORE)\np.parse_args()\n",
+        1,
+    ),
+    (
+        "intermixed_option_in_if_and_else_refused",
+        "import argparse\np = argparse.ArgumentParser()\nif x:\n    p.add_argument('--o')\n"
+        "else:\n    p.add_argument('f', nargs='*')\np.parse_args()\n",
+        1,
+    ),
+    (
+        "intermixed_option_in_try_and_finally_refused",
+        "import argparse\np = argparse.ArgumentParser()\ntry:\n    p.add_argument('--o')\n"
+        "finally:\n    p.add_argument('f', nargs='*')\np.parse_args()\n",
+        1,
+    ),
+    (
+        "intermixed_parent_positional_refused",
+        "import argparse\nc = argparse.ArgumentParser(add_help=False)\nc.add_argument('f', nargs='*')\n"
+        "p = argparse.ArgumentParser(parents=[c])\np.add_argument('--o')\np.parse_args()\n",
+        1,
+    ),
+    (
+        "intermixed_parent_remainder_exempt",
+        "import argparse\nc = argparse.ArgumentParser(add_help=False)\n"
+        "c.add_argument('r', nargs=argparse.REMAINDER)\np = argparse.ArgumentParser(parents=[c])\n"
+        "p.add_argument('--o')\np.add_argument('f', nargs='*')\np.parse_args()\n",
+        0,
+    ),
+    (
+        "intermixed_module_parser_used_in_function_refused",
+        "import argparse\np = argparse.ArgumentParser()\np.add_argument('--o')\n"
+        "p.add_argument('f', nargs='*')\ndef main():\n    return p.parse_args()\n",
+        1,
+    ),
+    (
+        "intermixed_module_name_shadowed_by_parameter_clean",
+        "import argparse\np = argparse.ArgumentParser()\np.add_argument('--o')\n"
+        "p.add_argument('f', nargs='*')\ndef run(p):\n    return p.parse_args()\n",
+        0,
+    ),
+    (
+        "intermixed_reverse_helper_chain_refused",
+        "import argparse\ndef a():\n    return b()\ndef b():\n    return c()\ndef c():\n    return d()\n"
+        "def d():\n    p = argparse.ArgumentParser()\n    p.add_argument('--o')\n"
+        "    p.add_argument('f', nargs='*')\n    return p\ndef main():\n    return a().parse_args()\n",
+        1,
+    ),
+    (
+        "intermixed_helper_returned_refused",
+        "import argparse\ndef build_parser():\n    p = argparse.ArgumentParser()\n"
+        "    p.add_argument('--opt')\n    p.add_argument('files', nargs='*')\n    return p\n"
+        "def main(argv=None):\n    return build_parser().parse_args(argv)\n",
+        1,
+    ),
+    (
+        "intermixed_group_option_refused",
+        "from argparse import ArgumentParser, ZERO_OR_MORE\n"
+        "def main(argv=None):\n    p = ArgumentParser()\n    g = p.add_argument_group('g')\n"
+        "    g.add_argument('--opt')\n    p.add_argument('files', nargs=ZERO_OR_MORE)\n"
+        "    return p.parse_args(argv)\n",
+        1,
+    ),
+    (
+        "intermixed_star_accepted",
+        "import argparse\ndef main(argv=None):\n    p = argparse.ArgumentParser()\n"
+        "    p.add_argument('--opt')\n    p.add_argument('files', nargs='*')\n"
+        "    return p.parse_intermixed_args(argv)\n",
+        0,
+    ),
+    (
+        "single_optional_pos_accepted",
+        "import argparse\ndef main(argv=None):\n    p = argparse.ArgumentParser()\n"
+        "    p.add_argument('--opt')\n    p.add_argument('file', nargs='?')\n"
+        "    return p.parse_args(argv)\n",
+        0,
+    ),
+    (
+        "two_required_pos_accepted",
+        "import argparse\ndef main(argv=None):\n    p = argparse.ArgumentParser()\n"
+        "    p.add_argument('--opt')\n    p.add_argument('src')\n    p.add_argument('dst')\n"
+        "    return p.parse_args(argv)\n",
+        0,
+    ),
+    (
+        "nargs_one_pos_accepted",
+        "import argparse\ndef main(argv=None):\n    p = argparse.ArgumentParser()\n"
+        "    p.add_argument('--opt')\n    p.add_argument('src', nargs=1)\n"
+        "    p.add_argument('dst', nargs=1)\n    return p.parse_args(argv)\n",
+        0,
+    ),
+    (
+        "pos_without_options_accepted",
+        "import argparse\ndef main(argv=None):\n    p = argparse.ArgumentParser()\n"
+        "    p.add_argument('files', nargs='*')\n    return p.parse_args(argv)\n",
+        0,
+    ),
+    (
+        "subparsers_exempt",
+        "import argparse\ndef main(argv=None):\n    p = argparse.ArgumentParser()\n"
+        "    p.add_argument('--opt')\n    p.add_subparsers(dest='cmd')\n"
+        "    p.add_argument('files', nargs='*')\n    return p.parse_args(argv)\n",
+        0,
+    ),
+    (
+        "mutex_positional_exempt",
+        "import argparse\ndef main(argv=None):\n    p = argparse.ArgumentParser()\n"
+        "    p.add_argument('--opt')\n    g = p.add_mutually_exclusive_group()\n"
+        "    g.add_argument('one', nargs='?')\n    p.add_argument('files', nargs='*')\n"
+        "    return p.parse_args(argv)\n",
+        0,
+    ),
+    (
+        "remainder_exempt",
+        "import argparse\ndef main(argv=None):\n    p = argparse.ArgumentParser()\n"
+        "    p.add_argument('--opt')\n    p.add_argument('cmd', nargs=argparse.REMAINDER)\n"
+        "    return p.parse_args(argv)\n",
+        0,
+    ),
+    (
+        "parser_nargs_exempt",
+        "import argparse\ndef main(argv=None):\n    p = argparse.ArgumentParser()\n"
+        "    p.add_argument('--opt')\n    p.add_argument('cmd', nargs=argparse.PARSER)\n"
+        "    return p.parse_args(argv)\n",
         0,
     ),
 ]
@@ -336,11 +540,410 @@ def argv_violations(node: ast.AST, path: str, names: frozenset[str] = frozenset(
     return found
 
 
+SYMBOL_NARGS: dict[str, str] = {
+    "OPTIONAL": "?",
+    "ZERO_OR_MORE": "*",
+    "ONE_OR_MORE": "+",
+    "REMAINDER": "exempt",
+    "PARSER": "exempt",
+}
+TRY_STMT_TYPES = (ast.Try, ast.TryStar) if hasattr(ast, "TryStar") else (ast.Try,)
+
+
+@dataclass
+class ArgparseImports:
+    """Module-level aliases for argparse, ArgumentParser, and nargs constants."""
+
+    modules: set[str] = field(default_factory=set)
+    parsers: set[str] = field(default_factory=set)
+    constants: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class ParserSpec:
+    """Tracked option and positional shape of an ArgumentParser instance."""
+
+    prefix_chars: str = "-"
+    has_option: bool = False
+    positional_nargs: list[str] = field(default_factory=list)
+    exempt: bool = False
+
+    def clone(self) -> ParserSpec:
+        """Copy parser state when returned from a local helper function."""
+        return ParserSpec(
+            prefix_chars=self.prefix_chars,
+            has_option=self.has_option,
+            positional_nargs=list(self.positional_nargs),
+            exempt=self.exempt,
+        )
+
+
+def collect_argparse_imports(tree: ast.AST) -> ArgparseImports:
+    """Collect imported aliases for argparse, ArgumentParser, and nargs symbols."""
+    imports = ArgparseImports()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "argparse":
+                    imports.modules.add(alias.asname or "argparse")
+        elif (
+            isinstance(node, ast.ImportFrom)
+            and node.level == 0
+            and node.module == "argparse"
+        ):
+            for alias in node.names:
+                local = alias.asname or alias.name
+                if alias.name == "ArgumentParser":
+                    imports.parsers.add(local)
+                elif alias.name in SYMBOL_NARGS:
+                    imports.constants[local] = alias.name
+    return imports
+
+
+def make_parser_spec(call: ast.Call, imports: ArgparseImports) -> ParserSpec | None:
+    """Return a fresh ParserSpec when call constructs an ArgumentParser, else None."""
+    is_direct = isinstance(call.func, ast.Name) and call.func.id in imports.parsers
+    is_attr = (
+        isinstance(call.func, ast.Attribute)
+        and call.func.attr == "ArgumentParser"
+        and isinstance(call.func.value, ast.Name)
+        and call.func.value.id in imports.modules
+    )
+    if not (is_direct or is_attr):
+        return None
+    prefix = "-"
+    for kw in call.keywords:
+        if (
+            kw.arg == "prefix_chars"
+            and isinstance(kw.value, ast.Constant)
+            and isinstance(kw.value.value, str)
+            and kw.value.value
+        ):
+            prefix = kw.value.value
+    return ParserSpec(prefix_chars=prefix)
+
+
+def classify_nargs(node: ast.AST | None, imports: ArgparseImports) -> str:
+    """Classify an add_argument nargs= AST expression into its measured bucket."""
+    if node is None:
+        return "None"
+    if isinstance(node, ast.Constant):
+        val = node.value
+        if val is None:
+            return "None"
+        if val in {"?", "*", "+"}:
+            return str(val)
+        if val in {"...", "A..."}:
+            return "exempt"
+        if isinstance(val, int) and not isinstance(val, bool):
+            return "int>=2" if val >= 2 else ("1" if val == 1 else "0")
+        return "unknown"
+    if isinstance(node, ast.Name) and node.id in imports.constants:
+        return SYMBOL_NARGS[imports.constants[node.id]]
+    if (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id in imports.modules
+        and node.attr in SYMBOL_NARGS
+    ):
+        return SYMBOL_NARGS[node.attr]
+    return "unknown"
+
+
+def record_add_argument(
+    call: ast.Call,
+    spec: ParserSpec,
+    is_mutex: bool,
+    imports: ArgparseImports,
+) -> None:
+    """Update spec for one add_argument call on a parser or argument group."""
+    if any(isinstance(arg, ast.Starred) for arg in call.args) or any(
+        kw.arg is None for kw in call.keywords
+    ):
+        return
+    if not call.args:
+        return
+    first = call.args[0]
+    if not (isinstance(first, ast.Constant) and isinstance(first.value, str)):
+        return
+    if first.value and first.value[0] in spec.prefix_chars:
+        spec.has_option = True
+        return
+    if is_mutex:
+        spec.exempt = True
+        return
+    nargs_node = next((kw.value for kw in call.keywords if kw.arg == "nargs"), None)
+    kind = classify_nargs(nargs_node, imports)
+    if kind == "exempt":
+        spec.exempt = True
+    else:
+        spec.positional_nargs.append(kind)
+
+
+def requires_intermixed(spec: ParserSpec) -> bool:
+    """Return True when spec has an option and a positional nargs that fails mixed argv."""
+    if spec.exempt or not spec.has_option:
+        return False
+    if any(kind in {"*", "+", "int>=2"} for kind in spec.positional_nargs):
+        return True
+    return "?" in spec.positional_nargs and len(spec.positional_nargs) >= 2
+
+
+def header_statements(stmt: ast.stmt) -> list[ast.stmt]:
+    """Return the header expressions of a compound statement as expression statements."""
+    exprs: list[ast.expr] = []
+    if isinstance(stmt, (ast.If, ast.While)):
+        exprs = [stmt.test]
+    elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+        exprs = [stmt.iter]
+    elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+        exprs = [item.context_expr for item in stmt.items]
+    elif hasattr(ast, "Match") and isinstance(stmt, ast.Match):
+        exprs = [stmt.subject, *(c.guard for c in stmt.cases if c.guard is not None)]
+    return [ast.copy_location(ast.Expr(value=expr), expr) for expr in exprs]
+
+
+def scope_simple_statements(
+    scope: ast.Module | ast.FunctionDef | ast.AsyncFunctionDef,
+) -> list[ast.stmt]:
+    """Flatten one scope's statements and block headers in order, without nested defs."""
+    result: list[ast.stmt] = []
+    stack: list[ast.stmt] = list(reversed(scope.body))
+    for _ in range(sum(1 for _ in ast.walk(scope))):
+        if not stack:
+            break
+        stmt = stack.pop()
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        result.extend(header_statements(stmt))
+        if isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+            stack.extend(reversed([*stmt.body, *stmt.orelse]))
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            stack.extend(reversed(stmt.body))
+        elif isinstance(stmt, TRY_STMT_TYPES):
+            children = [
+                *stmt.body,
+                *(s for handler in stmt.handlers for s in handler.body),
+                *stmt.orelse,
+                *stmt.finalbody,
+            ]
+            stack.extend(reversed(children))
+        elif hasattr(ast, "Match") and isinstance(stmt, ast.Match):
+            stack.extend(reversed([s for case in stmt.cases for s in case.body]))
+        else:
+            result.append(stmt)
+    return result
+
+
+def stmt_calls_postorder(stmt: ast.stmt) -> list[ast.Call]:
+    """Return Call nodes in a simple statement inner-first, skipping nested lambdas."""
+    ordered: list[ast.AST] = []
+    stack: list[tuple[ast.AST, bool]] = [(stmt, False)]
+    for _ in range(sum(1 for _ in ast.walk(stmt)) * 2 + 1):
+        if not stack:
+            break
+        node, expanded = stack.pop()
+        if expanded:
+            ordered.append(node)
+            continue
+        stack.append((node, True))
+        for child in reversed(list(ast.iter_child_nodes(node))):
+            if not isinstance(child, ast.Lambda):
+                stack.append((child, False))
+    return [node for node in ordered if isinstance(node, ast.Call)]
+
+
+def add_parent_parsers(
+    call: ast.Call,
+    spec: ParserSpec,
+    env: dict[str, tuple[ParserSpec, bool]],
+    helpers: dict[str, ParserSpec],
+) -> None:
+    """Copy the arguments of literal parents=[...] entries into a new parser's spec."""
+    listed = next((kw.value for kw in call.keywords if kw.arg == "parents"), None)
+    if not isinstance(listed, (ast.List, ast.Tuple)):
+        return
+    for item in listed.elts:
+        parent: ParserSpec | None = None
+        if isinstance(item, ast.Name) and item.id in env:
+            parent = env[item.id][0]
+        elif isinstance(item, ast.Call) and isinstance(item.func, ast.Name):
+            parent = helpers.get(item.func.id)
+        if parent is not None:
+            spec.has_option = spec.has_option or parent.has_option
+            spec.exempt = spec.exempt or parent.exempt
+            spec.positional_nargs.extend(parent.positional_nargs)
+
+
+def resolve_parser_expr(
+    expr: ast.AST,
+    env: dict[str, tuple[ParserSpec, bool]],
+    helpers: dict[str, ParserSpec],
+    imports: ArgparseImports,
+) -> tuple[ParserSpec, bool] | None:
+    """Resolve an expression to (ParserSpec, is_mutually_exclusive_group), or None."""
+    if isinstance(expr, ast.Name):
+        return env.get(expr.id)
+    if not isinstance(expr, ast.Call):
+        return None
+    created = make_parser_spec(expr, imports)
+    if created is not None:
+        add_parent_parsers(expr, created, env, helpers)
+        return created, False
+    if isinstance(expr.func, ast.Name) and expr.func.id in helpers:
+        return helpers[expr.func.id].clone(), False
+    if (
+        isinstance(expr.func, ast.Attribute)
+        and isinstance(expr.func.value, ast.Name)
+        and expr.func.value.id in env
+    ):
+        base_spec, _ = env[expr.func.value.id]
+        if expr.func.attr == "add_argument_group":
+            return base_spec, False
+        if expr.func.attr == "add_mutually_exclusive_group":
+            return base_spec, True
+    return None
+
+
+def inherited_parsers(
+    scope: ast.Module | ast.FunctionDef | ast.AsyncFunctionDef,
+    outer: dict[str, tuple[ParserSpec, bool]],
+) -> dict[str, tuple[ParserSpec, bool]]:
+    """Copy the module-level parsers a function sees; its parameters hide them."""
+    if isinstance(scope, ast.Module):
+        return outer
+    spec = scope.args
+    hidden = {
+        arg.arg
+        for arg in [
+            *spec.posonlyargs,
+            *spec.args,
+            *spec.kwonlyargs,
+            spec.vararg,
+            spec.kwarg,
+        ]
+        if arg is not None
+    }
+    # A parser and its argument groups share one spec; the copies must share one too.
+    copies = {id(parser): parser.clone() for parser, _ in outer.values()}
+    return {
+        name: (copies[id(parser)], is_mutex)
+        for name, (parser, is_mutex) in outer.items()
+        if name not in hidden
+    }
+
+
+def parse_args_finding(
+    call: ast.Call,
+    env: dict[str, tuple[ParserSpec, bool]],
+    helpers: dict[str, ParserSpec],
+    imports: ArgparseImports,
+) -> bool:
+    """Record what a method call adds to its parser; True for a refused parse_args()."""
+    if not isinstance(call.func, ast.Attribute):
+        return False
+    resolved = resolve_parser_expr(call.func.value, env, helpers, imports)
+    if resolved is None:
+        return False
+    spec, is_mutex = resolved
+    if call.func.attr == "add_subparsers":
+        spec.exempt = True
+    elif call.func.attr == "add_argument":
+        record_add_argument(call, spec, is_mutex, imports)
+    return call.func.attr == "parse_args" and requires_intermixed(spec)
+
+
+def bind_parser(
+    stmt: ast.Assign | ast.AnnAssign,
+    env: dict[str, tuple[ParserSpec, bool]],
+    bound: tuple[ParserSpec, bool] | None,
+) -> None:
+    """Point the assigned names at a parser, or forget them when it is none."""
+    targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+    for target in targets:
+        if isinstance(target, ast.Name):
+            env.pop(target.id, None)
+            if bound is not None:
+                env[target.id] = bound
+
+
+def analyze_parser_scope(
+    scope: ast.Module | ast.FunctionDef | ast.AsyncFunctionDef,
+    path: str,
+    imports: ArgparseImports,
+    helpers: dict[str, ParserSpec],
+    outer: dict[str, tuple[ParserSpec, bool]],
+) -> tuple[list[str], ParserSpec | None]:
+    """Scan one scope for Rule 3 parse_args() violations and any returned parser.
+
+    For the module scope, outer receives the module-level parsers; a function
+    scope reads them from there.
+    """
+    env = inherited_parsers(scope, outer)
+    findings: list[str] = []
+    returned: ParserSpec | None = None
+    for stmt in scope_simple_statements(scope):
+        findings.extend(
+            f"{path}:{call.lineno}: parser.parse_args() with mixed options "
+            "and positionals refuses 'FILE --opt FILE'; use parse_intermixed_args()"
+            for call in stmt_calls_postorder(stmt)
+            if parse_args_finding(call, env, helpers, imports)
+        )
+        if not isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.Return)):
+            continue
+        if stmt.value is None:
+            continue
+        value = resolve_parser_expr(stmt.value, env, helpers, imports)
+        if not isinstance(stmt, ast.Return):
+            bind_parser(stmt, env, value)
+        elif value is not None:
+            returned = value[0].clone()
+    return findings, returned
+
+
+def intermixed_violations(tree: ast.Module, path: str) -> list[str]:
+    """Rule 3: report parsers needing parse_intermixed_args() across module scopes."""
+    imports = collect_argparse_imports(tree)
+    if not imports.modules and not imports.parsers:
+        return []
+    top_funcs = [
+        node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    helpers: dict[str, ParserSpec] = {}
+    # Each pass resolves at least one more link of a helper chain, or nothing changes.
+    for _ in range(len(top_funcs) + 1):
+        before = dict(helpers)
+        outer: dict[str, tuple[ParserSpec, bool]] = {}
+        analyze_parser_scope(tree, path, imports, helpers, outer)
+        for func in top_funcs:
+            _, returned = analyze_parser_scope(func, path, imports, helpers, outer)
+            if returned is not None:
+                helpers[func.name] = returned
+        if helpers == before:
+            break
+    scopes: list[ast.Module | ast.FunctionDef | ast.AsyncFunctionDef] = [
+        tree,
+        *[
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ],
+    ]
+    findings: list[str] = []
+    outer = {}
+    for scope in scopes:
+        scope_findings, _ = analyze_parser_scope(scope, path, imports, helpers, outer)
+        findings.extend(scope_findings)
+    return findings
+
+
 def check_source_content(
     source_bytes: bytes,
     display_path: str,
 ) -> list[str]:
-    """Check Python source bytes for hand-parsed command-line argv."""
+    """Check Python source bytes for hand-parsed or non-intermixed command-line argv."""
     if display_path in EXCEPTIONS:
         return []
     if len(source_bytes) > MAX_SOURCE_BYTES:
@@ -371,6 +974,7 @@ def check_source_content(
         # or inside main()/parse_args() anywhere.
         if (has_cli and not imports_argparse) or id(node) in cli_scope:
             violations.extend(argv_violations(node, display_path, aliases))
+    violations.extend(intermixed_violations(tree, display_path))
     violations.sort()
     return violations
 
@@ -485,7 +1089,7 @@ def main(argv: list[str] | None = None) -> int:
         type=pathlib.Path,
         help="Optional Python files to check (defaults to git-tracked *.py)",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)
 
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     if args.self_test:

@@ -250,6 +250,7 @@ def run_self_test() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run the self-test, or check the named files or every git-tracked file."""
     parser = argparse.ArgumentParser(description=DESCRIPTION)
     parser.add_argument(
         "--self-test",
@@ -262,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
         type=pathlib.Path,
         help="Optional files to check (defaults to git-tracked files)",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)
 
     if args.self_test:
         return run_self_test()

@@ -294,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--self-test", action="store_true", help="run the planted cases")
     parser.add_argument("paths", nargs="*", type=pathlib.Path,
                         help="Python files to check (default: every tracked Python file)")
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)
     if args.self_test:
         return run_self_test()
     try:

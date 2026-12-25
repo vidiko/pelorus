@@ -326,7 +326,7 @@ def main() -> int:
     parser.add_argument("remote", nargs="?", help="remote name (ignored)")
     parser.add_argument("url", nargs="?", help="remote URL (ignored)")
     parser.add_argument("--self-test", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
     if args.self_test:
         return run_self_test()
     return check_pushed_head(pre_push_stream(sys.stdin.buffer), Path.cwd())

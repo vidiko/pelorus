@@ -190,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true", help="Run planted self-test cases")
     parser.add_argument("paths", nargs="*", type=pathlib.Path, help="Optional files to check")
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)
 
     if args.self_test:
         return run_self_test()

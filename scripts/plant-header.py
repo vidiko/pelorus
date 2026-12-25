@@ -153,7 +153,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("src", nargs="?", type=Path, help="source header path")
     parser.add_argument("out", nargs="?", type=Path, help="output header path")
     parser.add_argument("name", nargs="?", choices=list(PLANTS.keys()), help="plant name")
-    return parser.parse_args(argv)
+    return parser.parse_intermixed_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
