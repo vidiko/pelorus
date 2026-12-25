@@ -908,7 +908,16 @@ when:
   variable that the script does not list as usable in a merge group.
 
 The script reads the workflow files only, not the scripts and composite actions
-they call.
+they call. A pass does not show that GitHub ran the checks: after the queue rule
+is switched on, look at one merge group and compare its check names with the
+ruleset. To undo the triggers, remove the queue rule first; otherwise the queue
+waits for checks that never report.
+
+A changelog render pull request can pass on its own and fail in the queue, when a
+pull request ahead of it brings a new fragment. The rendered `CHANGELOG.md` then
+lacks that fragment, so the failure is correct. Once the fragment has landed, the
+hourly render workflow refreshes its pull request and arms auto-merge again; a
+render made by hand needs a new render on the current `master`.
 
 ### CodeQL code scanning
 

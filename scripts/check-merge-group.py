@@ -10,8 +10,9 @@ The required names come from .github/rulesets/main.json.
 
 The workflows are read as text in the one layout this repository uses. Job
 keys, step conditions, expressions and GITHUB_ variables are allow-lists:
-anything not listed is refused, so a new form has to be judged and added here. Scripts and composite
-actions that a step calls are not read.
+anything not listed is refused, so a new form has to be judged and added here.
+Scripts and composite actions that a step calls are not read, and a pass does
+not show that GitHub ran the checks.
 
 Usage:
     check-merge-group.py
@@ -463,7 +464,7 @@ def main() -> int:
     for error in errors:
         print(f"check-merge-group: {error}", file=sys.stderr)
     if not errors:
-        print("check-merge-group: every required check runs for a merge group")
+        print("check-merge-group: triggers, jobs, conditions and values are all listed")
     return 1 if errors else 0
 
 
