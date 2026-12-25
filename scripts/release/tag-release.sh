@@ -82,8 +82,13 @@ write_forge_stubs() {
 #!/bin/sh
 [ "\$1" = git@github.com ] || exit 1
 case "\$2" in
-"git-receive-pack 'fixture/name.git'") exec git receive-pack "$tmp/origin.git" ;;
-"git-upload-pack 'fixture/name.git'") exec git upload-pack "$tmp/origin.git" ;;
+"git-receive-pack 'fixture/name.git'")
+    git receive-pack "$tmp/origin.git" || exit 1
+    [ ! -e "$tmp/lost-answer" ] || exit 1
+    exit 0 ;;
+"git-upload-pack 'fixture/name.git'")
+    [ ! -e "$tmp/unreadable" ] || exit 1
+    exec git upload-pack "$tmp/origin.git" ;;
 esac
 exit 1
 EOF
@@ -253,24 +258,53 @@ expect_tag_state() {
     fi
 }
 
-# A push that origin refuses must fail and name the recovery.
+# A failed push says nothing about origin, so the script has to look there: a
+# refused tag goes, a stored one is read back, and an unreadable origin keeps it.
 self_test_failed_push() {
-    local tmp="$1" ok=1
+    local tmp="$1" repo="$1/repo" hook="$1/origin.git/hooks/pre-receive" failures=0
     shift
-    printf '#!/bin/sh\nexit 1\n' >"$tmp/origin.git/hooks/pre-receive"
-    chmod +x "$tmp/origin.git/hooks/pre-receive"
-    if (cd "$tmp/repo" && bash "$SCRIPT_PATH" "$@" >"$tmp/failed-push.out" 2>&1); then
-        ok=0
+    printf '#!/bin/sh\nexit 1\n' >"$hook"
+    chmod +x "$hook"
+    run_planted_case "$repo" "push refused by origin" "$@" || failures=$((failures + 1))
+    expect_tag_state "$tmp" "push refused by origin" no no || failures=$((failures + 1))
+
+    printf '#!/bin/sh\n: >"%s"\nexit 1\n' "$tmp/unreadable" >"$hook"
+    if (cd "$repo" && bash "$SCRIPT_PATH" "$@" >"$tmp/failed-push.out" 2>&1) ||
+        ! grep -qF 'check-tag-identity.py forge v0.4.0-rc.1 --sha' "$tmp/failed-push.out"; then
+        echo "self-test FAIL: failed push with an unreadable origin" >&2
+        failures=$((failures + 1))
     fi
-    grep -qF 'git tag -d v0.4.0-rc.1' "$tmp/failed-push.out" || ok=0
-    expect_tag_state "$tmp" "failed push" yes no || ok=0
-    rm "$tmp/origin.git/hooks/pre-receive"
-    git -C "$tmp/repo" tag -d v0.4.0-rc.1 >/dev/null || ok=0
-    if [ "$ok" -eq 0 ]; then
-        echo "self-test FAIL: failed push" >&2
-        return 1
+    expect_tag_state "$tmp" "failed push with an unreadable origin" yes no || failures=$((failures + 1))
+    rm "$hook" "$tmp/unreadable"
+    git -C "$repo" tag -d v0.4.0-rc.1 >/dev/null || failures=$((failures + 1))
+    [ "$failures" -eq 0 ] || return 1
+    echo "self-test PASS: failed push cleaned up or left with its recovery"
+}
+
+# Origin can store the tag although the push reports a failure. The read-back
+# decides then, as after any other push.
+self_test_lost_answer() {
+    local tmp="$1" repo="$1/repo" sha="$2" failures=0
+    shift 2
+    : >"$tmp/lost-answer"
+    write_forge_tag "$tmp/forge.json" "$sha" false
+    run_planted_case "$repo" "stored tag of a failed push reads as unverified" "$@" || failures=$((failures + 1))
+    drop_fixture_tag "$repo" || failures=$((failures + 1))
+    write_forge_tag "$tmp/forge.json" "$sha" true
+    if ! (cd "$repo" && bash "$SCRIPT_PATH" "$@" >"$tmp/lost-answer.out" 2>&1); then
+        cat "$tmp/lost-answer.out" >&2
+        echo "self-test FAIL: stored tag of a failed push was refused" >&2
+        failures=$((failures + 1))
     fi
-    echo "self-test PASS: failed push refused with its recovery"
+    expect_tag_state "$tmp" "stored tag of a failed push" yes yes || failures=$((failures + 1))
+    rm "$tmp/lost-answer"
+    drop_fixture_tag "$repo" || failures=$((failures + 1))
+    [ "$failures" -eq 0 ] || return 1
+    echo "self-test PASS: stored tag of a failed push read back"
+}
+
+drop_fixture_tag() {
+    git --git-dir="$1/../origin.git" update-ref -d refs/tags/v0.4.0-rc.1 && git -C "$1" tag -d v0.4.0-rc.1 >/dev/null
 }
 
 # Nothing may be tagged unless origin pushes to the named forge repository and
@@ -307,6 +341,10 @@ EOF
     git -C "$bare" rev-parse -q --verify refs/tags/v0.4.0-rc.9 >/dev/null || ok=0
     expect_tag_state "$tmp" "candidate pushed during the run" no no || ok=0
     git -C "$bare" update-ref -d refs/tags/v0.4.0-rc.9
+    printf '#!/bin/sh\n: >"%s"\nexec "%s" "$@"\n' "$tmp/unreadable" "$tmp/gpg-stub" >"$tmp/late-stub"
+    run_planted_case "$repo" "tags unreadable right before the push" "$@" || ok=0
+    expect_tag_state "$tmp" "tags unreadable right before the push" no no || ok=0
+    rm "$tmp/unreadable"
     git -C "$repo" config gpg.program "$tmp/gpg-stub"
     [ "$ok" -eq 1 ]
 }
@@ -498,13 +536,13 @@ self_test_identity() {
     write_forge_tag "$tmp/forge.json" "$sha" false
     run_planted_case "$repo" "tag the forge reads as unverified" "${args[@]}" || failures=$((failures + 1))
     expect_tag_state "$tmp" "tag the forge reads as unverified" yes yes || failures=$((failures + 1))
-    git -C "$repo" push -q origin :refs/tags/v0.4.0-rc.1
-    git -C "$repo" tag -d v0.4.0-rc.1 >/dev/null
+    drop_fixture_tag "$repo" || failures=$((failures + 1))
     write_forge_tag "$tmp/forge.json" "$sha" true
 
     self_test_refused_push "$tmp" "${args[@]}" || failures=$((failures + 1))
     self_test_late_candidate "$tmp" "${args[@]}" || failures=$((failures + 1))
     self_test_failed_push "$tmp" "${args[@]}" || failures=$((failures + 1))
+    self_test_lost_answer "$tmp" "$sha" "${args[@]}" || failures=$((failures + 1))
 
     if (cd "$repo" && bash "$SCRIPT_PATH" "${args[@]}" >"$tmp/push.out" 2>&1); then
         echo "self-test PASS: declared tagger tagged and pushed"
@@ -551,7 +589,7 @@ self_test() {
         echo "tag-release: self-test FAILED ($failures failure(s))" >&2
         return 1
     fi
-    echo "tag-release: self-test passed (23 cases)"
+    echo "tag-release: self-test passed (27 cases)"
 }
 
 resolve_sha() {
@@ -684,6 +722,24 @@ emit_tag() {
     fi
 }
 
+# Origin can store a tag although git reports a failed push, for example when the
+# connection breaks before the answer. Succeeds when origin holds the tag.
+after_failed_push() {
+    local tag="$1" sha="$2" repo="$3" now
+    if ! now="$(destination_tags)"; then
+        echo "error: the push failed and origin cannot be read. Look for '$tag' there before anything else:" >&2
+        echo "  origin holds it: do not move it, run python3 -I scripts/release/check-tag-identity.py forge $tag --sha $sha --repo $repo" >&2
+        echo "  origin does not hold it: run git tag -d $tag, then this script again" >&2
+        return 1
+    fi
+    if ! grep -qxF -- "$tag" <<<"$now"; then
+        echo "error: the push failed and origin does not hold '$tag'; run this script again" >&2
+        git tag -d "$tag"
+        return 1
+    fi
+    echo "warning: the push reported a failure, but origin holds '$tag'; reading it back" >&2
+}
+
 # The checks read the tags once. A candidate pushed since then would leave a
 # refused final tag in public; the release build stays the backstop for one that
 # arrives during the push itself.
@@ -695,9 +751,7 @@ push_tag() {
         return 1
     fi
     if ! git push origin "refs/tags/$tag"; then
-        echo "error: the push failed; check that origin does not hold '$tag'" >&2
-        echo "Then delete the local tag (git tag -d $tag) and run this script again, so that the pushed tag is read back" >&2
-        return 1
+        after_failed_push "$tag" "$sha" "$repo" || return 1
     fi
     if ! tag_identity forge "$tag" --sha "$sha" --repo "$repo"; then
         echo "error: the pushed tag '$tag' is not verified; stop its release run, do not move the tag" >&2

@@ -137,7 +137,8 @@ notes). From 0.4.0 on, `tag-release.sh` and the release build refuse the tag
 when the newest candidate of that version was not published.
 
 If the release build still refuses a final tag that is already public, leave the
-tag where it is. Look at the newest candidate:
+tag where it is. Wait until the release run of the newest candidate has ended,
+then look at that candidate:
 
 - It is a published prerelease by now, for example because its release run was
   still going: re-run the failed jobs of the run of the final tag.
