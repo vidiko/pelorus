@@ -884,6 +884,22 @@ the `Makefile`, and the managed block at the end of `.gitattributes` byte for
 byte with the pinned engine's assets. Refresh them only with the adoption
 command in the ADR, never by hand.
 
+### Checks in a merge queue
+
+A GitHub merge queue tests each group of pull requests on a temporary branch and
+merges only when every required check reports there. Each workflow that carries a
+required check therefore also has the `merge_group` trigger.
+
+| Kind of check | In a merge group |
+| --- | --- |
+| Builds, tests, scans, documentation and lint | Run on the merged content; diffs start at the group's base commit |
+| Commit messages, DCO sign-off, co-change exemptions, 20 h changelog render limit | Decided on the pull request; a step in the same job says so |
+
+`scripts/check-merge-group.py` compares `.github/rulesets/main.json` with the
+workflows. It fails when a required check has no job, when the job's workflow
+lacks the trigger, or when a step would run with an empty diff base. It runs in
+`make docs-check` and in the CI `docs` job.
+
 ### CodeQL code scanning
 
 The repository scans C/C++, Python, and GitHub Actions workflows with CodeQL

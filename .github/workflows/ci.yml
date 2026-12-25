@@ -5,6 +5,8 @@ on:
     branches: [master]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
   # The Release workflow calls this file so a tag publishes only after the
   # full CI matrix (FFmpeg stack, sanitizers, Windows, docs) is green.
   workflow_call:
@@ -681,17 +683,17 @@ jobs:
           scripts/check-python-lint.sh
       # ADR-0258: refuse new cppcheck findings and changed Python format drift.
       - name: Install cppcheck
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cppcheck
       - name: Changed-code lint (cppcheck delta, ruff format on changed lines)
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
-          BASE_REF: ${{ github.base_ref }}
+          DIFF_BASE: ${{ github.event.merge_group.base_sha || format('origin/{0}', github.base_ref) }}
         run: |
           python3 -I scripts/check-changed-lint.py --cppcheck cppcheck --self-test
-          python3 -I scripts/check-changed-lint.py --cppcheck cppcheck --base "origin/${BASE_REF}"
+          python3 -I scripts/check-changed-lint.py --cppcheck cppcheck --base "${DIFF_BASE}"
       - name: Load build configuration
         uses: ./.github/actions/load-build-config
       - name: Changelog render owed at most 24 h
@@ -707,10 +709,10 @@ jobs:
         if: github.event_name == 'pull_request'
         run: python3 -I scripts/release/check-changelog-staleness.py --pull-request --max-age-hours 20
       - name: A changed CHANGELOG.md matches its fragments
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
-          BASE_REF: ${{ github.base_ref }}
-        run: if git diff --quiet "origin/${BASE_REF}...HEAD" -- CHANGELOG.md; then echo "CHANGELOG.md unchanged"; else bash scripts/release/concat-changelog-fragments.sh --check; fi
+          DIFF_BASE: ${{ github.event.merge_group.base_sha || format('origin/{0}', github.base_ref) }}
+        run: if git diff --quiet "${DIFF_BASE}...HEAD" -- CHANGELOG.md; then echo "CHANGELOG.md unchanged"; else bash scripts/release/concat-changelog-fragments.sh --check; fi
       - name: Co-change rules hold over the pull request
         if: github.event_name == 'pull_request'
         env:
@@ -718,6 +720,9 @@ jobs:
         run: |
           python3 -I scripts/check-cochange.py --self-test
           python3 -I scripts/check-cochange.py --require-base --base "origin/${BASE_REF}" --head HEAD
+      - name: Checks decided on the pull request
+        if: github.event_name == 'merge_group'
+        run: echo "Co-change exemptions (commit trailers), the 20 h render debt and the changelog tool self-tests were decided on the pull request."
       - name: Every ADR has an index row
         run: |
           missing=0
@@ -744,6 +749,8 @@ jobs:
         run: |
           python3 -I scripts/check-ci-test-wiring.py --self-test
           python3 -I scripts/check-ci-test-wiring.py
+          python3 -I scripts/check-merge-group.py --self-test
+          python3 -I scripts/check-merge-group.py
       - name: Documented zero-copy recipes run verbatim
         run: |
           python3 -I ffmpeg-patches/test/doc-recipes-smoke.py --self-test
@@ -770,6 +777,7 @@ jobs:
           "$PY310" -I scripts/adr/check-status.py --self-test
           "$PY310" -I scripts/check-doc-recipes.py --self-test
           "$PY310" -I scripts/check-ci-test-wiring.py --self-test
+          "$PY310" -I scripts/check-merge-group.py --self-test
           "$PY310" -I scripts/check-cochange.py --self-test
           "$PY310" -I scripts/release/check-changelog-staleness.py --self-test
           "$PY310" -I scripts/release/open-render-pr.py --self-test
