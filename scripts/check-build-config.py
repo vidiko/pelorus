@@ -4984,6 +4984,15 @@ def _tag_identity_cases(release: str) -> dict[str, tuple[str, str]]:
             release.replace(step_if, "        if: false\n", 1),
             unchecked,
         ),
+        "tag identity skipped in a manual run on a tag": (
+            release.replace(
+                step_if,
+                "        if: github.event_name == 'push' "
+                "&& startsWith(github.ref, 'refs/tags/')\n",
+                1,
+            ),
+            unchecked,
+        ),
         "ci does not wait for the tag identity": (
             release.replace(f"    {TAG_IDENTITY_NEEDS}\n", "", 1),
             f"the ci call must need {TAG_IDENTITY_JOB}",

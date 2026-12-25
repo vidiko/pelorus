@@ -56,10 +56,11 @@ def load_declared(doc: object) -> tuple[str, str]:
     if not isinstance(doc, dict) or set(doc) != {"schema", "name", "email"}:
         raise ValueError("release-tagger.json needs exactly schema, name and email")
     name, email = doc["name"], doc["email"]
-    if doc["schema"] != 1 or not all(isinstance(v, str) and v for v in (name, email)):
-        raise ValueError(
-            "release-tagger.json needs schema 1 and a non-empty name and email"
-        )
+    # True and 1.0 equal 1, so the type counts as well.
+    if type(doc["schema"]) is not int or doc["schema"] != 1:
+        raise ValueError("release-tagger.json needs the integer 1 as its schema")
+    if not all(isinstance(v, str) and v for v in (name, email)):
+        raise ValueError("release-tagger.json needs a non-empty name and email")
     return name, email
 
 
@@ -281,6 +282,8 @@ def _declared_failures() -> list[str]:
     for label, doc in {
         "a list": [],
         "schema 2": {**good, "schema": 2},
+        "schema true": {**good, "schema": True},
+        "schema 1.0": {**good, "schema": 1.0},
         "an empty email": {**good, "email": ""},
         "no name": {"schema": 1, "email": "e"},
         "an extra key": {**good, "extra": 1},

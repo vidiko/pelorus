@@ -97,6 +97,8 @@ exist.
    other than the one in `scripts/release/release-tagger.json`, and it refuses to
    tag when `origin` pushes to anything but the repository it reads back
    (`vidiko/pelorus`, or the one named with `--repo` or `GITHUB_REPOSITORY`).
+   It also refuses when a Git `insteadOf` rule would send its search for an
+   existing tag to another address than the push; remove that rule first.
    After the push it reads tagger and verification back from the forge
    ([ADR-0266](../adr/0266-release-tag-identity.md)). When that last read fails,
    stop the release run and leave the tag as it is until you have decided what to
@@ -151,7 +153,9 @@ request with signed commits and the required checks.
 ## Rehearse
 
 A manual dispatch of `Release` runs `ci` and `build` without the tag steps and
-never publishes. To rehearse the tag steps, push `vX.Y.Z-rc.N` in a fork, or
+never publishes. Started on a tag instead of a branch, it still runs the
+`tag-identity` check, because its files are signed as `refs/tags/<tag>`, the
+identity that verifies a release. To rehearse the tag steps, push `vX.Y.Z-rc.N` in a fork, or
 test the rules directly: `python3 -I scripts/release/verify-release.py --self-test`,
 `python3 -I scripts/release/check-candidate-legs.py --self-test`,
 `python3 -I scripts/release/check-changelog-staleness.py --self-test`,

@@ -13,7 +13,8 @@ permissions:
 
 jobs:
   # First gate (ADR-0266): the forge must read the pushed tag as verified and by
-  # the declared tagger. A run without a tag has nothing to check here.
+  # the declared tagger. A manual run on a tag is checked too: its files are
+  # signed as refs/tags/<tag>. A run on a branch has nothing to check here.
   tag-identity:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
