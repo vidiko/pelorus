@@ -722,7 +722,7 @@ jobs:
           python3 -I scripts/check-cochange.py --require-base --base "origin/${BASE_REF}" --head HEAD
       - name: Checks decided on the pull request
         if: github.event_name == 'merge_group'
-        run: echo "Co-change exemptions (commit trailers), the 20 h render debt and the changelog tool self-tests were decided on the pull request."
+        run: echo "The co-change rules (exemptions are commit trailers), the 20 h render debt and the changelog tool self-tests were decided on the pull request."
       - name: Every ADR has an index row
         run: |
           missing=0
