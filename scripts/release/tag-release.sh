@@ -15,6 +15,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 
+# Only the self-test puts this file into the bare repository it creates.
+FIXTURE_MARK=pelorus-self-test-origin
 SELF_TEST_TMP=""
 cleanup() {
     if [ -n "${SELF_TEST_TMP:-}" ] && [ -d "${SELF_TEST_TMP:-}" ]; then
@@ -39,7 +41,7 @@ Options:
                      from the forge
   --forge-tag-file FILE
                      Read the forge's tag object from FILE (self-tests; needs
-                     --push and an origin that pushes to a local directory only)
+                     --push and the origin that --self-test creates)
   --self-test        Run internal regression and planted-defect test suite
   -h, --help         Show this help message
 EOF
@@ -181,6 +183,7 @@ init_signing_fixture() {
     git -C "$repo" config gpg.program "$tmp/gpg-stub"
     git -C "$repo" config user.signingKey fixture
     git init -q --bare "$tmp/origin.git"
+    : >"$tmp/origin.git/$FIXTURE_MARK"
     git -C "$repo" remote add origin "$tmp/origin.git"
 }
 
@@ -265,23 +268,77 @@ self_test_destination() {
     echo "self-test PASS: every push URL of origin checked"
 }
 
-# Each part of the rule is planted alone: a URL that is not absolute, and one
-# that is no directory. self_test_identity plants a second, remote URL.
+# Each part of the rule is planted alone: a marked repository with a relative
+# URL, a local repository without the mark, and two marked ones.
 self_test_local_destination() {
     local repo="$1/local-destination" url ok=1
     git init -q "$repo"
     mkdir "$repo/relative"
+    : >"$repo/relative/$FIXTURE_MARK"
+    git init -q --bare "$1/unmarked.git"
     git -C "$repo" remote add origin "$1/origin.git"
     (cd "$repo" && local_destination) || ok=0
-    for url in relative "$1/missing.git"; do
+    for url in relative "$1/unmarked.git"; do
         git -C "$repo" remote set-url origin "$url"
         if (cd "$repo" && local_destination) 2>/dev/null; then ok=0; fi
     done
+    git -C "$repo" remote set-url origin "$1/origin.git"
+    git -C "$repo" remote set-url --push origin "$1/origin.git"
+    git -C "$repo" remote set-url --push --add origin "$1/origin.git"
+    if (cd "$repo" && local_destination) 2>/dev/null; then ok=0; fi
     if [ "$ok" -eq 0 ]; then
         echo "self-test FAIL: local push destination" >&2
         return 1
     fi
-    echo "self-test PASS: a tag file needs a local push destination"
+    echo "self-test PASS: a tag file needs the push destination of the self-test"
+}
+
+# Put a declaration into a new commit of the fixture and print the commit.
+commit_declaration() {
+    local repo="$1" email="$2" dir="$1/scripts/release"
+    mkdir -p "$dir"
+    python3 -I - "$SCRIPT_DIR/release-tagger.json" "$email" <<'EOF' >"$dir/release-tagger.json"
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    declared = json.load(handle)
+if sys.argv[2]:
+    declared["email"] = sys.argv[2]
+json.dump(declared, sys.stdout)
+EOF
+    git -C "$repo" add scripts
+    git -C "$repo" commit -q --allow-empty -m "declaration"
+    git -C "$repo" rev-parse HEAD
+}
+
+# The release run reads the declaration of the tagged commit. The last case runs
+# the whole script, and only the declaration can refuse it: the same commit
+# without its own declaration is the green case.
+self_test_declaration() {
+    local tmp="$1" base="$2" repo="$1/declaration" same other bare ok=1
+    git clone -q "$1/repo" "$repo" 2>/dev/null
+    git -C "$repo" checkout -q --detach "$base"
+    same="$(commit_declaration "$repo" "")" || ok=0
+    other="$(commit_declaration "$repo" other@example.invalid)" || ok=0
+    git -C "$repo" mv scripts/release/release-tagger.json scripts/release/check-tag-identity.py
+    git -C "$repo" commit -q -m "check without declaration"
+    bare="$(git -C "$repo" rev-parse HEAD)"
+    (cd "$repo" && tag_identity declaration --sha "$base") >/dev/null || ok=0
+    (cd "$repo" && tag_identity declaration --sha "$same") >/dev/null || ok=0
+    if (cd "$repo" && tag_identity declaration --sha "$other") >/dev/null 2>&1; then ok=0; fi
+    if (cd "$repo" && tag_identity declaration --sha "$bare") >/dev/null 2>&1; then ok=0; fi
+    if (cd "$repo" && tag_identity declaration --sha missing) >/dev/null 2>&1; then ok=0; fi
+    mkdir "$tmp/declaration-runs"
+    write_fixture_runs "$tmp/declaration-runs" "$other"
+    if (cd "$repo" && bash "$SCRIPT_PATH" v0.4.0-rc.1 --sha "$other" --dry-run \
+        --runs-file "$tmp/declaration-runs/runs-green.json") >"$tmp/declaration.out" 2>&1; then ok=0; fi
+    grep -qF 'its release run would refuse the tag' "$tmp/declaration.out" || ok=0
+    if [ "$ok" -eq 0 ]; then
+        echo "self-test FAIL: tagger declaration of the tagged commit" >&2
+        return 1
+    fi
+    echo "self-test PASS: tagged commit with another declared tagger refused"
 }
 
 # The search asks the repository that receives the push, not the fetch side,
@@ -389,13 +446,14 @@ self_test() {
 
     run_green_case "$repo" "$tmp/green.out" v0.4.0-rc.1 --sha "$commit_rc1" --runs-file "$tmp/runs-green.json" --dry-run || failures=$((failures + 1))
 
+    self_test_declaration "$tmp" "$commit_rc1" || failures=$((failures + 1))
     self_test_identity "$tmp" "$commit_rc1" || failures=$((failures + 1))
 
     if [ "$failures" -ne 0 ]; then
         echo "tag-release: self-test FAILED ($failures failure(s))" >&2
         return 1
     fi
-    echo "tag-release: self-test passed (20 cases)"
+    echo "tag-release: self-test passed (21 cases)"
 }
 
 resolve_sha() {
@@ -484,16 +542,15 @@ check_candidate_legs() {
     fi
 }
 
-# A tag file stands in for the forge, so nothing may reach a real one.
+# A tag file stands in for the forge, so the push may only reach the one
+# repository that the self-test created. A local repository can be a real one.
 local_destination() {
-    local urls url
-    urls="$(git remote get-url --push --all origin)" || return 1
-    while IFS= read -r url; do
-        if [[ "$url" != /* ]] || [ ! -d "$url" ]; then
-            echo "error: --forge-tag-file needs an origin that pushes to a local directory only" >&2
-            return 1
-        fi
-    done <<<"$urls"
+    local url
+    url="$(git remote get-url --push --all origin)" || return 1
+    if [[ "$url" != /* || "$url" == *$'\n'* || ! -f "$url/$FIXTURE_MARK" ]]; then
+        echo "error: --forge-tag-file is for the self-test and needs the origin it creates" >&2
+        return 1
+    fi
 }
 
 tag_identity() {
@@ -574,6 +631,7 @@ main() {
     elif [ "$dry_run" -eq 0 ]; then
         tag_identity destination --repo "$repo"
     fi
+    tag_identity declaration --sha "$sha"
     emit_tag "$tag" "$sha" "$dry_run"
     if [ "$push" -eq 1 ]; then
         push_tag "$tag" "$sha" "$repo" "$forge_tag_file"

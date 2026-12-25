@@ -99,6 +99,10 @@ exist.
    (`vidiko/pelorus`, or the one named with `--repo` or `GITHUB_REPOSITORY`).
    It also refuses when a Git `insteadOf` rule would send its search for an
    existing tag to another address than the push; remove that rule first.
+   The commit to tag must declare the same tagger as the checkout you run the
+   script from, because the release run reads the declaration of the tagged
+   commit. If they differ, change `release-tagger.json` on the branch you
+   release from and tag the new commit.
    After the push it reads tagger and verification back from the forge
    ([ADR-0266](../adr/0266-release-tag-identity.md)). When that last read fails,
    stop the release run and leave the tag as it is until you have decided what to

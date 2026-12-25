@@ -5,6 +5,7 @@
 
   check-tag-identity.py config
   check-tag-identity.py object TAG
+  check-tag-identity.py declaration --sha SHA
   check-tag-identity.py destination --repo OWNER/NAME
   check-tag-identity.py forge TAG --sha SHA (--repo OWNER/NAME | --tag-file FILE)
   check-tag-identity.py --self-test
@@ -15,6 +16,10 @@ replaces it with its own.
   config   the identity git would write into a new tag here is the declared one;
   object   the local TAG is an annotated tag by the declared tagger and
            `git verify-tag` accepts its signature;
+  declaration
+           the commit SHA declares the same tagger as this checkout, because
+           the release run checks the tag against the tagged commit. A commit
+           older than this check holds neither file and is accepted;
   destination
            `git push origin` writes to OWNER/NAME on github.com and nowhere
            else, so that `forge` reads the repository that received the tag;
@@ -38,6 +43,8 @@ import time
 from pathlib import Path
 
 DECLARED = Path(__file__).with_name("release-tagger.json")
+DECLARED_PATH = "scripts/release/release-tagger.json"
+PROGRAM_PATH = "scripts/release/check-tag-identity.py"
 FORGE_HOST = "github.com"
 PUSH_URL = re.compile(
     r"(?:https://(?:[^/@#?\\]+@)?|ssh://git@|git@)"
@@ -158,6 +165,29 @@ def check_object(tag: str, declared: tuple[str, str]) -> list[str]:
             f"git verify-tag refuses the signature: {verified.stderr.strip()}"
         )
     return errors
+
+
+def check_declaration(sha: str, declared: tuple[str, str]) -> list[str]:
+    """The release run reads the declaration of the tagged commit, not this one."""
+    paths = (DECLARED_PATH, PROGRAM_PATH)
+    listed = run("git", "ls-tree", "--full-tree", "--name-only", sha, "--", *paths)
+    if listed.returncode != 0:
+        return [f"cannot list the files of {sha}: {listed.stderr.strip()}"]
+    present = listed.stdout.splitlines()
+    if not present:
+        return []
+    if DECLARED_PATH not in present:
+        return [f"{sha} checks its release tag but declares no tagger"]
+    shown = run("git", "show", f"{sha}:{DECLARED_PATH}")
+    if shown.returncode != 0:
+        return [f"cannot read {DECLARED_PATH} at {sha}: {shown.stderr.strip()}"]
+    there = load_declared(json.loads(shown.stdout))
+    if there == declared:
+        return []
+    return [
+        f"{sha} declares {there[0]!r} <{there[1]}>, this checkout declares "
+        f"{declared[0]!r} <{declared[1]}>; its release run would refuse the tag"
+    ]
 
 
 def check_destination(repo: str) -> list[str]:
@@ -311,6 +341,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     modes = parser.add_subparsers(dest="mode")
     modes.add_parser("config")
     modes.add_parser("object").add_argument("tag")
+    modes.add_parser("declaration").add_argument("--sha", required=True)
     modes.add_parser("destination").add_argument("--repo", required=True)
     forge = modes.add_parser("forge")
     forge.add_argument("tag")
@@ -320,7 +351,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     source.add_argument("--tag-file")
     args = parser.parse_args(argv)
     if not args.self_test and args.mode is None:
-        parser.error("name a mode: config, object, destination or forge")
+        parser.error("name a mode: config, object, declaration, destination or forge")
     return args
 
 
@@ -331,6 +362,8 @@ def check(args: argparse.Namespace, declared: tuple[str, str]) -> list[str]:
         return check_config(declared)
     if args.mode == "object":
         return check_object(args.tag, declared)
+    if args.mode == "declaration":
+        return check_declaration(args.sha, declared)
     if args.mode == "destination":
         return check_destination(args.repo)
     if args.tag_file:
