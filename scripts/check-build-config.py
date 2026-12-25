@@ -3491,6 +3491,8 @@ def _validate_rc_steps(relative: str, block: str) -> list[str]:
         "test -s",
         "python3 -I scripts/release/verify-release.py tag",
         "--tags-file",
+        'gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100"',
+        "--releases-file",
         "set -o pipefail",
         "GITHUB_OUTPUT",
     ):
@@ -7232,12 +7234,22 @@ def _rc_build_cases(build: str) -> dict[str, tuple[str, str]]:
             build.replace('          test -s "$RUNNER_TEMP/tags.txt"\n', "", 1),
             "tag shape step is missing test -s",
         ),
+        "shape step does not read published releases": (
+            build.replace("gh api --paginate --slurp", "echo", 1),
+            "tag shape step is missing gh api --paginate --slurp",
+        ),
+        "shape step ignores published releases": (
+            build.replace("--releases-file", "--other-file", 1),
+            "tag shape step is missing --releases-file",
+        ),
         "no version file check": (
             build.replace("verify-release.py version", "verify-release.py other", 1),
             "tag==version step is missing python3 -I scripts/release/verify-release.py version",
         ),
         "no candidate legs step": (
-            build.replace("name: Candidate legs are green on this commit", "name: Other", 1),
+            build.replace(
+                "name: Candidate legs are green on this commit", "name: Other", 1
+            ),
             "release build is missing the candidate legs step",
         ),
         "legs step for every tag": (

@@ -371,6 +371,28 @@ self_test_tag_search() {
     echo "self-test PASS: existing tag searched at the push destination"
 }
 
+# A candidate tag whose release run was refused must not admit the final.
+self_test_published_candidate() {
+    local repo="$1/published" bin="$1/gh-bin" ok=1
+    local rc='{"tag_name": "v0.4.0-rc.1", "draft": false, "prerelease": true}'
+    git clone -q "$1/repo" "$repo" 2>/dev/null
+    git -C "$repo" tag v0.4.0-rc.1
+    mkdir "$bin"
+    printf '#!/bin/sh\ncat "%s/releases.json"\n' "$bin" >"$bin/gh"
+    chmod +x "$bin/gh"
+    printf '[[%s]]' "$rc" >"$bin/releases.json"
+    (cd "$repo" && PATH="$bin:$PATH" check_tag_shape v0.4.0 fixture/name) || ok=0
+    printf '[[]]' >"$bin/releases.json"
+    if (cd "$repo" && PATH="$bin:$PATH" check_tag_shape v0.4.0 fixture/name) 2>/dev/null; then ok=0; fi
+    rm "$bin/releases.json"
+    if (cd "$repo" && PATH="$bin:$PATH" check_tag_shape v0.4.0 fixture/name) 2>/dev/null; then ok=0; fi
+    if [ "$ok" -eq 0 ]; then
+        echo "self-test FAIL: final release without a published candidate" >&2
+        return 1
+    fi
+    echo "self-test PASS: final release needs a published candidate"
+}
+
 self_test_identity() {
     local tmp="$1" sha="$2" repo="$1/repo" failures=0
     local -a args=(v0.4.0-rc.1 --sha "$sha" --runs-file "$tmp/runs-green.json" --push)
@@ -447,13 +469,14 @@ self_test() {
     run_green_case "$repo" "$tmp/green.out" v0.4.0-rc.1 --sha "$commit_rc1" --runs-file "$tmp/runs-green.json" --dry-run || failures=$((failures + 1))
 
     self_test_declaration "$tmp" "$commit_rc1" || failures=$((failures + 1))
+    self_test_published_candidate "$tmp" || failures=$((failures + 1))
     self_test_identity "$tmp" "$commit_rc1" || failures=$((failures + 1))
 
     if [ "$failures" -ne 0 ]; then
         echo "tag-release: self-test FAILED ($failures failure(s))" >&2
         return 1
     fi
-    echo "tag-release: self-test passed (21 cases)"
+    echo "tag-release: self-test passed (22 cases)"
 }
 
 resolve_sha() {
@@ -469,9 +492,19 @@ resolve_sha() {
     fi
 }
 
+# Only a final vX.Y.0 follows a candidate, so only that asks the forge which
+# candidates were published.
 check_tag_shape() {
-    local tag="$1"
-    if ! python3 -I "$SCRIPT_DIR/verify-release.py" tag "$tag" >/dev/null; then
+    local tag="$1" repo="$2" releases
+    local -a args=(tag "$tag")
+    if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.0$ ]]; then
+        if ! releases="$(gh api --paginate --slurp "repos/$repo/releases?per_page=100")"; then
+            echo "error: cannot list the releases of $repo" >&2
+            return 1
+        fi
+        args+=(--releases-file /dev/stdin)
+    fi
+    if ! python3 -I "$SCRIPT_DIR/verify-release.py" "${args[@]}" <<<"${releases:-}" >/dev/null; then
         echo "error: tag '$tag' failed verification" >&2
         return 1
     fi
@@ -621,7 +654,7 @@ main() {
     [ -n "$forge_tag_file" ] && [ "$push" -eq 0 ] && { echo "error: --forge-tag-file needs --push" >&2; exit 2; }
 
     sha="$(resolve_sha "$sha" "$runs_file")"
-    check_tag_shape "$tag"
+    check_tag_shape "$tag" "$repo"
     check_tag_exists "$tag" "$runs_file"
     check_meson_version "$sha" "$tag"
     check_candidate_legs "$sha" "$repo" "$runs_file"

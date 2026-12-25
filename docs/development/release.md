@@ -17,8 +17,9 @@ workflow shape is in [build](build.md#release).
 `scripts/release/verify-release.py tag` also refuses an rc whose predecessor is
 missing (`rc.3` without `rc.2`), an rc number that is not above the existing
 ones, an rc of a version that is already released, and a final `vX.Y.0` (from
-0.4.0) without any candidate. The release build runs it on every tag push, with
-the tag list read from the remote.
+0.4.0) without any candidate or whose newest candidate is not a published
+prerelease. The release build runs it on every tag push, with the tag and
+release lists read from the remote; `tag-release.sh` runs it before it tags.
 
 ## Version strings
 
@@ -102,17 +103,24 @@ exist.
    The commit to tag must declare the same tagger as the checkout you run the
    script from, because the release run reads the declaration of the tagged
    commit. If they differ, change `release-tagger.json` on the branch you
-   release from and tag the new commit.
+   release from, merge that change and repeat step 3 for the new commit. The
+   `Tester publish` run of the old commit does not count for the new one.
    After the push it reads tagger and verification back from the forge
    ([ADR-0266](../adr/0266-release-tag-identity.md)). When that last read fails,
-   stop the release run and leave the tag as it is until you have decided what to
-   do with it; the run's first job, `tag-identity`, refuses the same tag.
+   stop the release run by hand and leave the tag as it is until you have decided
+   what to do with it. Do not rely on the run to stop itself: its first job,
+   `tag-identity`, reads the forge again with its own token. It refuses a tag that
+   the forge does not verify, but if only the local read failed, the run goes on
+   to build and publish.
    A fork that signs tags with an SSH key must set `gpg.ssh.allowedSignersFile`
    first: without it Git cannot check the signature, and the script deletes the
    new tag before the push.
 5. Watch the run. The result is a prerelease with the same assets as a release
    plus `CANDIDATE_LEGS.json`. `gh release view vX.Y.Z-rc.N --json isPrerelease`
-   must print `true`.
+   must print `true`. If a job failed for a passing reason such as a network
+   error, re-run the failed jobs. If the run still published no prerelease, cut
+   the next candidate. The final release is refused until the newest candidate is
+   a published prerelease: a candidate tag alone does not count.
 
 ## Cut the final release
 
@@ -123,8 +131,8 @@ whole release: merge the bullets of the candidate sections into it, write its
 `### Highlights` subsection by hand (3 to 6 user-facing bullets for the whole
 release), keep maintainer-internal items in the closing `### Maintenance`
 subsection, and remove the candidate headings (the prereleases keep their own
-notes). The release build refuses the tag when no candidate of that version
-exists (from 0.4.0).
+notes). From 0.4.0 on, `tag-release.sh` and the release build refuse the tag
+when the newest candidate of that version was not published.
 
 ## Patch release from a patch branch
 
@@ -159,7 +167,8 @@ request with signed commits and the required checks.
 A manual dispatch of `Release` runs `ci` and `build` without the tag steps and
 never publishes. Started on a tag instead of a branch, it still runs the
 `tag-identity` check, because its files are signed as `refs/tags/<tag>`, the
-identity that verifies a release. To rehearse the tag steps, push `vX.Y.Z-rc.N` in a fork, or
+identity that verifies a release. A tag cut before ADR-0266 runs its own older
+workflow file, which has no such check. To rehearse the tag steps, push `vX.Y.Z-rc.N` in a fork, or
 test the rules directly: `python3 -I scripts/release/verify-release.py --self-test`,
 `python3 -I scripts/release/check-candidate-legs.py --self-test`,
 `python3 -I scripts/release/check-changelog-staleness.py --self-test`,

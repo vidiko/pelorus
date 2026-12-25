@@ -9,7 +9,8 @@ name: Release build
 # attestation. release.yml is the only caller.
 #
 # A tag is vX.Y.Z or vX.Y.Z-rc.N (ADR-0176). The tag steps refuse any other
-# shape and any rc numbering gap, an rc goes through the candidate-legs check on
+# shape, any rc numbering gap and a final minor release whose newest rc was not
+# published, an rc goes through the candidate-legs check on
 # its exact commit, and the `prerelease` output tells the publish job which kind
 # of release to create.
 on:
@@ -66,13 +67,18 @@ jobs:
       - name: Release tag shape and rc numbering
         id: tag
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
           git ls-remote --tags --refs origin | sed 's#^.*refs/tags/##' > "$RUNNER_TEMP/tags.txt"
           # The pushed tag is always listed; an empty list means the read failed.
           test -s "$RUNNER_TEMP/tags.txt"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            > "$RUNNER_TEMP/releases.json"
           python3 -I scripts/release/verify-release.py tag "$GITHUB_REF_NAME" \
-            --tags-file "$RUNNER_TEMP/tags.txt" > "$RUNNER_TEMP/tag.out"
+            --tags-file "$RUNNER_TEMP/tags.txt" \
+            --releases-file "$RUNNER_TEMP/releases.json" > "$RUNNER_TEMP/tag.out"
           tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/tag.out"
       - name: Tag matches the project version
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')

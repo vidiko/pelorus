@@ -1507,16 +1507,21 @@ SemVer tags `v<major>.<minor>.<patch>` and release candidates
 v0.1.0 (`PELORUS_ABI_MINOR` bumps on additions). The shared conformance fixture
 must pass in both Pelorus and vmafx before a release that touches the ABI.
 
-The `Release` workflow (`.github/workflows/release.yml`) runs three jobs in
-order ([ADR-0169](../adr/0169-release-provenance-slsa3.md)):
+The `Release` workflow (`.github/workflows/release.yml`) runs four jobs in
+order ([ADR-0169](../adr/0169-release-provenance-slsa3.md),
+[ADR-0266](../adr/0266-release-tag-identity.md)):
 
-1. `ci` calls the whole `CI` workflow (`uses: ./.github/workflows/ci.yml`:
+1. `tag-identity` asks GitHub for the tag and refuses it unless the tag is
+   annotated, verified, points at the commit of the run and names the tagger
+   declared in `scripts/release/release-tagger.json`. On a branch the job passes
+   without this check.
+2. `ci` (`needs: tag-identity`) calls the whole `CI` workflow (`uses: ./.github/workflows/ci.yml`:
    core, FFmpeg patch-stack regenerate, replay, link and smoke, the lavapipe
    lane, sanitizers, Windows, docs), so a tagged commit with a broken stack never builds a
    release. The call runs with the caller's `github` context, and `ci.yml`
    keys its concurrency group on the workflow name so it cannot cancel a push
    or pull-request run.
-2. `build` (`needs: ci`) calls the reusable `.github/workflows/release-build.yml`,
+3. `build` (`needs: ci`) calls the reusable `.github/workflows/release-build.yml`,
    whose only trigger is `workflow_call`. Its one job configures with
    `meson setup --werror build`, builds with `make build`, runs the fast suite,
    checks the rendered changelog, extracts the release notes from the
@@ -1543,12 +1548,12 @@ order ([ADR-0169](../adr/0169-release-provenance-slsa3.md)):
    before the attestation, so the attestation covers only what this job built.
    GitHub signs it with the reusable workflow's identity, isolated from the
    caller: SLSA Build Level 3, which `praetorctl audit` measures (HISS-11).
-3. `publish` (`needs: build`) runs only on a `v*` tag push. It downloads the
+4. `publish` (`needs: build`) runs only on a `v*` tag push. It downloads the
    artefact, re-checks `SHA256SUMS`, and runs `gh release create` with the
    archive, the SBOM, the provenance bundle, `SHA256SUMS`, and
    `SHA256SUMS.sigstore.json`. It is the only job with `contents: write`.
 
-A tag push first checks the tag shape and the rc numbering
+On a tag push, `build` first checks the tag shape and the rc numbering
 (`scripts/release/verify-release.py tag`, [release candidates](release.md)),
 then asserts that `${GITHUB_REF_NAME#v}` equals the version meson
 reports (`meson introspect --projectinfo build`; meson already fails
@@ -1556,8 +1561,12 @@ configuration if `pelorus.h` disagrees), that `pelorus.h` carries the same
 number for number, and fails with an `::error::` line on a mismatch. A
 `vX.Y.Z-rc.N` tag additionally runs the candidate legs check and publishes a
 prerelease that is never `latest`. A manual `workflow_dispatch` is a **non-publishing rehearsal**: it
-runs `ci` and `build`, including the attestation and the signature, skips only
-the tag assertion, and never runs `publish`. Review the tag and the
+runs `ci` and `build`, including the attestation and the signature, skips
+the tag assertion, and never runs `publish`. Dispatched on a branch, it also
+skips the tag identity check. Dispatched on a tag, it runs that check first, and
+neither `ci` nor `build` starts when the check refuses the tag or cannot read it.
+The workflow file comes from the tag, so tags cut before ADR-0266 (up to
+`v0.4.2`) have no such job ([rehearse](release.md#rehearse)). Review the tag and the
 `## [X.Y.Z]` notes before pushing a tag: a manual dispatch is not a
 substitute for the tag event and never publishes on its own.
 

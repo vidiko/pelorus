@@ -7,7 +7,8 @@ description: Use when cutting a Pelorus release — verify the gate, bump the ve
 
 Releases are **tag-triggered**: pushing `vX.Y.Z` (or a candidate `vX.Y.Z-rc.N`,
 see below) runs `.github/workflows/release.yml`,
-which first runs the full CI workflow, then calls `.github/workflows/release-build.yml`.
+which first checks the tagger and the verification of the tag (ADR-0266), then runs the full CI workflow,
+then calls `.github/workflows/release-build.yml`.
 That reusable workflow asserts the tag equals the `meson.build` version, gates on
 build+tests, extracts notes from the `## [X.Y.Z]` changelog section (fails if missing or empty), packages the
 FFmpeg patch stack, writes an SPDX SBOM and `SHA256SUMS`, attests SLSA build
@@ -72,6 +73,8 @@ From 0.4.0 every minor goes through `vX.Y.Z-rc.N` first; the full procedure is
   refuses the tag when its shape is wrong, when `rc.(N-1)` does not exist, or
   when a leg of `scripts/release/candidate-legs.json` is red. The release is a
   prerelease and never `latest`; check `gh release view vX.Y.Z-rc.N --json isPrerelease`.
+- The guard and the release build refuse the final `vX.Y.0` until the newest
+  candidate is a published prerelease; its tag alone does not count.
 
 ## Rules
 
