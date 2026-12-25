@@ -137,10 +137,15 @@ notes). From 0.4.0 on, `tag-release.sh` and the release build refuse the tag
 when the newest candidate of that version was not published.
 
 If the release build still refuses a final tag that is already public, leave the
-tag where it is. No further candidate of that version can follow it. Publish the
-newest candidate first by re-running the failed jobs of its run, then re-run the
-run of the final tag. If that candidate cannot be published, the version stays
-unreleased: go on with the next minor version and its own candidates.
+tag where it is. Look at the release run of the newest candidate:
+
+- Its `build` job passed and only `publish` failed: re-run the failed jobs of
+  that run. When the prerelease is published, re-run the failed jobs of the run
+  of the final tag.
+- Anything else: the version stays unreleased. `verify-release.py` refuses every
+  candidate of a version whose final tag exists, so a new candidate and a second
+  `build` of the old one both fail. Go on with the next minor version and its
+  own candidates.
 
 ## Patch release from a patch branch
 

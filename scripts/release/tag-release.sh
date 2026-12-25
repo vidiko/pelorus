@@ -418,6 +418,22 @@ EOF
     echo "self-test PASS: final release needs a candidate published at the push destination"
 }
 
+# The commit to tag comes from a fresh origin/master, never from a stale one.
+self_test_failed_fetch() {
+    local repo="$1/fetch" want ok=1
+    git clone -q "$1/repo" "$repo" 2>/dev/null
+    want="$(git -C "$1/repo" rev-parse HEAD)"
+    git -C "$repo" update-ref refs/remotes/origin/master "$want"
+    [ "$(cd "$repo" && resolve_sha "" "" 2>/dev/null)" = "$want" ] || ok=0
+    git -C "$repo" remote set-url origin "$1/no-such-repository"
+    if (cd "$repo" && resolve_sha "" "") >/dev/null 2>&1; then ok=0; fi
+    if [ "$ok" -eq 0 ]; then
+        echo "self-test FAIL: failed fetch before the tag" >&2
+        return 1
+    fi
+    echo "self-test PASS: a failed fetch stops the search for the commit"
+}
+
 self_test_identity() {
     local tmp="$1" sha="$2" repo="$1/repo" failures=0
     local -a args=(v0.4.0-rc.1 --sha "$sha" --runs-file "$tmp/runs-green.json" --push)
@@ -496,13 +512,14 @@ self_test() {
 
     self_test_declaration "$tmp" "$commit_rc1" || failures=$((failures + 1))
     self_test_published_candidate "$tmp" || failures=$((failures + 1))
+    self_test_failed_fetch "$tmp" || failures=$((failures + 1))
     self_test_identity "$tmp" "$commit_rc1" || failures=$((failures + 1))
 
     if [ "$failures" -ne 0 ]; then
         echo "tag-release: self-test FAILED ($failures failure(s))" >&2
         return 1
     fi
-    echo "tag-release: self-test passed (22 cases)"
+    echo "tag-release: self-test passed (23 cases)"
 }
 
 resolve_sha() {
@@ -510,7 +527,7 @@ resolve_sha() {
     local runs_file="$2"
     if [ -z "$target_sha" ]; then
         if [ -z "$runs_file" ]; then
-            git fetch origin
+            git fetch origin || return 1
         fi
         git rev-parse origin/master
     else
