@@ -892,8 +892,8 @@ required check therefore also has the `merge_group` trigger.
 
 | Kind of check | In a merge group |
 | --- | --- |
-| Builds, tests, scans, documentation and lint | Run on the merged content; diffs start at the group's base commit |
-| Commit messages, DCO sign-off, co-change rules, 20 h changelog render limit, self-tests of the changelog tools | Decided on the pull request; a step in the same job says so |
+| Builds, tests, scans, documentation and lint | Run on the merged content; diffs start at the group's base commit, and the Markdown check covers every file |
+| Commit messages, DCO sign-off, co-change rules, 20 h changelog render limit | Decided on the pull request; a step in the same job says so |
 
 `scripts/check-merge-group.py` compares `.github/rulesets/main.json` with the
 workflows. It runs in `make docs-check` and in the CI `docs` job, and it fails
@@ -904,8 +904,8 @@ when:
 - the job has an `if:` or `needs:`, because GitHub counts a skipped job as passed;
 - a step has a condition that the script does not list as holding in a merge
   group, or as skipped there on purpose;
-- a step reads an event value that a merge group does not have, such as
-  `github.base_ref`.
+- the workflow header, the job or a step reads an expression or a `GITHUB_`
+  variable that the script does not list as usable in a merge group.
 
 The script reads the workflow files only, not the scripts and composite actions
 they call.

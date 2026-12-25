@@ -9,8 +9,8 @@ stalls. A job that a condition skips reports success without doing its work.
 The required names come from .github/rulesets/main.json.
 
 The workflows are read as text in the one layout this repository uses. Job
-keys, step conditions and event values are allow-lists: anything not listed is
-refused, so a new form has to be judged and added here. Scripts and composite
+keys, step conditions, expressions and GITHUB_ variables are allow-lists:
+anything not listed is refused, so a new form has to be judged and added here. Scripts and composite
 actions that a step calls are not read.
 
 Usage:
@@ -44,10 +44,18 @@ DRAFT = "github.event.pull_request.draft"
 RUNS = frozenset(
     {
         f"{DRAFT} != true",
-        f"{DRAFT} != true && matrix.language == 'c-cpp'",
         "github.event_name == 'merge_group'",
         "github.event_name == 'pull_request' || github.event_name == 'merge_group'",
     }
+)
+# Steps of one matrix leg, by name.
+LEG_STEPS = dict.fromkeys(
+    (
+        "Install toolchain",
+        "Configure libpelorus (pre-init to exclude probe files from CodeQL DB)",
+        "Build libpelorus (manual build mode for c-cpp)",
+    ),
+    f"{DRAFT} != true && matrix.language == 'c-cpp'",
 )
 # Steps a merge group skips on purpose, by name, with their condition.
 SKIPS = {
@@ -67,23 +75,41 @@ SKIPS = {
     ),
     "github.event_name == 'pull_request'",
 )
-# Event values that are empty or different in a merge group run.
-EVENT_RE = re.compile(
-    r"github\.(?:base_ref|head_ref|event_name|event\.(?:before|after|number|pull_request))\b"
-    r"|GITHUB_(?:BASE_REF|HEAD_REF|EVENT_NAME|EVENT_PATH)\b"
-)
-# Expressions with a usable value in a merge group.
+EXPRESSION_RE = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+VARIABLE_RE = re.compile(r"\bGITHUB_\w+")
+# Expressions and runner variables that have a usable value in a merge group.
 BASES = (
-    "${{ github.event.merge_group.base_sha || format('origin/{0}', github.base_ref) }}",
-    "${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref)"
-    " || github.event.merge_group.base_sha || github.event.before }}",
+    "github.event.merge_group.base_sha || format('origin/{0}', github.base_ref)",
+    "github.event_name == 'pull_request' && format('origin/{0}', github.base_ref)"
+    " || github.event.merge_group.base_sha || github.event.before",
 )
-HEADER_VALUES = (
-    "${{ github.event.number || github.run_id }}",
-    "${{ github.event_name == 'pull_request' }}",
+VALUES = frozenset(BASES) | {
+    "env.GO_VERSION",
+    "github.token",
+    "matrix.build-mode",
+    "matrix.cc",
+    "matrix.language",
+    "runner.temp",
+    "steps.floor-py.outputs.python-path",
+    "steps.floor-py-scripts.outputs.python-path",
+}
+VARIABLES = frozenset(
+    "GITHUB_ENV GITHUB_PATH GITHUB_RUN_ATTEMPT GITHUB_RUN_ID"
+    " GITHUB_STEP_SUMMARY GITHUB_WORKSPACE".split()
+)
+# Concurrency groups: the ref and the run id are unique per merge group.
+HEADER_VALUES = frozenset(
+    {
+        "github.event.number || github.run_id",
+        "github.event_name == 'pull_request'",
+        "github.ref",
+        "github.workflow",
+    }
 )
 # This step checks every file when its base is empty.
-STEP_VALUES = {"Verify public Markdown": ("${{ github.event.pull_request.base.sha }}",)}
+STEP_VALUES = {
+    "Verify public Markdown": frozenset({"github.event.pull_request.base.sha"})
+}
 
 
 def required_contexts(ruleset: str) -> list[str]:
@@ -143,12 +169,14 @@ def trigger_errors(text: str) -> list[str]:
     return errors
 
 
-def value_errors(where: str, text: str, allowed: tuple[str, ...]) -> list[str]:
-    """Return event values that a merge group run does not have."""
-    for value in allowed:
-        text = text.replace(value, "")
-    found = sorted(set(EVENT_RE.findall(text)))
-    return [f"{where} uses {value}, not set for a merge group" for value in found]
+def value_errors(where: str, text: str, allowed: frozenset[str]) -> list[str]:
+    """Return expressions and runner variables not listed for a merge group."""
+    expressions = {found.strip() for found in EXPRESSION_RE.findall(text)}
+    variables = set(VARIABLE_RE.findall(EXPRESSION_RE.sub("", text)))
+    unknown = sorted(expressions - allowed) + sorted(variables - VARIABLES)
+    return [
+        f"{where} reads {value!r}, not listed for a merge group" for value in unknown
+    ]
 
 
 def step_errors(step: str) -> list[str]:
@@ -164,9 +192,9 @@ def step_errors(step: str) -> list[str]:
     errors = [
         f"{where} has a condition not known to hold in a merge group: {condition}"
         for condition in conditions
-        if condition not in RUNS
+        if condition not in RUNS and condition != LEG_STEPS.get(name)
     ]
-    allowed = BASES + STEP_VALUES.get(name, ())
+    allowed = VALUES | STEP_VALUES.get(name, frozenset())
     return errors + value_errors(where, IF_RE.sub("", step), allowed)
 
 
@@ -181,7 +209,7 @@ def job_errors(job: str) -> list[str]:
     ]
     if not steps:
         errors.append(f"job {title!r} has no readable steps")
-    errors += value_errors(f"job {title!r}", head, ())
+    errors += value_errors(f"job {title!r}", head, VALUES)
     return errors + [error for step in steps for error in step_errors(step)]
 
 
@@ -225,7 +253,7 @@ def good_workflow() -> str:
         "        run: lint ${{ github.base_ref }}\n"
         "      - name: Everywhere\n"
         "        env:\n"
-        f"          BASE: {BASES[0]}\n"
+        f"          BASE: ${{{{ {BASES[0]} }}}}\n"
         '        run: lint "$BASE"\n'
         "  other:\n    name: Not required\n    if: github.event_name == 'push'\n"
         "    steps:\n      - run: lint ${{ github.event.before }}\n"
@@ -284,11 +312,11 @@ def job_cases(good: str) -> dict[str, tuple[str, str]]:
         ),
         "base in the job environment": (
             good.replace(steps, "    env:\n      B: ${{ github.base_ref }}\n" + steps),
-            "job 'scan' uses github.base_ref",
+            "job 'scan' reads 'github.base_ref'",
         ),
         "base in the workflow environment": (
             good.replace("jobs:", "env:\n  B: ${{ github.head_ref }}\n\njobs:"),
-            "workflow header uses github.head_ref",
+            "workflow header reads 'github.head_ref'",
         ),
     }
 
@@ -298,7 +326,6 @@ def step_cases(good: str) -> dict[str, tuple[str, str]]:
     draft = f"        if: {DRAFT} != true\n"
     everywhere = "      - name: Everywhere\n"
     unknown = "'name: Everywhere' has a condition not known to hold"
-    base = "'name: Everywhere' uses "
     return {
         "skipped step": (
             good.replace(
@@ -319,31 +346,63 @@ def step_cases(good: str) -> dict[str, tuple[str, str]]:
             good.replace(everywhere, "      - if: false\n        name: Everywhere\n"),
             "must start with name or uses",
         ),
-        "push base": (
-            good.replace(BASES[0], "${{ github.event.before }}"),
-            base + "github.event.before",
-        ),
-        "pull request base": (
-            good.replace(BASES[0], "${{ github.event.pull_request.base.sha }}"),
-            base + "github.event.pull_request",
-        ),
-        "base named in a comment": (
+        "leg condition on another step": (
             good.replace(
-                BASES[0], "${{ github.base_ref }} # github.event.merge_group.base_sha"
+                everywhere,
+                everywhere
+                + f"        if: {DRAFT} != true && matrix.language == 'c-cpp'\n",
             ),
-            base + "github.base_ref",
-        ),
-        "base from the runner": (
-            good.replace('"$BASE"', '"${GITHUB_BASE_REF}"'),
-            base + "GITHUB_BASE_REF",
-        ),
-        "exit by event name": (
-            good.replace('lint "$BASE"', '[ "$GITHUB_EVENT_NAME" = push ] || exit 0'),
-            base + "GITHUB_EVENT_NAME",
+            unknown,
         ),
         "condition dropped": (
             good.replace("        if: github.event_name == 'pull_request'\n", ""),
-            "'name: Co-change rules hold over the pull request' uses github.base_ref",
+            "'name: Co-change rules hold over the pull request' reads 'github.base_ref'",
+        ),
+    }
+
+
+def value_cases(good: str) -> dict[str, tuple[str, str]]:
+    """Return values a merge group lacks with the error each must give."""
+    base = "'name: Everywhere' reads "
+    return {
+        "push base": (
+            good.replace(BASES[0], "github.event.before"),
+            base + "'github.event.before'",
+        ),
+        "pull request base": (
+            good.replace(BASES[0], "github.event.pull_request.base.sha"),
+            base + "'github.event.pull_request.base.sha'",
+        ),
+        "misspelled base": (
+            good.replace(BASES[0], "github.event.merge_group.basesha"),
+            base + "'github.event.merge_group.basesha'",
+        ),
+        "push commit": (
+            good.replace(BASES[0], "github.event.head_commit.id"),
+            base + "'github.event.head_commit.id'",
+        ),
+        "bracket form": (
+            good.replace(BASES[0], "github['base_ref']"),
+            base + "\"github['base_ref']\"",
+        ),
+        "base named in a comment": (
+            good.replace(
+                f"{BASES[0]} }}}}",
+                "github.base_ref }} # github.event.merge_group.base_sha",
+            ),
+            base + "'github.base_ref'",
+        ),
+        "base from the runner": (
+            good.replace('"$BASE"', '"${GITHUB_BASE_REF}"'),
+            base + "'GITHUB_BASE_REF'",
+        ),
+        "exit by event name": (
+            good.replace('lint "$BASE"', '[ "$GITHUB_EVENT_NAME" = push ] || exit 0'),
+            base + "'GITHUB_EVENT_NAME'",
+        ),
+        "exit by ref": (
+            good.replace('lint "$BASE"', '[ "$GITHUB_REF" = refs/heads/x ] || exit 0'),
+            base + "'GITHUB_REF'",
         ),
     }
 
@@ -368,7 +427,7 @@ def refuses_empty_ruleset() -> bool:
 def self_test() -> int:
     """Plant one defect at a time; each must give exactly the named error."""
     good = good_workflow()
-    cases = trigger_cases(good) | job_cases(good) | step_cases(good)
+    cases = trigger_cases(good) | job_cases(good) | step_cases(good) | value_cases(good)
     failures = 0
     for name, (text, expected) in cases.items():
         if name != "good" and text == good:
