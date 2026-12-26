@@ -56,6 +56,14 @@
 #                contain for its skip (exit 77) to pass, e.g. "no HEVC decoder"
 #                on a host without an HEVC decoder; unset, a skip fails the
 #                replay (optional, ADR-0189, ADR-0207)
+#   GRAIN_SCORE_AV1_SMOKE_SKIP  fixed text the AV1 grain scoring smoke's SKIP
+#                line must contain for its skip (exit 77) to pass, e.g. "no
+#                libdav1d decoder" on a host without dav1d; unset, a skip fails
+#                the replay (optional, ADR-0189)
+#   GRAIN_CONFORMANCE_SKIP  fixed text the grain synthesis conformance test's
+#                SKIP line must contain for its skip (exit 77) to pass, e.g.
+#                "nm tool not available"; unset, a skip fails the replay
+#                (optional, ADR-0189, ADR-0211)
 #   FFMPEG_TIDY_SKIP  fixed text the FFmpeg-tree clang-tidy lane's SKIP line
 #                must contain for its skip (exit 77) to pass; on Windows
 #                defaults to "Windows MSYS2 UCRT64 replay"; unset on Linux, a

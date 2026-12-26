@@ -761,6 +761,7 @@ jobs:
           python3 -I scripts/docs/render-counts.py --self-test
           python3 -I scripts/docs/render-counts.py
           python3 -I scripts/docs/site_hook.py --self-test
+          python3 -I scripts/docs/page_shape_hook.py --self-test
           python3 -I scripts/adr/check-status.py --self-test
           python3 -I scripts/adr/check-status.py
       - name: Recipes keep hardware encoders free of hwdownload
@@ -796,6 +797,7 @@ jobs:
           "$PY310" -I scripts/check-local-action-order.py --self-test
           "$PY310" -I scripts/docs/render-counts.py --self-test
           "$PY310" -I scripts/docs/site_hook.py --self-test
+          "$PY310" -I scripts/docs/page_shape_hook.py --self-test
           "$PY310" -I scripts/adr/check-status.py --self-test
           "$PY310" -I scripts/check-doc-recipes.py --self-test
           "$PY310" -I scripts/check-ci-test-wiring.py --self-test

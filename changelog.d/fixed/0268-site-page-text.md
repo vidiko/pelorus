@@ -1,0 +1,1 @@
+- The documentation website shows the same text, links, lists and alerts as the pages on the forge; the build now compares the two and fails on a difference ([ADR-0268](docs/adr/0268-site-commonmark-comparison.md)).

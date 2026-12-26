@@ -16,7 +16,7 @@ Evidence behind the post-1.0 milestones (1.1, 1.2, 2.0, 2.1, 2.2, 3.0) and the l
    - docs/adr/1255-spdx-residual-identifier-correction.md; docs/adr/1036-licensing-spdx-svm-copyright.md (bad SPDX id history)
    - docs/adr/1560-python-package-licence-union.md; docs/adr/2673-chart-licence-kubernetes-schemas.md (manifest licence = union of shipped files)
 2. REUSE.toml / LICENSES policy
-   - REUSE.toml:1-10 (default table first: path ["*",".*","*/**",".*/**"], precedence closest, EUPL-1.2), overrides after (precedence override)
+   - REUSE.toml:1-10 (default table first: path `["*",".*","*/**",".*/**"]`, precedence closest, EUPL-1.2), overrides after (precedence override)
    - LICENSES/*.txt (15 texts incl. BSD-2-Clause-Patent, EUPL-1.2, LGPL-2.1-or-later, GPL-2.0-or-later)
    - CI: Makefile:159-165 `lint-reuse` (reuse==6.2.0), .github/workflows/lint-and-format.yml:103, .pre-commit-config.yaml:355-366 (reuse-lint + test-reuse-compliance)
    - issue VMAFx/vmafx#2580 (open, Ongoing): REUSE compliance every tracked file; generated/vendored via REUSE.toml annotations
@@ -29,7 +29,7 @@ Evidence behind the post-1.0 milestones (1.1, 1.2, 2.0, 2.1, 2.2, 3.0) and the l
    - docs/licensing.md (Embedding VMAFx in another product table; "What the published packages carry"; Checking the licence metadata); ADR-1685 referenced there (no dual licence)
    - docs/adr/1513-production-artifact-licensing.md, 1503, 1517 (notices + `<tag>-source` images), 1578 (withdrawn rc images)
 5. Vendored Pelorus interop files in vmafx today
-   - REUSE.toml:327-331: path ["core/src/interop/pelorus*"], precedence closest, SPDX-FileCopyrightText "2026 Lusoris", SPDX-License-Identifier BSD-2-Clause-Patent (note: glob does not cover core/include/libvmaf/pelorus/*.h or core/test/test_pelorus_interop.c; those rely on in-file header prose "BSD+Patent" which is a deprecated spelling, not an SPDX tag)
+   - REUSE.toml:327-331: path `["core/src/interop/pelorus*"]`, precedence closest, SPDX-FileCopyrightText "2026 Lusoris", SPDX-License-Identifier BSD-2-Clause-Patent (note: glob does not cover `core/include/libvmaf/pelorus/*.h` or core/test/test_pelorus_interop.c; those rely on in-file header prose "BSD+Patent" which is a deprecated spelling, not an SPDX tag)
    - .config/lint-exceptions.d/spdx.toml:7-55: 9 per-file SPDX-header exceptions (4 headers, 4 .c under core/src/interop, core/test/test_pelorus_interop.c), reason "add the line in pelorus and re-vendor", all set to lapse on 2026-12-31 (retired 2026-10-09, see the status note)
    - docs/credits.yaml:1140-1150: id pelorus, relation vendored, license BSD-2-Clause-Patent, paths core/src/interop/
    - docs/adr/1113-vendor-pelorus-interop-abi.md (pinned read-only mirror, banner + include rewrite only), 1120, 1276 (pin by full commit), .github/AGENTS.d/pelorus-mirror.md, scripts/sync-pelorus-interop.sh
