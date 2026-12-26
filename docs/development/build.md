@@ -661,9 +661,12 @@ a line with no blank before it. Only `cat`, `tee`, `sort`, `uniq`, `head`, `tail
 worked out. In Python (`scripts/python_output_writes.py`) the check starts at each
 `write`, `writelines`, `write_text` and `print` that reaches the output file and
 follows the text back to its strings. A `name=` string that never reaches such a
-call does not count. `strip()`, `lstrip()` and `dedent()` take their blanks off
-before the check looks for the name. A `strip()` that can take a letter, digit or `=`
-off is not followed.
+call does not count. `strip()`, `lstrip()` and `dedent()` change a whole text
+as Python does, with the characters they are given, before the check looks for the
+name. A text put together from parts keeps the blanks of each part, so
+`f"{x}\n".strip()` is reported as missing when `x` starts with a blank. A line end that
+such a call takes off one part is not worked out. A `strip()` that can take a letter,
+digit or `=` off is not followed.
 
 The check reads text and runs nothing: a write that can never execute still counts.
 So does text in a file that a later `>` overwrites before the step copies the file.
@@ -683,8 +686,10 @@ expression or an absolute path, a script the step runs is not read. The finding 
 names the script and says that its working directory is not known. A script that runs
 before the first `cd` is read. A file that the step writes and then copies must be the
 same file at both places: after `cd sub`, `t.out` is another file and `../t.out` is the
-same one. A path that starts with a variable counts as absolute unless the script gives
-the variable a relative path.
+same one. A `cd` in a pipeline or a background job moves only that job. A `cd` that
+never runs, as in `true || cd sub`, is followed all the same. A path that starts with a
+variable counts as absolute unless the script gives the variable a relative path;
+`$PWD/t.out` is `t.out` in the current directory.
 Unrecognised YAML, an `if:` or `run:` over several lines without `|` or `>`, an
 expression over several lines, dynamic `steps[...]` forms and `steps` passed as
 a whole fail closed with `file:line`. So does a workflow, an action or a local

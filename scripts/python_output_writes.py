@@ -38,6 +38,9 @@ from output_keys import LINE_START, has_key
 # key, any element or key (EACH), or any value of a dictionary (VALUE).
 Path = tuple[object, ...]
 Item = tuple[ast.AST, Path]
+# What calls do to a text, innermost first: `("lstrip", CHARACTERS)`, where None
+# stands for blanks, or `("dedent", None)`.
+Changes = tuple[tuple[str, "str | None"], ...]
 EACH = ("each",)
 VALUE = ("value",)
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
@@ -51,14 +54,13 @@ SAME_ARGUMENT = frozenset(
 )
 SAME_OBJECT = frozenset("strip lstrip rstrip encode lower upper format".split())
 STRIPS = frozenset({"strip", "lstrip", "rstrip"})
-# Calls that take blanks off the start of a line.
-UNINDENTS = frozenset({"strip", "lstrip", "dedent"})
 KEY_CHARACTER_RE = re.compile(r"[\w.<=-]")
 OPEN_MODULES = frozenset({"io", "codecs", "builtins"})
 OUTPUT_VARIABLE = "GITHUB_OUTPUT"
 # More steps or longer paths than this end the search: the output is reported.
 STEPS_MAX = 20000
 PATH_MAX = 6
+CHANGES_MAX = 8
 MASK = "\0"
 
 
@@ -375,8 +377,23 @@ def follow(program: Program, node: ast.AST, path: Path) -> list[Item]:
     return element(node, path)
 
 
+def join_elements(node: ast.AST) -> list[ast.expr] | None:
+    """Return the parts of `", ".join([a, b])`: a, the separator, b; else None."""
+    if call_name(node) != "join" or not isinstance(node, ast.Call):
+        return None
+    between, given = getattr(node.func, "value", None), node.args[:1]
+    if text_of(between) is None or not given:
+        return None
+    if not isinstance(given[0], (ast.List, ast.Tuple)):
+        return None
+    elements = given[0].elts
+    if any(isinstance(element, ast.Starred) for element in elements):
+        return None
+    return [part for element in elements for part in (between, element)][1:]
+
+
 def joined_parts(node: ast.AST) -> list[ast.AST]:
-    """Return the parts of a text made with `+` or an f-string, from left to right."""
+    """Return the parts of a text made with `+`, `join` or an f-string, in order."""
     todo, found = [node], []
     for _ in range(STEPS_MAX):
         if not todo:
@@ -384,6 +401,8 @@ def joined_parts(node: ast.AST) -> list[ast.AST]:
         part = todo.pop()
         if isinstance(part, ast.BinOp) and isinstance(part.op, ast.Add):
             todo += [part.right, part.left]
+        elif (elements := join_elements(part)) is not None:
+            todo += reversed(elements)
         elif isinstance(part, ast.JoinedStr):
             todo += reversed(part.values)
         elif isinstance(part, ast.FormattedValue) and not part.format_spec:
@@ -415,9 +434,9 @@ def line_text(node: ast.AST) -> tuple[str, list[ast.AST], list[ast.AST]]:
 
 
 def is_joined(node: ast.AST) -> bool:
-    """True for an f-string and for `a + b`."""
+    """True for an f-string, for `a + b` and for `", ".join([a, b])`."""
     adds = isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add)
-    return adds or isinstance(node, ast.JoinedStr)
+    return adds or isinstance(node, ast.JoinedStr) or join_elements(node) is not None
 
 
 def follow_text(program: Program, node: ast.AST, path: Path) -> list[Item]:
@@ -447,22 +466,58 @@ def follow_later_lines(program: Program, node: ast.AST, path: Path) -> list[Item
     return follow_text(program, node, path)
 
 
-def sources(
+def is_split(node: ast.AST) -> bool:
+    """True when `follow_text` goes on with single parts of a text."""
+    return is_joined(node) or isinstance(node, ast.Starred) or call_name(node) == "join"
+
+
+def changes_inside(node: ast.AST, changes: Changes) -> Changes:
+    """Return what happens to the texts that NODE is made from.
+
+    CHANGES is what happens to NODE. It says nothing about one part of a text: only
+    the first part loses its blanks to `strip()`, and `dedent()` compares all lines.
+    """
+    if is_split(node):
+        return ()
+    name = call_name(node)
+    change: tuple[str, str | None] = ("dedent", None)
+    if name in ("strip", "lstrip") and isinstance(node, ast.Call):
+        characters = text_of(node.args[0]) if node.args else None
+        change = ("lstrip", characters and characters.replace("$", MASK))
+    elif name != "dedent":
+        return changes
+    # The same call twice does what one does; so a loop with `x = x.strip()` ends.
+    return changes if changes[:1] == (change,) else (change, *changes)
+
+
+def changed_sources(
     program: Program,
     start: list[Item],
     step: Callable[[Program, ast.AST, Path], list[Item]] = follow,
-) -> list[ast.AST]:
-    """Return every expression whose whole value START can be, START included."""
-    found = list(start)
-    seen = {(id(node), path) for node, path in found}
+) -> list[tuple[ast.AST, Changes]]:
+    """Return every expression whose whole value START can be, START included.
+
+    Each comes with the changes that calls make to it on the way to START.
+    """
+    found: list[tuple[ast.AST, Path, Changes]] = [(*item, ()) for item in start]
+    seen = {(id(node), path, changes) for node, path, changes in found}
     for at in range(STEPS_MAX):
         if at >= len(found):
-            return [node for node, path in found if not path]
-        for node, path in step(program, *found[at]):
-            if (id(node), path) not in seen and len(path) <= PATH_MAX:
-                seen.add((id(node), path))
-                found.append((node, path))
+            return [(node, changes) for node, path, changes in found if not path]
+        outer, wanted, after = found[at]
+        changes = after if wanted else changes_inside(outer, after)
+        for node, path in step(program, outer, wanted):
+            key = (id(node), path, changes)
+            fits = len(path) <= PATH_MAX and len(changes) <= CHANGES_MAX
+            if key not in seen and fits:
+                seen.add(key)
+                found.append((node, path, changes))
     return []
+
+
+def sources(program: Program, start: list[Item]) -> list[ast.AST]:
+    """Return every expression whose whole value START can be, START included."""
+    return [node for node, _ in changed_sources(program, start)]
 
 
 def is_environment(program: Program, node: ast.AST) -> bool:
@@ -570,55 +625,48 @@ def written_text(program: Program, node: ast.AST, *, redirected: bool) -> list[I
     return [(text, () if name == "write" else (EACH,))] if reaches else []
 
 
-def same_text(text: str) -> str:
-    """Return TEXT as it is."""
+def has_line_end(node: ast.AST) -> bool:
+    """True when a text is known to hold a line end."""
+    joins = call_name(node) == "join" and isinstance(node, ast.Call)
+    between = text_of(getattr(node.func, "value", None)) if joins else ""
+    return "\n" in line_text(node)[0] + (between or "")
+
+
+def change_text(text: str, changes: Changes, *, whole: bool) -> str:
+    """Return TEXT after CHANGES.
+
+    Without WHOLE a part of it holds more lines, whose indent `dedent()` would
+    compare too. They are not in TEXT, so nothing is taken off then.
+    """
+    for name, characters in changes:
+        if name == "lstrip":
+            text = text.lstrip(characters)
+        elif whole:
+            text = textwrap.dedent(text)
     return text
 
 
 def text_has_key(
-    program: Program,
-    node: ast.AST,
-    name: str,
-    change: Callable[[str], str] = same_text,
-    *,
-    later: bool,
+    program: Program, node: ast.AST, name: str, changes: Changes, *, later: bool
 ) -> bool:
     """True when a line of one written text starts with the key NAME.
 
-    CHANGE is what a call such as `dedent()` does to the text. With LATER the
+    CHANGES is what calls such as `dedent()` do to the text. With LATER the
     first line does not count: it can stand after other text.
     """
     text, parts, _ = line_text(node)
-    text = change(text)
-    if later:
-        text = text.partition("\n")[2]
     if "=" not in text and "<<" not in text:
         return False
-    known: dict[str, list[str]] = {}
-    for at, part in enumerate(parts):
-        values = [text_of(item) for item in sources(program, [(part, ())])]
-        known[f"p{at}"] = [value for value in values if value is not None]
+    values = [sources(program, [(part, ())]) for part in parts]
+    whole = not any(has_line_end(item) for items in values for item in items)
+    text = change_text(text, changes, whole=whole)
+    if later:
+        text = text.partition("\n")[2]
+    known = {
+        f"p{at}": [value for value in map(text_of, items) if value is not None]
+        for at, items in enumerate(values)
+    }
     return has_key(text, name, LINE_START, known)
-
-
-def unindented(
-    program: Program,
-    found: list[ast.AST],
-    step: Callable[[Program, ast.AST, Path], list[Item]],
-) -> list[tuple[ast.AST, Callable[[str], str]]]:
-    """Return the texts in FOUND that go through `strip`, `lstrip` or `dedent`.
-
-    Each comes with the function that takes its blanks off.
-    """
-    changed: list[tuple[ast.AST, Callable[[str], str]]] = []
-    for call in found:
-        name = call_name(call)
-        if name not in UNINDENTS:
-            continue
-        change = textwrap.dedent if name == "dedent" else str.lstrip
-        inner = sources(program, [(call, ())], step)
-        changed += [(node, change) for node in inner]
-    return changed
 
 
 def python_writes(source: str, name: str, *, redirected: bool) -> bool:
@@ -636,11 +684,9 @@ def python_writes(source: str, name: str, *, redirected: bool) -> bool:
         for item in written_text(program, node, redirected=redirected)
     ]
     for later, step in ((False, follow_text), (True, follow_later_lines)):
-        found = sources(program, start, step)
-        plain = [(node, same_text) for node in found]
         if any(
-            text_has_key(program, node, name, change, later=later)
-            for node, change in [*plain, *unindented(program, found, step)]
+            text_has_key(program, node, name, changes, later=later)
+            for node, changes in changed_sources(program, start, step)
             if is_joined(node) or text_of(node) is not None
         ):
             return True

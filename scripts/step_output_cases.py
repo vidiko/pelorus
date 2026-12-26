@@ -69,6 +69,19 @@ PRINTED_KEYS: tuple[str, ...] = (
     'from textwrap import dedent\nprint(dedent("""\\\n    w=1\n    v=1\n    """))\n',
     'from textwrap import dedent\nx = 1\nprint(dedent(f"""\n    v={x}\n    """))\n',
     'import sys\nsys.__stdout__.write("v=1")\n',
+    'from textwrap import dedent\nprint(dedent("""\n    w=1\n    v=1\n""").lstrip("\\n"))\n',
+    'from textwrap import dedent\nx = 1\nprint(dedent(f"""\n    w={x}\n    v={x}\n    """).strip())\n',
+    'from textwrap import dedent\nprint(dedent("\\n  w=1\\n  v=1".strip("\\n")))\n',
+    'x = "  v=1"\nfor _ in range(2):\n    x = x.strip()\nprint(x)\n',
+    'print("\\n".join(["a=1", "v=1"]).strip())\n',
+    'x = ["  v=1"]\nprint(x[0].strip())\n',
+    'print("$v=1".lstrip("$"))\n',
+    'print("".join(["w=1\\n", "v=1"]))\n',
+    'print("a", "\\n".join(["w=1", "v=1"]))\n',
+    'x = ["v=1\\n", "w=2\\n"]\nprint("".join(x))',
+    'x = ["w=1"]\nprint("\\n".join([*x, "v=1"]))',
+    'a = ["  v=1"]\nb = ["w=1"]\nprint((a + b)[0].strip())',
+    'x = ["w=1", "v=1"]\nprint("\\n".join(x).strip())',
 )
 # Python source that prints no key `v`.
 PRINTED_OTHER: tuple[str, ...] = (
@@ -122,6 +135,21 @@ PRINTED_OTHER: tuple[str, ...] = (
     'x = "  v=1"\nx.strip()\nprint(x)\n',
     'from textwrap import dedent\nprint(dedent("w=1\\n  v=1"))\n',
     'k = "v"\nprint(f"{k}=1".strip(k))\n',
+    'print("""\n    w=1\n    v=1\n""".strip("\\n"))\n',
+    'print("  v=1\\n".strip("\\n"))\n',
+    'print("\\n  v=1\\n".lstrip("\\n"))\n',
+    'print("\\n".join(["a=1", "  v=1"]).strip())\n',
+    'print("".join(["w=", "  v=1\\n"]).strip())\n',
+    'x = "  v=1"\nprint(f"w=1\\n{x}\\n".strip())\n',
+    'x = "  v=1"\nprint(("w=1\\n" + x).lstrip())\n',
+    'from textwrap import dedent\nx = "  v=1"\nprint(dedent(f"w=1\\n{x}\\n"))\n',
+    'from textwrap import dedent\nx = "\\n    w=1\\n    v=1\\n"\nprint(dedent(x.strip()))\n',
+    'from textwrap import dedent\nx = "a\\nb"\nprint(dedent(f"  v=1\\n  {x}\\n"))\n',
+    'from textwrap import dedent\nx = "\\n".join(["a", "b"])\nprint(dedent(f"  v=1\\n  {x}\\n"))\n',
+    'print("".join(["w=1", "v=1"]))\n',
+    'print("".join(["a\\n", "w=1", "v=1"]))\n',
+    'x = ["w=1", "v=1"]\nprint(", ".join(x))',
+    'x = ["w=1", "  v=1"]\nprint("\\n".join(x).strip())',
 )
 # Python source that writes the key `v` to the open output file `out`.
 FILE_KEYS: tuple[str, ...] = (
@@ -247,6 +275,15 @@ SHELL_KEYS: tuple[str, ...] = (
     'mkdir -p sub\ncd sub\n(cd ..; echo v=1 | tee t.out) > log\ncat ../t.out >> "$GITHUB_OUTPUT"',
     'mkdir -p sub\necho v=1 > t.out\necho | { cd sub; echo; }\ncat t.out >> "$GITHUB_OUTPUT"',
     'mkdir -p sub\nD=$PWD/sub\necho v=1 > "$D/t.out"\ncd sub\ncd "$D"\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p sub\necho v=1 > t.out\ntrue | cd sub\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p sub\necho v=1 > t.out\ncd sub & wait\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p sub\necho v=1 > t.out\ntrue && cd sub & wait\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p sub\necho v=1 > t.out\ncd sub && true & wait\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p sub\necho v=1 > t.out\n{ cd sub; true; } & wait\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p sub\necho v=1 > "$PWD/t.out"\ncd sub\ncat "$PWD/../t.out" >> "$GITHUB_OUTPUT"',
+    'mkdir -p sub\necho v=1 > "$PWD/t.out"\ncd sub\ncat ../t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p sub\ncd sub; true & wait\necho v=1 > t.out\ncat "../sub/t.out" >> "$GITHUB_OUTPUT"',
+    'mkdir -p sub\ncd sub && true\necho v=1 > t.out\ncat ../sub/t.out >> "$GITHUB_OUTPUT"',
 )
 # Shell text that does not write the key `v`.
 SHELL_OTHER: tuple[str, ...] = (
@@ -325,6 +362,12 @@ SHELL_OTHER: tuple[str, ...] = (
     'mkdir -p sub\necho v=1 > sub/t.out\ncd sub\ncd -\ncat ../t.out >> "$GITHUB_OUTPUT"',
     'D=$PWD\necho v=1 > t.out\ncat "$D/../t.out" >> "$GITHUB_OUTPUT"',
     'echo v=1 > "$PWD/t.out"\necho w=1 > "$PWD/u.out"\ncat "$PWD/u.out" >> "$GITHUB_OUTPUT"',
+    'mkdir -p sub\necho v=1 > sub/t.out\ntrue | cd sub\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p sub\necho v=1 > sub/t.out\ncd sub & wait\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p sub\necho v=1 > sub/t.out\ncd sub && true & wait\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p sub\necho v=1 > "$PWD/t.out"\ncd sub\ncat "$PWD/t.out" >> "$GITHUB_OUTPUT"',
+    'mkdir -p sub\necho v=1 > t.out\ncd sub; true & wait\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p sub\necho v=1 > t.out\ncd sub && true\ntrue & wait\ncat t.out >> "$GITHUB_OUTPUT"',
 )
 
 

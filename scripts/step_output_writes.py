@@ -136,6 +136,10 @@ class Command:
     pattern_end: int = 0
     # For one stage: where it starts in its statement.
     offset: int = 0
+    # What ended the statement: "" for a line end.
+    separator: str = ""
+    # True when it runs in the background, so in a subshell.
+    background: bool = False
 
 
 @dataclass
@@ -317,9 +321,18 @@ class Splitter:
         match = SEPARATOR_RE.match(self.text, self.at)
         if match is None:
             return False
+        self.current.separator = match.group(0)
         self._end_statement()
         self.at = match.end()
         return True
+
+
+def mark_background(commands: list[Command]) -> None:
+    """Mark the statements that an `&` sends to the background: `a && b &` is two."""
+    after = False
+    for command in reversed(commands):
+        joined = after and command.separator in ("&&", "||")
+        command.background = after = joined or command.separator == "&"
 
 
 def split_script(text: str) -> list[Command]:
@@ -335,6 +348,7 @@ def split_script(text: str) -> list[Command]:
     commands = [
         item for item in [*reader.commands, reader.current] if item.text.strip()
     ]
+    mark_background(commands)
     find_blocks(commands)
     return commands
 
@@ -503,7 +517,7 @@ def find_blocks(commands: list[Command]) -> list[Block]:
                 rest = slice(match.end(), None)
                 tail = Command(command.text[rest], command.flat[rest])
                 _, first, apart = stack.pop()
-                apart = apart or len(stage_parts(tail)) > 1
+                apart = apart or command.background or len(stage_parts(tail)) > 1
                 blocks.append(Block(first, index, tail, apart))
             elif keyword and word in OPENERS:
                 piped = command.flat[: match.start()].rstrip(" \t\n&").endswith("|")
@@ -610,6 +624,11 @@ def is_fixed(path: str, bindings: dict[str, list[str]]) -> bool:
     return all(value.startswith(("/", "~", "$", "`")) for value in values)
 
 
+def from_here(path: str) -> str:
+    """Return `t` for `$PWD/t`: both name the file in the current directory."""
+    return re.sub(r"\A\$PWD(?:/+|\Z)", "./", path)
+
+
 def path_bindings(commands: list[Command]) -> dict[str, list[str]]:
     """Collect every value that the script gives a variable, for `is_fixed`."""
     bindings: dict[str, list[str]] = {}
@@ -640,7 +659,7 @@ def next_folders(
         return stack
     if word == "popd" and len(stack) > 1 and not arguments:
         return stack[:-1]
-    path = normal_word(arguments[-1]) if arguments else ""
+    path = from_here(normal_word(arguments[-1])) if arguments else ""
     if path.startswith(("-", "+")) or not path:
         folder = f"$ {index}"  # Not known: a name that no script can use.
     elif is_fixed(path, bindings):
@@ -648,6 +667,18 @@ def next_folders(
     else:
         folder = posixpath.join(stack[-1], path)
     return [*(stack if word == "pushd" else stack[:-1]), folder]
+
+
+def moves_shell(command: Command, stages: list[Command]) -> bool:
+    """True when a `cd` in the last of STAGES changes the directory of what follows.
+
+    A pipeline and a background job run in subshells. In `a | { cd b` what follows
+    is inside the same block.
+    """
+    if command.background:
+        return False
+    first = BLOCK_TOKEN_RE.match(stages[-1].flat.lstrip())
+    return len(stages) == 1 or (first is not None and first.group(0) in OPENERS)
 
 
 class Folders:
@@ -672,11 +703,13 @@ class Folders:
             if index in self.ends:
                 stack = self.stacks[self.ends[index][-1][1]]
             else:
-                last = stage_parts(command)[-1]
-                stack = next_folders(last, stack, index, self.bindings)
+                stages = stage_parts(command)
+                if moves_shell(command, stages):
+                    stack = next_folders(stages[-1], stack, index, self.bindings)
 
     def full(self, path: str, index: int, offset: int = 0) -> str:
         """Return the file that PATH names at character OFFSET of statement INDEX."""
+        path = from_here(path)
         if is_fixed(path, self.bindings):
             return tidy_path(path)
         ended = [start for at, start in self.ends.get(index, []) if at <= offset]
