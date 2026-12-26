@@ -12,10 +12,10 @@ encoders are fast, but dark scenes can come out banded, and noise eats up bit
 rate. Pelorus works on such flaws first, while the frames are still in graphics
 memory.
 
-All filters are experimental: they run on NVIDIA, AMD and Intel cards, but none
-has yet shown a smaller file at the same quality, so
-[look at the measurements](docs/development/bench-results.md) and try them on
-your own footage.
+All filters are experimental: the examples in the guide run on NVIDIA, AMD and
+Intel cards, but no filter has yet shown smaller files at the same quality on a
+fixed set of clips, so [look at the measurements](docs/development/bench-results.md)
+and try them on your own footage.
 
 **[Read the documentation](https://vidiko.github.io/pelorus/)**
 
@@ -35,10 +35,10 @@ Tests that need a tool you do not have are counted as skipped.
 ## Use the filters
 
 The filters are patches for FFmpeg. One script builds an FFmpeg with them and
-leaves your system FFmpeg alone. You need Linux with a Vulkan driver and the
-[build tools](docs/development/build.md), plus `make`, `nasm`, `glslc`,
-`glslangValidator`, `curl`, `cosign`, and the GitHub CLI signed in with
-`gh auth login`. Each encoder except Vulkan Video also needs its
+leaves your system FFmpeg alone. You need Linux with a Vulkan driver, the
+Vulkan headers and loader, and the [build tools](docs/development/build.md), plus
+`make`, `pkg-config`, `nasm`, `glslc`, `glslangValidator`, `curl`, `cosign`, and
+the GitHub CLI signed in with `gh auth login`. Each encoder except Vulkan Video also needs its
 [development package](docs/getting-started.md#what-you-need), or the script
 leaves it out. The tests after the build use `clang-tidy` and the development
 packages of oneVPL and dav1d. Run this in the `pelorus` folder:
@@ -92,7 +92,7 @@ flowchart TD
   classDef input fill:#0b1020,stroke:#06b6d4,stroke-width:2px,color:#e2e8f0
   classDef step fill:#111a35,stroke:#3b82f6,stroke-width:2px,color:#e2e8f0
   classDef gpu fill:#06b6d4,stroke:#0b1020,stroke-width:2px,color:#0b1020
-  classDef cpu fill:#8b5cf6,stroke:#0b1020,stroke-width:2px,color:#f8fafc
+  classDef cpu fill:#7c3aed,stroke:#0b1020,stroke-width:2px,color:#f8fafc
 ```
 
 What the filters measure travels with each frame as side data: banding, motion
@@ -199,7 +199,7 @@ Pelorus adopts the Praetor/HISS policy. Findings in its debt baseline: <!-- gen:
 
 | Gate | Command | Description |
 | :--- | :--- | :--- |
-| **Full verification** | `make verify-all` | Runs every local check |
+| **Full verification** | `make verify-all` | Builds and tests, and checks the documentation, the agent files and the HISS policy |
 | **HISS audit** | `make audit` | Applies the pinned <!-- gen:baseline-count -->0<!-- /gen:baseline-count -->-finding baseline ratchet |
 
 <!-- praetor:readme-governance:start -->

@@ -29,12 +29,14 @@ command hook, so agent users also need a copy named `praetorctl` on `PATH`
 
 ## Checks
 
-`make verify-all` runs them all. Each can also run alone:
+`make verify-all` runs the native, documentation and context checks and the HISS
+audit. It does not run `reuse lint`: the hosted REUSE workflow does, and so does
+the opt-in commit hook. Each check can also run alone:
 
 | Gate | Command | Description |
 | :--- | :--- | :--- |
 | **Offline native verification** | `make verify-offline` | Runs native verification steps that require no network |
 | **Native verification** | `make verify-native` | Builds, tests, formats, lints, and checks changelog rendering |
 | **Documentation** | `make docs-lint docs-figures` | Runs the locked Markdown and figure checks (Node.js 22.12 or newer) |
-| **Context sync** | `make compile-context` | Compiles canonical agent guidance to vendor targets |
+| **Context sync** | `make compile-context-verify` | Checks the generated agent files against `AGENTS.md`; `make compile-context` rewrites them |
 | **Licensing** | `reuse lint` | Checks every file's copyright and licence against `REUSE.toml` (reuse 6.x) |
