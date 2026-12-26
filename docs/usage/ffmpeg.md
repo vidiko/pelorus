@@ -23,33 +23,46 @@ own boundary:
 
 ## Hardware status of the recipes
 
-Every recipe on this page is one of three kinds. "Verified" means it ran on
-the named GPU with the named binary, ended with exit code 0 and the log shows
-the claimed path (no `hwdownload`, no auto-inserted scale, the encoder taking
-a hardware frames context). Anything else says so next to the recipe.
-The marked zero-copy recipes run verbatim through `ffmpeg-patches/test/doc-recipes-smoke.py`
-on a GPU host, and the static gate `--check-doc` keeps every boundary-table section
-covered against drift. A device run starts with the same check and stops if the page
-fails it. The last full run (2026-11-02, FFmpeg n9.0.2 with the
-Pelorus stack) passed all seven runs: the three NVENC recipes and Vulkan to
-`hevc_vulkan` on an RTX 4090 (driver 615.78.08), the VAAPI recipe on an Arc A380
-(iHD 26.3.5) and on a Radeon iGPU (radeonsi, Mesa 26.2.5), and the QSV recipe on
-the Arc A380. Each run exited 0, decoded to 120 frames, and its log held the
-expected encoder line with no `hwdownload` and no scale on hardware frames.
+A **verified** recipe exited with code 0 on the GPU listed below. The log
+showed that the encoder received hardware frames without an automatic scale
+filter or a download to system memory (`hwdownload`).
 
-Render node numbers follow the kernel's probe order and can change between
-boots, so `/dev/dri/renderD130` in the recipes below is an example; the runner
-picks the Intel and the AMD node by PCI vendor, and `INTEL_RENDER_NODE` or
-`AMD_RENDER_NODE` overrides that choice.
+On 2 November 2026, all seven runs passed with FFmpeg `n9.0.2` and the Pelorus
+patch stack. Each decoded 120 frames and produced the expected encoder log.
 
-| Recipe | GPU | Status |
-| --- | --- | --- |
-| NVENC through the CUDA hop (derived Vulkan device) | RTX 4090, driver 615.78.08 | verified behind NVDEC for all 9 measured filter chains on the derived device; separate Vulkan device fails with CUDA_ERROR_INVALID_VALUE ([#296](https://github.com/VMAFx/pelorus/issues/296), [ADR-0191](../adr/0191-nvenc-hop-derived-vulkan-device.md)) |
-| VAAPI and QSV through `tiling=drm`, NV12 and P010 | Arc A380, iHD, `xe` | verified, bit-exact ([#103](https://github.com/VMAFx/pelorus/issues/103)) |
-| Vulkan decode to Vulkan encode | RTX 4090 | verified for `hevc_vulkan` with the graphs listed below; the AV1 variant not run |
-| VAAPI through `tiling=drm` on AMD, NV12 and P010 | Radeon 610M, RADV, radeonsi | verified, bit-exact ([#103](https://github.com/VMAFx/pelorus/issues/103)) |
-| AMF | none | not run on hardware: no AMF runtime on the Linux test host, and FFmpeg has no Vulkan-to-AMF path |
-| libaom, SVT-AV1, x265 recipes | none | not re-run on hardware: the test binary has none of these encoders; the graph shape is the same as the verified ones |
+### Verified hardware
+
+- **NVIDIA RTX 4090** (driver 615.78.08) — three NVENC recipes and Vulkan
+  decode to `hevc_vulkan` with the graphs below. All nine measured NVDEC
+  filter chains worked with a Vulkan device derived through CUDA. A separate
+  Vulkan device fails with `CUDA_ERROR_INVALID_VALUE`
+  ([#296](https://github.com/vidiko/pelorus/issues/296),
+  [device setup](../adr/0191-nvenc-hop-derived-vulkan-device.md)).
+- **Intel Arc A380** (`xe`, iHD 26.3.5) — VAAPI and QSV produced bit-exact
+  results for NV12 and P010 with `tiling=drm`
+  ([#103](https://github.com/vidiko/pelorus/issues/103)).
+- **AMD Radeon 610M** (RADV, radeonsi, Mesa 26.2.5) — VAAPI produced bit-exact
+  results for NV12 and P010 with `tiling=drm`
+  ([#103](https://github.com/vidiko/pelorus/issues/103)).
+
+### Paths without hardware results
+
+- **Vulkan AV1** — only the HEVC variant ran.
+- **AMF** — the Linux host lacked the AMF runtime. FFmpeg has no direct
+  Vulkan-to-AMF path.
+- **libaom, SVT-AV1 and x265** — the test binary lacked these encoders.
+  Their graphs follow the verified recipes, but the team did not rerun them.
+
+### Reproduce the checks
+
+Run `python3 ffmpeg-patches/test/doc-recipes-smoke.py --check-doc` to check
+that the marked recipes cover every section in the boundary table. On a GPU
+host, the runner performs this check first. If it passes, the runner executes
+the marked recipes verbatim.
+
+Render node numbers can change between boots. The path `/dev/dri/renderD130`
+is an example. The runner selects Intel and AMD nodes by PCI vendor. Set
+`INTEL_RENDER_NODE` or `AMD_RENDER_NODE` to override its choice.
 
 The verified runs used an FFmpeg `n9.0.2` build with the shared fix series
 (patches 0001 to 0004) and the Pelorus patch stack at `a17dfa4`, on
@@ -68,11 +81,14 @@ nothing.
 To avoid creating two separate CUDA contexts, derive the Vulkan device from
 the decoder's CUDA device (`vulkan=vk@cu`). In stock FFmpeg
 (`libavutil/hwcontext_vulkan.c` `vulkan_export_to_cuda()`), a Vulkan frame's
-memory and external semaphores are imported into CUDA once and cached. With
+memory and external semaphores are imported into CUDA once and cached.
+
+With
 separate devices (`-init_hw_device vulkan=vk:0,disable_multiplane=1`),
 `hwupload=derive_device=cuda` creates a second CUDA context with foreign
 semaphores, causing `cuWaitExternalSemaphoresAsync` to fail with
 `CUDA_ERROR_INVALID_VALUE` (exit 187; [#296](https://github.com/VMAFx/pelorus/issues/296), [ADR-0191](../adr/0191-nvenc-hop-derived-vulkan-device.md)).
+
 With the Vulkan device derived from `cu`, `hwupload=derive_device=cuda` returns
 `cu` itself, so both hops use one CUDA context; every measured chain passes (table
 below). A Vulkan device derived from CUDA is always created with multiplane
@@ -126,7 +142,9 @@ Verified on an RTX 4090 (driver 615.78.08) with a 1280x720 HEVC Main 10
 120 frames with exit code 0, no CUDA error, no `hwdownload` in the log and
 `Using input frames context (format cuda) with hevc_nvenc encoder`; deband twice
 and `pelorus_mc_vulkan=meta=1,pelorus_denoise_vulkan=prev=3:mc=1` also ran 3000
-frames. Every output is HEVC Main 10, `yuv420p10le`
+frames.
+
+Every output is HEVC Main 10, `yuv420p10le`
 ([#310](https://github.com/VMAFx/pelorus/issues/310)). Not measured: software
 decode on the derived device, and 10-bit input behind NVDEC.
 
@@ -252,15 +270,19 @@ Denoise defaults to `prev=3:lookahead=0` and reaches its maximum at
 `prev` and `lookahead` options from the filter sources and resolves their
 limits, including `PEL_DENOISE_MAX_PREV`. It checks the table and uses the
 sum for each hardware decode recipe as a lower bound for `-extra_hw_frames`.
+
 A code block that names `ffmpeg` together with one of these filters, `-hwaccel` or
 `-extra_hw_frames` must not contain `<` or `>`, not even in a comment: a shell
 redirection can hide a flag or the whole command from the check. `BLOCK_EXEMPTIONS`
 in the script lists the single blocks that are exempt, each by its exact text.
+
 The check also refuses a line with three or more backticks or tildes that does
 not open or close a code block on its own line, such as a fence that opens right
 behind a list marker. Every opening fence names a language (`text` if there is
 none), every code block has a closing fence, and none opens inside HTML or front
-matter that is still open. Put a closing fence in the column of its opening
+matter that is still open.
+
+Put a closing fence in the column of its opening
 fence: the check refuses some other columns, and every other one from the fifth
 column on. It also counts HTML in inline code: end a comment with `-->` and a tag
 such as `<div>` with a blank line. In a code block, only spaces and tabs may
@@ -272,6 +294,7 @@ In every code block other than a `text` block, a line that names
 check reads. It reads a command whose line starts with `ffmpeg`, or with variable
 assignments before `ffmpeg`, and refuses the filter name anywhere else: behind
 `sudo` or a path to ffmpeg, in a filter chain on its own, or in a comment line.
+
 Put a fragment, program output, source code or a command of another program in a
 `text` block. There the check reads only the lines that start with `ffmpeg`, as
 commands, and accepts the filter name and a no-break space on every other line.
@@ -288,7 +311,9 @@ nothing.
 
 When a filter skips the per-frame wait, each command buffer also holds its
 input and output frames until reuse. FFmpeg uses four command buffers per
-compute queue, so the count depends on the device. This applies to
+compute queue, so the count depends on the device.
+
+This applies to
 `pelorus_deband_vulkan`, `pelorus_dehalo_vulkan`, `pelorus_deblock_vulkan`,
 `pelorus_aa_vulkan`, `pelorus_borderfix_vulkan`, `pelorus_denoise_vulkan` at its
 default `meta=0`, and `pelorus_mc_vulkan=meta=0`, which also keeps each command
@@ -326,9 +351,13 @@ Here `pelorus_denoise_vulkan` runs at its default `meta=0`. Each command buffer
 holds its input and output frames until reuse, with four command buffers per
 compute queue. At `prev=3`, each reads the current input and the three before
 it. On one queue, those overlapping reads keep seven distinct inputs in GPU
-memory, including the frames in the filter state. Mc at its default
+memory, including the frames in the filter state.
+
+Mc at its default
 `async_depth=2` holds one more input that denoise has not received yet. With the default
-`tiling=optimal`, the chain also holds four outputs in GPU memory. FFmpeg's
+`tiling=optimal`, the chain also holds four outputs in GPU memory.
+
+FFmpeg's
 `ff_vk_filter_config_output()` in `libavfilter/vulkan_filter.c` reuses the
 input frames context for these outputs only if the size and pixel format
 match, tiling is non-linear, and the input passes Vulkan's format and usage
@@ -376,6 +405,7 @@ ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk -i input.mkv \
 denoise removes it. AV1 consumers can re-synthesize grain from the emitted native
 frame params; the HEVC `pelorus_fgs` BSF instead requires a static model supplied
 manually through its AVOptions and does not read those frame params inline.
+
 `pelorus_mc_vulkan` passes the frame through and hands per-block motion and
 confidence buffers directly to denoise for its temporal warp. This works
 with `meta=0`. The `meta=1` shown here also exports the motion field for
@@ -387,7 +417,9 @@ rides every frame to the encoder.
 
 ## HDR sources: tone-map first
 
-When encoding HDR content (HDR10 or Dolby Vision profile 5) for SDR distribution, tone-mapping must run **before** the Pelorus filters. Pelorus thresholds (deband `thry`, denoise `sigma`, the grain estimate) act on the code values of the frame they read, and the encoder receives the tone-mapped SDR frame. Furthermore, running `pelorus_deband_vulkan` after `tonemap_vulkan` catches banding introduced across smooth gradients by the non-linear tone curve, while `pelorus_grain_estimate_vulkan` measures the exact SDR signal that feeds the encoder.
+When encoding HDR content (HDR10 or Dolby Vision profile 5) for SDR distribution, tone-mapping must run **before** the Pelorus filters. Pelorus thresholds (deband `thry`, denoise `sigma`, the grain estimate) act on the code values of the frame they read, and the encoder receives the tone-mapped SDR frame.
+
+Furthermore, running `pelorus_deband_vulkan` after `tonemap_vulkan` catches banding introduced across smooth gradients by the non-linear tone curve, while `pelorus_grain_estimate_vulkan` measures the exact SDR signal that feeds the encoder.
 
 Tone-mapping is provided by `tonemap_vulkan` and `dovi_reshape` from the shared FFmpeg fix series (`VMAFx/ffmpeg-patches`, [ADR-0185](../adr/0185-shared-ffmpeg-fix-series.md)), which is required at version `v0.4.0` or later (`build-config.env` pins `v0.5.0`). Pelorus Vulkan filters accept NV12 and P010 software formats (`ffmpeg-patches/files/pelorus_vulkan_input.h`), matching `tonemap_vulkan` output directly in VRAM.
 
@@ -469,7 +501,9 @@ units, so a region's delta is `qoffset` scaled by a per-codec span:
 `51 + 6 × (bit_depth − 8)` H.264/HEVC QP steps for `h264_nvenc`/`hevc_nvenc`,
 and 255 AV1 qindex steps for `av1_nvenc` (the same scale as its
 `-qp`/`-qmin`/`-qmax`, and the scale the libaom, SVT-AV1, VAAPI and D3D12 AV1 ROI
-paths use). The map holds signed bytes, so an AV1 delta saturates at
+paths use).
+
+The map holds signed bytes, so an AV1 delta saturates at
 [−128, 127] qindex; the analyze filter's default `roi_strength=0.333` stays inside
 that range.
 
@@ -482,7 +516,9 @@ QSV selects the dense path only for progressive HEVC+CQP when the runtime API is
 1.13 or newer). H.264, older runtimes, non-CQP HEVC, interlaced HEVC, and builds
 without that header surface retain FFmpeg's stock per-region
 `mfxExtEncoderROI` steering; the option reports the fallback instead of
-disabling ROI. On a dense-path frame the map and header are owned by that frame
+disabling ROI.
+
+On a dense-path frame the map and header are owned by that frame
 until its asynchronous QSV surface unlocks. The map grid uses oneVPL's aligned
 storage dimensions while ROI coordinates are clipped to the visible frame,
 leaving storage-padding cells at zero.
@@ -540,7 +576,9 @@ followed by `-vf "...,hwupload=extra_hw_frames=64"` for QSV frames. If the
 environment sets `LIBVA_DRIVER_NAME` for another GPU (for example `nvidia` on a
 host whose desktop runs on an NVIDIA card), set it to `iHD` for the Intel
 command: otherwise libva loads the other driver and QSV fails with `Error
-creating a MFX session: -9`, whichever form is used. Measurements:
+creating a MFX session: -9`, whichever form is used.
+
+Measurements:
 [research 0180](../research/0180-qsv-bitrate-control-dg2-xe.md); the tester's
 bitrate-control legs check this on every Intel run
 ([tester kit stages](tester.md#qsv-bitrate-control-legs)).
@@ -566,14 +604,20 @@ ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk -i in.mkv \
 Each frame's ROI rectangles are rasterized onto the 64×64-superblock grid and
 quantised into up to 8 AV1 segments (`MAX_SEGMENTS`); each segment carries a
 `seg_qp` qindex *delta* added to the frame base qindex (negative = lower qindex =
-more bits, matching the `qoffset` sign). Segment 0 is the zero-delta background,
+more bits, matching the `qoffset` sign).
+
+Segment 0 is the zero-delta background,
 so superblocks no region covers keep the encoder's default decision. The map is
 attached per frame via SVT-AV1's `ROI_MAP_EVENT` private-data node and
-`enable_roi_map` is turned on at init. SVT-AV1 never copies or frees the event
+`enable_roi_map` is turned on at init.
+
+SVT-AV1 never copies or frees the event
 (it keeps the bare pointer, and a frame without an ROI node inherits the last
 one), so the encoder owns each event and frees it once a newer event has
 replaced it and the frames before that newer event are encoded (judged from the
-packet count with a 128-frame margin). Memory stays flat over the stream length
+packet count with a 128-frame margin).
+
+Memory stays flat over the stream length
 instead of growing per frame; `-v verbose` prints the built and peak-live event
 counts at close.
 
@@ -581,7 +625,9 @@ Because the library's last event is sticky, a frame that carries no ROI side dat
 (or an ROI whose deltas all round to zero) would silently keep the previous
 frame's ROI. SVT-AV1 documents no reset call, so on the first such frame after a
 non-neutral event the encoder submits a neutral event (every superblock in
-segment 0, zero delta); the following frames inherit that neutral map. Measured
+segment 0, zero delta); the following frames inherit that neutral map.
+
+Measured
 with libsvtav1 4.2.0, CRF 30, 90 frames, ROI on the first 33 frames only: before
 the fix the remaining frames were byte-identical to an encode with the ROI on
 all frames (1130764 bytes); with the fix they match an encode without any ROI
@@ -666,7 +712,9 @@ format 99 (4 bytes/texel), 40x23 texels (16x16 px/texel, linear tiling), dQP
 [-51, 51], fill: host raster into a mapped linear image.`; format 99 is
 `R32_SINT`, 14 is `R8_SINT`) and `-v debug` prints one
 `pelorus_roi: frame N: host-mapped map slot S, R region(s)` line per frame that
-binds a map (`host` for the staging copy, `on-GPU` for the compute raster). A
+binds a map (`host` for the staging copy, `on-GPU` for the compute raster).
+
+A
 frame with no ROI side data binds no map (zero behaviour change). With a map
 bound, `hevc_vulkan` signals per-CU QP deltas (`cu_qp_delta_enabled_flag`) even
 under CQP.
@@ -758,19 +806,27 @@ The option defaults OFF (zero behaviour change). Capability degradation is
 graceful: AV1 is skipped (NVENC's AV1 path uses a different per-superblock hint
 struct), a device that reports no external-ME support warns once and passes
 through, and an FFmpeg built against ffnvcodec headers without the external-ME
-structs (pre-SDK-8.1) no-ops at init with a one-shot warning. If a frame carries
+structs (pre-SDK-8.1) no-ops at init with a one-shot warning.
+
+If a frame carries
 no `PEL_SEC_MOTION` section (no `pelorus_mc_vulkan` in the chain, or a frame the
 filter produced no vectors for), the patch submits one zero-MV candidate per
-16×16 block for that frame and logs one warning per encoder instance. A session
+16×16 block for that frame and logs one warning per encoder instance.
+
+A session
 opened for external hints requires a populated hint buffer on every frame:
 submitting zero candidates fails the whole encode on the device (`EncodePicture
 failed!: invalid param (8): SetupCEAHints failed`, RTX 4090, driver 615.71.09),
-and the SDK documents no other "no hint" value. A zero-MV seed is neutral but not
+and the SDK documents no other "no hint" value.
+
+A zero-MV seed is neutral but not
 identical to hints-off: the ASIC still searches around the co-located block, so
 the stream differs from an encode without `-pelorus_me_hints`. On-hardware A/B (RTX 4090, `hevc_nvenc -preset p7`,
 1280×720, 600 frames): hints engaged but produced a ~2–3% *slowdown* (hints-off
 114 fps vs hints-on 110 fps) — the per-frame hint upload outweighs ME-search
-savings on Ada VDEnc at p7. Kept default off and documented as an honest negative
+savings on Ada VDEnc at p7.
+
+Kept default off and documented as an honest negative
 (see bench-results.md v0.9). It may still help on slower ME engines or
 higher-motion content.
 See [ADR-0114](../adr/0114-encoder-steering.md) Tier 3 and
@@ -783,7 +839,9 @@ film-grain-synthesis parameters as a native `AV_FRAME_DATA_FILM_GRAIN_PARAMS`
 (`AV_FILM_GRAIN_PARAMS_AV1`) and the `PEL_SEC_FILMGRAIN` interop section (see
 [metrics/grain_estimate.md](../metrics/grain_estimate.md)). AV1 *software*
 encoders already consume that native side data; HEVC is covered by the
-`pelorus_fgs` BSF (see [grain-fgs-bsf.md](grain-fgs-bsf.md)). Stock `av1_nvenc`
+`pelorus_fgs` BSF (see [grain-fgs-bsf.md](grain-fgs-bsf.md)).
+
+Stock `av1_nvenc`
 does neither — it never enables NVENC's hardware AV1 film-grain synthesis, so
 the estimate is dropped and the grain is coded as residual. The Pelorus patch
 stack adds a `-pelorus_film_grain 1` AVOption (**`av1_nvenc` only**) that carries
@@ -815,7 +873,9 @@ How it works: at init the patch sets `NV_ENC_CONFIG_AV1::enableFilmGrainParams`
 and points `filmGrainParams` at a persistent `NV_ENC_FILM_GRAIN_PARAMS_AV1`; per
 frame it refills that struct from the estimate (native channel preferred, the
 interop section as a fallback) and raises the AV1 pic-params
-`filmGrainParamsUpdate` flag (a time-varying model). The `AVFilmGrainAOMParams`
+`filmGrainParamsUpdate` flag (a time-varying model).
+
+The `AVFilmGrainAOMParams`
 set maps field-for-field onto the NVENC struct. NVENC takes the raw AV1 syntax
 values, so the chroma multipliers gain the AV1 `+128` bias and the chroma offsets
 the `+256` bias on the way in (`AVFilmGrainAOMParams` and the
@@ -825,11 +885,15 @@ The option defaults OFF (zero behaviour change) and is registered on `av1_nvenc`
 only — H.264/HEVC NVENC have no AV1 film grain. It is compile-gated by a new
 `NVENC_HAVE_AV1_FILM_GRAIN` macro (ffnvcodec SDK 12.0+, where the AV1 encoder and
 the film-grain struct landed); an FFmpeg built against older headers warns once
-at init and passes through. If a frame carries no usable AV1 grain estimate the
+at init and passes through.
+
+If a frame carries no usable AV1 grain estimate the
 update flag stays clear, so NVENC keeps the previous params (or the zero-init
 no-op). On an RTX 4090 (driver 615.71.09) the encoded stream signals
 `film_grain_params_present=1` with `apply_grain=1` in every frame header, and
-dav1d synthesizes the grain at decode. A libaom film-grain test vector decoded
+dav1d synthesizes the grain at decode.
+
+A libaom film-grain test vector decoded
 through libdav1d keeps every film-grain syntax value except `grain_seed`, which
 NVENC chooses itself. No grain-match or BD-rate number ships yet. See
 [ADR-0118](../adr/0118-nvenc-av1-filmgrain.md),
@@ -868,18 +932,26 @@ On an RTX 4090 with driver 615.78.08, NVENC writes a SEI truncated when the payl
 emulation prevention bytes than about a third of its length (`ceil(P / 3) + 3`,
 pinned on that driver), and the decoder then drops it without an error
 (issue #284). The analyze maps of flat content are mostly zero bytes
-and reach that. Both NVENC encoders therefore write every Pelorus blob in its
+and reach that.
+
+Both NVENC encoders therefore write every Pelorus blob in its
 zero-free carrier form: UUID `3f9b37b8-fd9a-4621-920e-9b78b55cf9b5`, then the
 COBS-encoded blob, with no zero byte, one byte longer per 254 bytes
 ([ADR-0183](../adr/0183-sidedata-zero-free-carrier.md),
-[interop ABI 1.5](../api/interop-abi.md#zero-free-carrier-form-abi-15)). A reader
+[interop ABI 1.5](../api/interop-abi.md#zero-free-carrier-form-abi-15)).
+
+A reader
 of the decoded frames turns it back into the blob with `pel_blob_unwrap()`;
-`-loglevel verbose` names the form once. A payload from another producer is
+`-loglevel verbose` names the form once.
+
+A payload from another producer is
 written as it is, unless NVENC would truncate it: patch 0004 of the shared
 FFmpeg fix series ([ADR-0185](../adr/0185-shared-ffmpeg-fix-series.md)) then
 leaves it out and warns (`Not writing a N-byte user data unregistered SEI at
 pts ...: NVENC would write it truncated`): the first time as a warning, later
-at `-loglevel verbose`, with the total when the encoder closes. Before, the
+at `-loglevel verbose`, with the total when the encoder closes.
+
+Before, the
 truncated SEI reached the stream and the decoder discarded it. A carrier holds
 no zero byte and is never affected:
 
@@ -932,6 +1004,7 @@ The QSV runtime has a fixed amount of room for SEI in each picture
 ([#286](https://github.com/VMAFx/pelorus/issues/286), [research 0286](../research/0286-qsv-udu-sei-budget.md)).
 The room is per picture, not per payload: it is the sum of the SEI messages as handed to the runtime
 (type byte, size bytes and payload), and on `h264_qsv` it also counts the emulation prevention bytes.
+
 Patch 0023 keeps 4 040 bytes on `hevc_qsv` and 40 960 bytes on `h264_qsv` (set on an Intel Arc A380,
 `iHD` 26.3.5, `vpl-gpu-rt` 26.3.5, `libvpl` 2.17.0), less what the A/53 caption payload already uses,
 and treats each `SEI_UNREGISTERED` entry in frame order like `hevc_nvenc` does
