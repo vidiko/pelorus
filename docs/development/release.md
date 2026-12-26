@@ -33,6 +33,7 @@ tag does not count.
 | `PELORUS_VERSION_MAJOR`, `_MINOR`, `_PATCH` | `0`, `4`, `0` | `0`, `4`, `0` |
 | `libpelorus.so.0.4.0`, `libpelorus.pc` `Version:` | `0.4.0` | `0.4.0` |
 | `README.md` and `AGENTS.md` release line | `v0.4.0-rc.1` | `v0.4.0` |
+| `README.md` release badge (`message=`) and "latest release" line | unchanged | `v0.4.0` |
 | changelog section, release notes | `## [0.4.0-rc.1]` | `## [0.4.0]` |
 
 Meson rejects a suffix in a shared-library version and pkg-config sorts
