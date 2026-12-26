@@ -641,17 +641,19 @@ produces no output (pull request 513). The fast-suite test `step-outputs`
 
 - a referenced `run:` step must send `<name>=` or `<name><<` to `GITHUB_OUTPUT`.
   Accepted forms (`scripts/step_output_writes.py`) are a redirected command,
-  here-document or `{ }`, loop, `if` or `case` block, a pipe into `tee`, a file
+  here-document or `{ }`, `( )`, loop, `if` or `case` block, a pipe into `tee`, a file
   the step wrote before and then copies, and a repository script that opens
   `GITHUB_OUTPUT` itself or whose standard output is redirected to it. The last
-  redirect of a command counts. Names compare without regard to letter case,
+  redirect of a command counts, and in nested blocks the innermost redirect.
+  Names compare without regard to letter case,
   as in the Actions runner;
 - a referenced local `uses: ./path` action must declare `<name>` in its
   `outputs:`. Remote `uses:` actions are skipped because their metadata lives
   outside the repository.
 
-A shell variable, a comment, a Python keyword argument or text sent to another
-file does not count as a write. The check reads text and runs nothing: a write
+A shell variable, a comment, a Python keyword argument, an argument of a command
+that prints nothing (`:`, `test`, `read`) or text sent to another file or to
+standard error does not count as a write. The check reads text and runs nothing: a write
 that can never execute still counts, a script that prints `{key}={value}` pairs
 passes when the name is one of its strings, and any other form is reported as
 missing. A `name=` line inside a longer value (`body<<EOF`) counts as a write.

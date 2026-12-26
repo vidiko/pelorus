@@ -1353,6 +1353,77 @@ WRITE_CASES: tuple[tuple[str, str, bool], ...] = (
     ("script_logs_only", "python3 scripts/logs.py\n", False),
     ("script_looks_up_only", "python3 scripts/lookup.py\n", False),
     ("script_prints_to_file", "python3 scripts/print_file.py\n", True),
+    ("inner_braces_elsewhere", "{\n{ echo v=1; } >> x\necho w=1\n}" + OUT, False),
+    (
+        "inner_if_elsewhere",
+        "{\nif true; then echo v=1; fi >&2\necho w=1\n}" + OUT,
+        False,
+    ),
+    ("inner_loop_elsewhere", "{\nfor i in 1; do echo v=1; done > x\n}" + OUT, False),
+    (
+        "inner_case_elsewhere",
+        "{\ncase a in\na) echo v=1 ;;\nesac > x\n}" + OUT,
+        False,
+    ),
+    ("inner_subshell_elsewhere", "{\n(\necho v=1\n) > x\n}" + OUT, False),
+    ("subshell_list_elsewhere", "{ (echo v=1; echo w=1) > x; }" + OUT, False),
+    ("deep_block_elsewhere", "{ { { echo v=1; }; } > x; echo w=1; }" + OUT, False),
+    ("inner_block_is_output", "{ { echo v=1; }" + OUT + "} > x\n", True),
+    (
+        "same_lines_inner_output",
+        "( (echo v=1; echo w=1)" + OUT.strip() + ") > x\n",
+        True,
+    ),
+    ("after_inner_block", "{ { echo w=1; } > x; echo v=1; }" + OUT, True),
+    ("subshell_lines", "(\necho v=1\necho w=1\n)" + OUT, True),
+    ("subshell_in_case", "(\ncase a in\na) echo v=1 ;;\nesac\n)" + OUT, True),
+    ("block_after_pipe", "echo a | while read -r x; do echo v=1; done" + OUT, True),
+    (
+        "loop_after_block",
+        "{ echo a; } | while read -r x; do\necho v=1\ndone" + OUT,
+        True,
+    ),
+    ("function_block", "function f {\necho a\n}\n{ echo v=1; }" + OUT, True),
+    ("keyword_as_argument", "{\necho if\necho v=1\n}" + OUT, True),
+    ("block_sent_on_from_file", "{ echo v=1; } > x | cat" + OUT, False),
+    ("inner_block_file_then_pipe", "{ { echo v=1; } > x | cat; }" + OUT, False),
+    ("inner_tee_passes_on", "{ echo v=1 | tee x; }" + OUT, True),
+    ("inner_block_tee_passes_on", "{ { echo v=1; } | tee x; }" + OUT, True),
+    ("tee_redirect_after_subshell", "(echo v=1 | tee y > x)" + OUT, False),
+    (
+        "cat_redirect_is_no_copy",
+        "echo v=1 >/dev/null\n(echo w=1 | cat) 2>/dev/null" + OUT,
+        False,
+    ),
+    ("tee_error_file", 'echo v=1 | tee x 2> "$GITHUB_OUTPUT"\n', False),
+    ("error_joins_output", "echo v=1" + OUT.rstrip() + " 2>&1\n", True),
+    ("quoted_blank_ansi", "echo $'a v=1'" + OUT, False),
+    ("block_after_copy", "cat f" + OUT + "{ echo v=1; } > f\n", False),
+    (
+        "block_starts_where_one_ends",
+        "{ echo a\n} > x | { echo v=1\n}" + OUT,
+        True,
+    ),
+    ("closer_as_argument", "{ echo if }; echo v=1; }" + OUT, True),
+    (
+        "block_after_case_pattern",
+        "case a in a) if true; then echo v=1; fi" + OUT.rstrip() + ";; esac\n",
+        True,
+    ),
+    ("function_body", "function f {\necho v=1\n}" + OUT + "f\n", True),
+    ("script_other_variable", "python3 scripts/other.py\n", False),
+    ("script_text_to_stream", "python3 scripts/stream.py\n", False),
+    ("tee_redirected_first", 'echo v=1 | tee > x -a "$GITHUB_OUTPUT"\n', True),
+    ("block_into_tee", '{ echo v=1; } | tee -a "$GITHUB_OUTPUT"\n', True),
+    ("single_quoted_file", "echo v=1 >> '$GITHUB_OUTPUT'\n", False),
+    ("pipe_with_stderr", 'echo v=1 |& tee -a "$GITHUB_OUTPUT"\n', True),
+    ("command_prints_nothing", ": v=1" + OUT, False),
+    ("test_prints_nothing", "[[ v == v=1 ]]" + OUT, False),
+    ("read_prints_nothing", "read -r x <<E" + OUT + "v=1\nE\n", False),
+    ("script_prints_to_stderr", "python3 scripts/stderr.py\n", False),
+    ("script_reads_a_file", "python3 scripts/reads.py\n", False),
+    ("script_stderr_redirected", "python3 scripts/stderr.py" + OUT, False),
+    ("script_mode_keyword", "python3 scripts/mode.py\n", True),
 )
 WRITE_CASE_SCRIPTS = {
     "scripts/writes.py": (
@@ -1370,6 +1441,25 @@ WRITE_CASE_SCRIPTS = {
     "scripts/lookup.py": 'import os\nx = "v=1", os.getenv("GITHUB_OUTPUT")\n',
     "scripts/print_file.py": (
         'import os\nwith open(os.environ["GITHUB_OUTPUT"], "a") as f:\n    print("v=1", file=f)\n'
+    ),
+    "scripts/stderr.py": (
+        "import logging, os, sys\n"
+        'open(os.environ["GITHUB_OUTPUT"], "a").write("w=1\\n")\n'
+        'print("v=1", file=sys.stderr)\nsys.stderr.write("v=1")\nlogging.info("v=1")\n'
+    ),
+    "scripts/reads.py": (
+        'import os\nx = open(os.environ["GITHUB_OUTPUT"]).read(), "v=1"\n'
+    ),
+    "scripts/mode.py": (
+        'import os\nwith open(os.environ["GITHUB_OUTPUT"], mode="a") as f:\n'
+        '    print("v=1", file=f)\n'
+    ),
+    "scripts/other.py": (
+        'import os\nopen(os.environ["OTHER"], "a").write("v=1 GITHUB_OUTPUT")\n'
+    ),
+    "scripts/stream.py": (
+        "import os, sys\n"
+        'text = "v=1", os.environ["GITHUB_OUTPUT"]\nsys.stderr.write(text[0])\n'
     ),
     "scripts/writes.sh": 'echo v=1 >> "$GITHUB_OUTPUT"\n',
 }
@@ -1590,7 +1680,11 @@ def many_variable_failures() -> list[str]:
     values = "".join(f"{name}={digit}\n" for name in names for digit in range(8))
     key = "".join(f"${{{name}}}" for name in names)
     script = f'{values}echo "{key}=1"' + OUT
-    wanted = {"7" * len(names): True, "8" * len(names): False}
+    wanted = {
+        "7" * len(names): True,
+        "8" * len(names): False,
+        "7" * (len(names) + 1): False,
+    }
     return [
         f"many variables, output {name}: expected {want}"
         for name, want in wanted.items()
