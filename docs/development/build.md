@@ -897,17 +897,69 @@ required check therefore also has the `merge_group` trigger.
 | Builds, tests, scans, documentation and lint | Run on the merged content; diffs start at the group's base commit, and the Markdown check covers every file |
 | Commit messages, DCO sign-off, co-change rules, 20 h changelog render limit | Decided on the pull request; a step in the same job says so |
 
-No local check compares the workflows with the ruleset yet. When you add a required
-check to `.github/rulesets/main.json`, or change a job that carries one:
+`overrides.branch_protection.merge_queue: true` in `.standards.yaml` makes
+`make audit` derive the required checks from the workflows with that trigger and
+compare them with `.github/rulesets/main.json`. A workflow that loses the trigger
+then fails the audit in the standards gate, and in the commit and push hooks where
+they are installed. The message starts with:
 
-- give its workflow the `merge_group` trigger;
-- set no `if:` or `needs:` on the job, because GitHub counts a skipped job as passed;
+```text
+[FAIL] Documentation required status context is not reconciled in the branch ruleset: ruleset differs from declared branch protection policy
+```
+
+For `praetor-docs.yml` the message instead says that the file differs from the locked
+Praetor asset.
+
+The audit does not report a new workflow that lacks the trigger and is missing from
+`main.json`. `scripts/check-merge-group-triggers.py`, part of the fast test suite,
+does: it fails for every workflow that has the `pull_request` trigger without a
+`paths:` filter and no `merge_group` trigger. A filter counts only when it is sure to
+leave paths out: every pattern names a file or begins with a fixed directory name, as in
+`'src/**'`. Names use ASCII letters, digits, `_`, `-` and `.`. The script does not work
+out what other lists match, such as `'**.md'` or one with a `'!'` exclusion; a workflow
+with such a list needs the trigger. From the top of the file to the end of the triggers
+the script accepts only YAML forms that are complete on one line, and fails for any
+other.
+`pull_request_target` is not covered; no workflow here uses it.
+
+The live branch protection is not compared at present. The engine does that only
+when `owner` in `.standards.yaml` names the organisation in the `origin` address;
+until the manifest owner is updated, the audit prints `[SKIP]` for it and
+`praetorctl sync --remote` refuses to write rules. Afterwards an audit with a
+token reports `Merge queue: declared required, live not enforced` and fails until
+the queue rule exists on GitHub. The standards gate has no token and skips the
+live comparison either way.
+
+When you add a required check to `.github/rulesets/main.json`, or change a job that
+carries one:
+
+- give its workflow the `merge_group` trigger, which the audit checks;
+- set no `if:` on the job that can skip it, because GitHub counts a skipped job as
+  passed; the audit does not count such a job as a check and fails the same way,
+  except for the two conditions it knows: the repository guard and the one that skips
+  Renovate's pull requests;
+- set no `needs:` on it, for the same reason (the audit does not check this);
 - take a diff base from `github.event.merge_group.base_sha`, because
-  `github.base_ref` and the pull request fields are empty in a merge group.
+  `github.base_ref` and the pull request fields are empty in a merge group (the audit
+  does not check this either).
 
 After the queue rule is switched on, look at one merge group and compare its check
-names with the ruleset. To undo the triggers, remove the queue rule first;
-otherwise the queue waits for checks that never report.
+names with the ruleset.
+
+To go back to merging without a queue, remove the queue rule on GitHub first;
+otherwise the queue waits for checks that never report. Pull requests then merge
+directly, and the triggers do no harm. Next, in one pull request:
+
+1. delete `merge_queue: true` from `.standards.yaml`. With it, an audit that compares
+   the live rules reports the missing queue, and the audit fails for each required
+   check whose workflow loses the trigger;
+2. to remove the triggers too, first delete `scripts/check-merge-group-triggers.py`
+   and its two tests in `meson.build`, which otherwise fail for each workflow without
+   a path filter;
+3. remove the `merge_group` triggers, except the one in `praetor-docs.yml`: that file
+   must stay equal to the locked Praetor asset;
+4. run `make audit`. It compares the required checks with
+   `.github/rulesets/main.json` again; that file needs no change.
 
 A changelog render pull request can pass on its own and fail in the queue, when a
 pull request ahead of it brings a new fragment. The rendered `CHANGELOG.md` then

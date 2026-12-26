@@ -860,6 +860,22 @@ test('python-argv-self-test',
      timeout: 60,
      suite: 'fast')
 
+# A workflow that runs on every pull request also needs the merge_group trigger.
+test('merge-group-triggers',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'check-merge-group-triggers.py'],
+     workdir: meson.project_source_root(),
+     timeout: 60,
+     suite: 'fast')
+
+test('merge-group-triggers-self-test',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'check-merge-group-triggers.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     timeout: 60,
+     suite: 'fast')
+
 # Every tracked file outside docs/ and an explicit allow-list must avoid hardcoded
 # upstream repository and container registry name literals (#499).
 # The tree scan lists files with git, which Windows CI does not guarantee on PATH.
