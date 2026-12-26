@@ -1,0 +1,1 @@
+- The [zero-copy guide](docs/usage/ffmpeg.md) groups results by GPU so readers can see hardware limits on a phone without scrolling sideways ([ADR-0267](docs/adr/0267-docs-site.md)).
