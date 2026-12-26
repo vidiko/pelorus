@@ -15,7 +15,8 @@ Findings:
   never sends `NAME=` or `NAME<<` to `GITHUB_OUTPUT` (`step_output_writes.py`
   lists the accepted forms);
 - `ID` is a local `uses: ./path` action whose `action.yml` does not declare
-  `NAME` under `outputs:`.
+  `NAME` under `outputs:`;
+- a tracked file or a local `uses:` path leads out of the repository.
 
 Limits:
 - Remote `uses:` actions (`owner/repo@ref`, `docker://...`) are skipped because
@@ -51,7 +52,9 @@ sys.dont_write_bytecode = True
 
 from cli_args import parse_mixed_args  # noqa: E402
 from shell_scan import WORKFLOW_SUFFIXES  # noqa: E402
-from step_output_writes import step_writes_output  # noqa: E402
+from python_output_writes import python_writes  # noqa: E402
+from step_output_writes import Place, step_writes_output  # noqa: E402
+import step_output_cases  # noqa: E402
 import tracked_python  # noqa: E402
 
 ROOT = _SCRIPTS_DIR.parent
@@ -63,7 +66,8 @@ IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
 YAML_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "n": "\n", "t": "\t"}
 BLOCK_HEADER_RE = re.compile(r"^[|>][+-]?$")
 # A `}}` inside a string does not end the expression.
-EXPR_SPAN_RE = re.compile(r"\$\{\{((?:'[^']*'|(?!\}\})[^'])*)\}\}")
+EXPR_BODY_RE = re.compile(r"((?:'[^']*'|(?!\}\})[^'])*)\}\}")
+DIRECTORY_RE = re.compile(r"(?:^|[\s{,])[\"']?working-directory[\"']?:\s+([^,}]+)")
 STEP_OUTPUT_RE = re.compile(
     r"\bsteps"
     r"(?:\.([A-Za-z_][A-Za-z0-9_-]*)"
@@ -133,6 +137,7 @@ class StepDef:
     step_id: str | None = None
     run_text: str | None = None
     uses: str | None = None
+    directory: str | None = None
 
 
 @dataclass
@@ -142,6 +147,7 @@ class ScopeSpec:
     label: str
     steps: list[StepDef] = field(default_factory=list)
     refs: list[OutputRef] = field(default_factory=list)
+    directory: str | None = None
 
 
 def is_scanned_file(path: pathlib.Path, root: pathlib.Path) -> bool:
@@ -180,6 +186,27 @@ def extract_expr_refs(
     return refs, errors
 
 
+def split_expressions(text: str) -> tuple[list[str], str] | None:
+    """Return the `${{ }}` bodies and the text with '' in their place; None if one is open.
+
+    It stops at the first span without an end, so the time grows with the text only.
+    """
+    bodies: list[str] = []
+    rest: list[str] = []
+    at = 0
+    for _ in range(text.count("${{")):
+        start = text.find("${{", at)
+        if start < 0:
+            break
+        match = EXPR_BODY_RE.match(text, start + 3)
+        if match is None:
+            return None
+        bodies.append(match.group(1))
+        rest += [text[at:start], "''"]
+        at = match.end()
+    return bodies, "".join(rest) + text[at:]
+
+
 def line_output_refs(
     text: str,
     lineno: int,
@@ -192,17 +219,16 @@ def line_output_refs(
     refs: list[OutputRef] = []
     errors: list[str] = []
     if "${{" in text:
-        if "${{" in EXPR_SPAN_RE.sub("", text):
+        spans = split_expressions(text)
+        if spans is None:
             return [], [f"{display}:{lineno}: unclosed '${{{{' expression"]
-        for span in EXPR_SPAN_RE.finditer(text):
-            found, errs = extract_expr_refs(
-                span.group(1), lineno, display, reading_step_index
-            )
+        for body in spans[0]:
+            found, errs = extract_expr_refs(body, lineno, display, reading_step_index)
             refs.extend(found)
             errors.extend(errs)
         if not bare_expr:
             return refs, errors
-        text = EXPR_SPAN_RE.sub("''", text)
+        text = spans[1]
     if bare_expr:
         found, errs = extract_expr_refs(text, lineno, display, reading_step_index)
         refs.extend(found)
@@ -409,6 +435,8 @@ def apply_step_entry(
             )
         else:
             step.run_text = text
+    elif key == "working-directory":
+        step.directory = text
     return next_idx, refs, errors
 
 
@@ -578,6 +606,18 @@ def parse_outputs_mapping(
     return declared, refs, idx, errors
 
 
+def default_directory(lines: list[str], idx: int, indent: int) -> str | None:
+    """Return the `working-directory` in the `defaults:` block at line idx, if any."""
+    for number, raw in enumerate(lines[idx:]):
+        line = strip_yaml_comment(raw)
+        if number and line.strip() and len(line) - len(line.lstrip(" ")) <= indent:
+            break
+        match = DIRECTORY_RE.search(line)
+        if match:
+            return unquote_scalar(match.group(1).strip())
+    return None
+
+
 def parse_job_entry(
     scope: ScopeSpec,
     lines: list[str],
@@ -616,6 +656,8 @@ def parse_job_entry(
         )
         scope.refs.extend(out_refs)
         return next_idx, errs, False
+    if indent == prop_indent and kv is not None and kv[0] == "defaults":
+        scope.directory = default_directory(lines, idx, indent)
     val = kv[1] if kv is not None else stripped
     is_job_if = indent == prop_indent and kv is not None and kv[0] == "if"
     _, next_idx, pre_refs, errs = consume_value_lines(
@@ -708,6 +750,7 @@ def parse_workflow_scopes(text: str, display: str) -> tuple[list[ScopeSpec], lis
     errors: list[str] = []
     saw_jobs = False
     seen_content = False
+    directory: str | None = None
     idx = 0
 
     for _ in range(len(lines) + 1):
@@ -734,11 +777,16 @@ def parse_workflow_scopes(text: str, display: str) -> tuple[list[ScopeSpec], lis
             scopes.extend(job_scopes)
             errors.extend(errs)
             continue
+        if indent == 0 and kv is not None and kv[0] == "defaults":
+            directory = default_directory(lines, idx, indent)
         val = kv[1] if kv is not None else stripped
         _, idx, refs, errs = consume_value_lines(lines, idx, indent, val, display, -1)
         top_refs.extend(refs)
         errors.extend(errs)
 
+    for scope in scopes:
+        if scope.directory is None:
+            scope.directory = directory
     if top_refs:
         scopes.append(ScopeSpec(label="workflow top level", refs=top_refs))
     if not saw_jobs and not errors:
@@ -918,6 +966,10 @@ def resolve_local_action_outputs(
         result = (None, f"local action '{uses_target}' has no action.yml")
         cache[uses_target] = result
         return result
+    if not action_file.resolve().is_relative_to(repo_root.resolve()):
+        result = (None, f"local action '{uses_target}' is outside the repository")
+        cache[uses_target] = result
+        return result
     try:
         raw = action_file.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -937,6 +989,13 @@ def resolve_local_action_outputs(
     )
     cache[uses_target] = result
     return result
+
+
+def step_place(step: StepDef, scope: ScopeSpec, repo_root: pathlib.Path) -> Place:
+    """Return where a step runs; its own `working-directory` goes before the default."""
+    directory = scope.directory if step.directory is None else step.directory
+    text = directory or ""
+    return Place(repo_root, None if "${{" in text else text)
 
 
 def verify_scope_refs(
@@ -965,7 +1024,8 @@ def verify_scope_refs(
             )
             continue
         if target.run_text is not None:
-            if not step_writes_output(target.run_text, ref.output, repo_root):
+            place = step_place(target, scope, repo_root)
+            if not step_writes_output(target.run_text, ref.output, place):
                 findings.append(
                     f"{display}:{ref.lineno}: step '{ref.step_id}' (line {target.lineno}) "
                     f"is a run: step that never writes '{ref.output}' to GITHUB_OUTPUT"
@@ -1007,8 +1067,14 @@ def check_text(
     return findings
 
 
-def check_files(files: list[pathlib.Path], repo_root: pathlib.Path = ROOT) -> list[str]:
-    """Scan workflow and composite-action files on disk."""
+def check_files(
+    files: list[pathlib.Path], repo_root: pathlib.Path = ROOT, *, tracked: bool = False
+) -> list[str]:
+    """Scan workflow and composite-action files on disk.
+
+    With TRACKED a file that is a link out of the repository is a finding. A file
+    named on the command line may be anywhere.
+    """
     findings: list[str] = []
     for path in files:
         resolved = path.resolve()
@@ -1018,6 +1084,9 @@ def check_files(files: list[pathlib.Path], repo_root: pathlib.Path = ROOT) -> li
             if resolved.is_relative_to(root_resolved)
             else path
         )
+        if tracked and not resolved.is_relative_to(root_resolved):
+            findings.append(f"{display}:1: links outside the repository")
+            continue
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
@@ -1424,12 +1493,112 @@ WRITE_CASES: tuple[tuple[str, str, bool], ...] = (
     ("script_reads_a_file", "python3 scripts/reads.py\n", False),
     ("script_stderr_redirected", "python3 scripts/stderr.py" + OUT, False),
     ("script_mode_keyword", "python3 scripts/mode.py\n", True),
+    ("name_repeats_one_value", 'n=x\nn=v\nm=\necho "${m}${n}=1"' + OUT, False),
+    ("script_write_in_print", "python3 scripts/nested.py\n", True),
+    ("script_log_in_print", "python3 scripts/nested_log.py\n", False),
+    ("script_log_in_write", "python3 scripts/log_in_write.py\n", False),
+    ("body_of_other_stage", "cat <<E >&2 | cat" + OUT + "v=1\nE\n", False),
+    ("body_of_first_stage", "cat <<E | cat" + OUT + "v=1\nE\n", True),
+    (
+        "python_body_of_other_stage",
+        "python3 - <<E >&2 | cat" + OUT + 'print("v=1")\nE\n',
+        False,
+    ),
+    ("body_not_read", "echo w=1 <<E" + OUT + "v=1\nE\n", False),
+    ("pipe_not_read", "echo v=1 | true" + OUT, False),
+    ("pipe_into_echo", "echo v=1 | echo w=1" + OUT, False),
+    ("pipe_into_file_reader", "echo v=1 | cat < x" + OUT, False),
+    ("pipe_into_body_reader", "echo v=1 | cat <<E" + OUT + "w=1\nE\n", False),
+    ("pipe_into_block", "echo v=1 | { cat; echo w=1; }" + OUT, True),
+    ("pipe_into_subshell", "echo v=1 | ( cat )" + OUT, True),
+    ("pipe_into_later_command", "echo v=1 | { echo w=1; cat; }" + OUT, False),
+    ("pipe_into_unknown", "echo v=1 | wc -c" + OUT, False),
+    ("pipe_into_cat_file", "echo v=1 | cat x" + OUT, False),
+    ("pipe_into_here_string", "echo v=1 | cat <<< w=1" + OUT, False),
+    ("pipe_into_head", "echo v=1 | head -n 1" + OUT, True),
+    ("pipe_into_sed", "echo v=1 | sed 's/a/b/'" + OUT, True),
+    ("pipe_into_sed_file", "echo v=1 | sed 's/a/b/' x" + OUT, False),
+    ("read_in_subshell", "( echo v=1 | read -r x )" + OUT, False),
+    ("inner_block_into_read", "{\n{ echo v=1; } | read -r x\n}" + OUT, False),
+    ("inner_block_into_file_reader", "{\n( echo v=1 ) | cat x\n}" + OUT, False),
+    ("inner_block_into_cat", "{\n{ echo v=1; } | cat\n}" + OUT, True),
+    ("cat_in_subshell", "( echo v=1 | cat )" + OUT, True),
+    (
+        "tee_before_read",
+        'echo v=1 | tee -a "$GITHUB_OUTPUT" | read -r x\n',
+        True,
+    ),
+    ("loop_word", "(\nfor i in v=1; do :; done\n)" + OUT, False),
+    ("loop_word_one_line", "( for i in v=1; do echo w=1; done )" + OUT, False),
+    ("loop_word_and_echo", "(\nfor i in 1; do echo v=1; done\n)" + OUT, True),
+    ("case_word", "(\ncase v=1 in *) :;; esac\n)" + OUT, False),
+    ("case_pattern", '(\ncase w in "v=1") :;; esac\n)' + OUT, False),
+    ("case_printed", "(\ncase w in *) echo v=1;; esac\n)" + OUT, True),
+    ("select_word", "(\nselect i in v=1; do :; done\n)" + OUT, False),
+    ("unknown_command", "make v=1" + OUT, False),
+    ("export_function", "export v=1; echo w=1" + OUT, False),
+    ("echo_option", "echo -e v=1" + OUT, True),
+    ("echo_later_word", "echo w=1 v=1" + OUT, False),
+    ("printf_later_field", "printf 'w=%s\\n' v=1" + OUT, False),
+    ("printf_line_field", "printf '%s\\n' v=1" + OUT, True),
+    ("printf_second_line", "printf 'w=1\\nv=%s\\n' 2" + OUT, True),
+    ("echo_other_file_name", 'echo w=1 2> "v=1"' + OUT, False),
+    ("body_then_file", "cat <<E < x" + OUT + "v=1\nE\n", False),
+    ("body_for_script", "python3 x.py <<E" + OUT + 'print("v=1")\nE\n', False),
+    ("copy_not_printed", "echo v=1 > t\nread -r x < t" + OUT, False),
+    ("block_pipe_not_read", "{ echo v=1; } | true" + OUT, False),
+    (
+        "two_bodies_other_stage",
+        "cat <<E >&2 | cat <<F" + OUT + "v=1\nE\nw=1\nF\n",
+        False,
+    ),
+    ("two_bodies_own", "cat <<E >&2 | cat <<F" + OUT + "w=1\nE\nv=1\nF\n", True),
+    ("two_bodies_last", "cat <<E <<F" + OUT + "v=1\nE\nw=1\nF\n", False),
+    ("shell_body_runs", "bash <<'E'" + OUT + "echo v=1\nE\n", True),
+    ("script_after_cd", "cd scripts\npython3 scripts/writes.py\n", False),
+    ("script_after_pushd", "pushd scripts\npython3 scripts/writes.py\n", False),
+    ("script_absolute", "python3 /scripts/writes.py\n", False),
+    ("stderr_pipe_other_file", "echo v=1 > x |& cat" + OUT, False),
+    ("python_pair_letter_case", "python3 scripts/upper_pairs.py" + OUT, True),
+)
+# Output names spelled from repeated variables, and whether the script writes them.
+KEY_SCRIPT = 'n=v\nn=w\nm=a\nm=b\necho "${n}${n}-$m-${n}${m}=1"' + OUT
+PAIR_SCRIPT = 'a=x\nb=y\necho "${a}$b=1"' + OUT
+KEY_CASES = {
+    "vv-a-va": True,
+    "WW-b-wb": True,
+    "vw-a-va": False,
+    "vv-a-wa": False,
+    "vv-a-vb": False,
+    "vv-a-v": False,
+    "vv-a-vaa": False,
+}
+# Where a step starts, the script it runs, and whether that is scripts/writes.py.
+DIRECTORY_CASES: tuple[tuple[str, str, str, str, str, bool], ...] = (
+    ("step", "", "", "scripts", "writes.py", True),
+    ("step_misses", "", "", "scripts", "scripts/writes.py", False),
+    ("step_dot", "", "", ".", "./scripts/writes.py", True),
+    ("step_quoted", "", "", '"scripts"', "writes.py", True),
+    ("step_parent", "", "", "scripts", "../scripts/writes.py", True),
+    ("step_leaves", "", "", "..", "scripts/writes.py", False),
+    ("step_expression", "", "", "${{ matrix.d }}", "scripts/writes.py", False),
+    ("step_expression_up", "", "", "${{ matrix.d }}/..", "scripts/writes.py", False),
+    ("step_absolute", "", "", "/scripts", "writes.py", False),
+    ("job", "", "scripts", "", "writes.py", True),
+    ("job_misses", "", "scripts", "", "scripts/writes.py", False),
+    ("workflow", "scripts", "", "", "writes.py", True),
+    ("workflow_misses", "scripts", "", "", "scripts/writes.py", False),
+    ("job_before_workflow", "x", "scripts", "", "writes.py", True),
+    ("step_before_job", "", "x", "scripts", "writes.py", True),
+    ("none", "", "", "", "scripts/writes.py", True),
 )
 WRITE_CASE_SCRIPTS = {
     "scripts/writes.py": (
         'import os\nopen(os.environ["GITHUB_OUTPUT"], "a").write("v=1\\n")\n'
     ),
     "scripts/prints.py": 'print("v=1")\n',
+    "scripts/prints.sh": 'echo "v=1"\n',
+    "scripts/drops.sh": 'echo "v=1" > x\necho w=1\n',
     "scripts/pairs.py": 'for k, x in {"v": 1}.items():\n    print(f"{k}={x}")\n',
     "scripts/word.py": 'print("v")\n',
     "scripts/docstring.py": '"""Text.\n\nv=1\n"""\nprint(2)\n',
@@ -1461,8 +1630,192 @@ WRITE_CASE_SCRIPTS = {
         "import os, sys\n"
         'text = "v=1", os.environ["GITHUB_OUTPUT"]\nsys.stderr.write(text[0])\n'
     ),
+    "scripts/nested.py": (
+        'import os\nprint(open(os.environ["GITHUB_OUTPUT"], "a").write("v=1\\n"))\n'
+    ),
+    "scripts/nested_log.py": (
+        "import os\n"
+        'print(open(os.environ["GITHUB_OUTPUT"], "a").write("w=1\\n"), "v=1")\n'
+    ),
+    "scripts/log_in_write.py": (
+        "import os\n"
+        'open(os.environ["GITHUB_OUTPUT"], "a").write(print("v=1") or "w=1")\n'
+    ),
+    "scripts/upper_pairs.py": 'for k in ["V"]:\n    print(f"{k}={1}")\n',
     "scripts/writes.sh": 'echo v=1 >> "$GITHUB_OUTPUT"\n',
 }
+OPENED = 'import os, sys\nout = os.environ["GITHUB_OUTPUT"]\n'
+WITH_OUT = OPENED + 'with open(out, "a") as f:\n    '
+# Python source, whether its standard output goes to the file, and whether it writes `v`.
+PYTHON_CASES: tuple[tuple[str, str, bool, bool], ...] = (
+    ("logs_value", WITH_OUT + 'f.write("w=1")\n    print("v=1")\n', False, False),
+    ("unused_text", WITH_OUT + 'x = "v=1\\n"\n    f.write("w=1\\n")\n', False, False),
+    ("unused_name", WITH_OUT + 'k = "v"\n    f.write(f"{x}={1}")\n', False, False),
+    (
+        "other_file",
+        OPENED + 'open(out, "a").write("w=1")\nopen("x", "a").write("v=1")\n',
+        False,
+        False,
+    ),
+    (
+        "same_name_other_file",
+        WITH_OUT + 'f.write("w=1")\nwith open("x", "w") as f:\n    f.write("v=1")\n',
+        False,
+        False,
+    ),
+    (
+        "same_name_output_file",
+        OPENED + 'with open("x", "w") as f:\n    f.write("w=1")\n'
+        'with open(out, "w") as f:\n    f.write("v=1")\n',
+        False,
+        True,
+    ),
+    (
+        "handle_named_stdout",
+        OPENED + 'with open(out, "a") as stdout:\n    stdout.write("v=1\\n")\n',
+        False,
+        True,
+    ),
+    (
+        "handle_named_stderr",
+        OPENED + 'with open(out, "a") as stderr:\n    print("v=1", file=stderr)\n',
+        False,
+        True,
+    ),
+    ("real_stdout", OPENED + 'sys.stdout.write("v=1")\n', False, False),
+    ("real_stdout_redirected", 'import sys\nsys.stdout.write("v=1")\n', True, True),
+    ("imported_stdout", 'from sys import stdout\nstdout.write("v=1")\n', True, True),
+    ("read_mode", OPENED + 'open(out, "r").write("v=1")\n', False, False),
+    ("no_mode", OPENED + 'open(out).write("v=1")\n', False, False),
+    ("variable", WITH_OUT + 'x = "v=1\\n"\n    f.write(x)\n', False, True),
+    ("sum", WITH_OUT + 'f.write("v=" + x + "\\n")\n', False, True),
+    ("later_in_sum", WITH_OUT + 'f.write("w=" + "v=1")\n', False, False),
+    ("later_in_text", WITH_OUT + 'f.write(f"w={x} v=1")\n', False, False),
+    ("second_line", WITH_OUT + 'f.write(f"w={x}\\nv={x}\\n")\n', False, True),
+    ("line_variable", WITH_OUT + 'x = "v=1"\n    f.write(f"{x}\\n")\n', False, True),
+    (
+        "value_variable",
+        WITH_OUT + 'x = "v=1"\n    f.write(f"w={x}\\n")\n',
+        False,
+        False,
+    ),
+    ("print_words", 'print("w=1", "v=1")\n', True, False),
+    ("print_lines", 'print("w=1", "v=1", sep="\\n")\n', True, True),
+    ("print_list", 'x = ["w=1", "v=1"]\nprint(*x, sep="\\n")\n', True, True),
+    ("print_list_words", 'x = ["w=1", "v=1"]\nprint(*x)\n', True, False),
+    ("lines", OPENED + 'open(out, "a").writelines(["w=1", "v=1"])\n', False, True),
+    (
+        "joined",
+        WITH_OUT + 'x = []\n    x.append("v=1")\n    f.write("\\n".join(x))\n',
+        False,
+        True,
+    ),
+    ("joined_words", WITH_OUT + 'f.write(" ".join(["w", "v=1"]))\n', False, False),
+    (
+        "dictionary_keys",
+        WITH_OUT + 'for k, x in {"v": 1}.items():\n        f.write(f"{k}={x}\\n")\n',
+        False,
+        True,
+    ),
+    (
+        "dictionary_values",
+        WITH_OUT + 'for k, x in {"w": "v"}.items():\n        f.write(f"{k}={x}\\n")\n',
+        False,
+        False,
+    ),
+    (
+        "dictionary_entry",
+        WITH_OUT
+        + 'd = {}\n    d["v"] = 1\n    for k in d:\n        f.write(f"{k}=1")\n',
+        False,
+        True,
+    ),
+    (
+        "other_loop",
+        'for k in ["v"]:\n    pass\nfor k in ["w"]:\n    print(f"{k}=1")\n',
+        True,
+        False,
+    ),
+    (
+        "comprehension",
+        'k = "w"\nprint("\\n".join(f"{k}=1" for k in ["v"]))\n',
+        True,
+        True,
+    ),
+    (
+        "pair_function",
+        OPENED + 'def put(f, k, x):\n    f.write(f"{k}={x}\\n")\n'
+        'with open(out, "a") as f:\n    put(f, "v", 1)\n',
+        False,
+        True,
+    ),
+    (
+        "pair_function_value",
+        OPENED + 'def put(f, k, x):\n    f.write(f"{k}={x}\\n")\n'
+        'with open(out, "a") as f:\n    put(f, "w", "v")\n',
+        False,
+        False,
+    ),
+    (
+        "default_parameter",
+        'def put(k="v", *, x="w"):\n    print(f"{k}={x}")\nput()\n',
+        True,
+        True,
+    ),
+    ("returned", 'def a():\n    return "v=1"\nprint(a())\n', True, True),
+    ("yielded", 'def a():\n    yield "v=1"\nprint(*a(), sep="\\n")\n', True, True),
+    ("not_returned", 'def a():\n    x = "v=1"\nprint(a())\n', True, False),
+    (
+        "path_object",
+        'import os\nfrom pathlib import Path\np = Path(os.getenv("GITHUB_OUTPUT", ""))\n'
+        'with p.open("a") as f:\n    f.write("v=1\\n")\n',
+        False,
+        True,
+    ),
+    (
+        "path_write",
+        'import os, pathlib\npathlib.Path(os.environ["GITHUB_OUTPUT"]).write_text("v=1")\n',
+        False,
+        True,
+    ),
+    (
+        "file_beside",
+        OPENED + 'open(out + ".log", "a").write("v=1")\n',
+        False,
+        False,
+    ),
+    (
+        "other_mapping",
+        'x = {}\nopen(x["GITHUB_OUTPUT"], "a").write("v=1")\n',
+        False,
+        False,
+    ),
+    (
+        "environment_alias",
+        'import os\ne = os.environ\nopen(e.get("GITHUB_OUTPUT"), "a").write("v=1")\n',
+        False,
+        True,
+    ),
+    ("condition", 'print("v=1" if x else "w=1")\n', True, True),
+    ("condition_test", 'print("w=1" if x == "v=1" else "w=2")\n', True, False),
+    ("index", 'print({"v=1": "w=1"}["v=1"])\n', True, False),
+    ("list_index", 'x = ["w=1", "v=1"]\nprint(x[0])\n', True, False),
+    ("unpacked", 'a, b = "v=1", "w=1"\nprint(a)\n', True, True),
+    ("unpacked_other", 'a, b = "v=1", "w=1"\nprint(b)\n', True, False),
+    ("quoted_key", 'k = "v"\nprint(f"{k!r}=1")\n', True, False),
+    ("bytes", OPENED + 'open(out, "ab").write(b"v=1")\n', False, True),
+    (
+        "global_name",
+        'x = ""\ndef a():\n    global x\n    x = "v=1"\na()\nprint(x)\n',
+        True,
+        True,
+    ),
+    ("local_name", 'x = "w=1"\ndef a():\n    x = "v=1"\nprint(x)\n', True, False),
+    ("walrus", 'print((x := "v=1"))\n', True, True),
+    ("zip", 'for k, x in zip(["v"], [1]):\n    print(f"{k}={x}")\n', True, True),
+    ("cycle", 'a = b\nb = a\nprint(f"{a}=1")\n', True, False),
+    ("syntax_error", 'print("v=1"\n', True, False),
+)
 READS_V = "is a run: step that never writes 'v' to GITHUB_OUTPUT"
 NO_STEP = "step 'no' is not defined in job 'b'"
 # YAML below `runs-on:`, and the finding it must give (None: no finding).
@@ -1520,6 +1873,11 @@ YAML_CASES: tuple[tuple[str, str, str | None], ...] = (
     (
         "if_single_quoted",
         "    steps:\n      - if: 'steps.no.outputs.v == ''1'''\n        run: a\n",
+        NO_STEP,
+    ),
+    (
+        "if_text_after_expression",
+        "    steps:\n      - if: my${{ 1 }}steps.no.outputs.v == '1'\n        run: a\n",
         NO_STEP,
     ),
     (
@@ -1674,6 +2032,141 @@ def table_cases() -> list[tuple[str, dict[str, str], str, str | None]]:
     return found
 
 
+def directory_cases() -> list[tuple[str, dict[str, str], str, str | None]]:
+    """Return DIRECTORY_CASES in the form of SELF_TEST_CASES."""
+    target = ".github/workflows/w.yml"
+    found: list[tuple[str, dict[str, str], str, str | None]] = []
+    for name, workflow, job, step, script, writes in DIRECTORY_CASES:
+        top = f"defaults:\n  run:\n    working-directory: {workflow}\n"
+        inner = f"    defaults:\n      run: {{shell: bash, working-directory: {job}}}\n"
+        text = (
+            (top if workflow else "")
+            + JOB_HEAD
+            + (inner if job else "")
+            + f"    steps:\n      - id: s\n        run: python3 {script}\n"
+            + (f"        working-directory: {step}\n" if step else "")
+            + "      - run: echo ${{ steps.s.outputs.v }}\n"
+        )
+        tree = {**WRITE_CASE_SCRIPTS, target: text}
+        found.append((f"directory_{name}", tree, target, None if writes else READS_V))
+    text = (
+        JOB_HEAD
+        + "    defaults:\n      run:\n        shell: bash\n    steps:\n"
+        + "      - run: true\n        working-directory: other\n"
+        + "      - id: s\n        run: python3 scripts/writes.py\n"
+        + "      - run: echo ${{ steps.s.outputs.v }}\n"
+    )
+    tree = {**WRITE_CASE_SCRIPTS, target: text}
+    found.append(("directory_of_other_step", tree, target, None))
+    return found
+
+
+def key_failures() -> list[str]:
+    """Check keys that use a variable twice, and the limit on their spellings."""
+    place = Place(ROOT)
+    failures = [
+        f"repeated variable, output {name}: expected {want}"
+        for name, want in KEY_CASES.items()
+        if step_writes_output(KEY_SCRIPT, name, place) != want
+    ]
+    if not step_writes_output(PAIR_SCRIPT, "xy", place):
+        failures.append("a key of two variables must be read")
+    names = "abcdefgh"
+    lines = "".join(f"{n}={'v' * size}\n" for n in names for size in range(1, 9))
+    key = "".join(f"${n}" for n in names) * 2
+    if step_writes_output(f'{lines}echo "{key}=1"' + OUT, "v" * 40, place):
+        failures.append("a key with too many spellings must be reported")
+    return failures
+
+
+def python_failures() -> list[str]:
+    """Run PYTHON_CASES and the Python tables of step_output_cases."""
+    cases = [
+        *PYTHON_CASES,
+        *((s, s, True, True) for s in step_output_cases.PRINTED_KEYS),
+        *((s, s, True, False) for s in step_output_cases.PRINTED_OTHER),
+        *((s, OPENED + s, False, True) for s in step_output_cases.FILE_KEYS),
+        *((s, OPENED + s, False, False) for s in step_output_cases.FILE_OTHER),
+    ]
+    return [
+        f"python {name}: expected {want}"
+        for name, source, redirected, want in cases
+        if python_writes(source, "v", redirected=redirected) != want
+    ]
+
+
+def shell_failures() -> list[str]:
+    """Run the shell tables of step_output_cases."""
+    cases = [(script, True) for script in step_output_cases.SHELL_KEYS]
+    cases += [(script, False) for script in step_output_cases.SHELL_OTHER]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        (root / "scripts").mkdir()
+        for rel, content in WRITE_CASE_SCRIPTS.items():
+            (root / rel).write_text(content, encoding="utf-8")
+        return [
+            f"shell {script}: expected {want}"
+            for script, want in cases
+            if step_writes_output(script, "v", Place(root)) != want
+        ]
+
+
+def outside_yaml_failures() -> list[str]:
+    """Check that no link or path leads the scan to YAML outside the repository."""
+    action = (
+        "name: A\noutputs:\n  v:\n    value: 1\n"
+        "runs:\n  using: composite\n  steps:\n    - run: a\n      shell: bash\n"
+    )
+    failures: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp) / "repository"
+        root.mkdir()
+        (root / "in").mkdir()
+        (root.parent / "out").mkdir()
+        for place in (root / "in", root.parent / "out"):
+            (place / "action.yml").write_text(action, encoding="utf-8")
+        wanted = {"./in": None, "./../out": "outside the repository"}
+        link = root / "link"
+        try:
+            link.symlink_to(root.parent / "out", target_is_directory=True)
+        except OSError:
+            print("step-outputs self-test: no symbolic links here, link cases skipped")
+        else:
+            wanted["./link"] = "outside the repository"
+            for limited in (True, False):
+                got = check_files([link / "action.yml"], root, tracked=limited)
+                if any("outside the repository" in item for item in got) != limited:
+                    failures.append(f"linked file, tracked {limited}: got {got}")
+        for target, want in wanted.items():
+            error = resolve_local_action_outputs(target, root, {})[1]
+            if (error is None) != (want is None) or (want or "") not in (error or ""):
+                failures.append(f"local action {target}: got {error}")
+    return failures
+
+
+def outside_script_failures() -> list[str]:
+    """Check that a script outside the repository is not read."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp) / "repository"
+        root.mkdir()
+        (root.parent / "x.py").write_text(
+            WRITE_CASE_SCRIPTS["scripts/writes.py"], encoding="utf-8"
+        )
+        return [
+            f"script {script} from {directory!r} is outside the repository"
+            for script, directory in (("../x.py", ""), ("x.py", ".."))
+            if step_writes_output(f"python3 {script}\n", "v", Place(root, directory))
+        ]
+
+
+def open_expression_failures() -> list[str]:
+    """Check that many spans without an end are read once, not once per span."""
+    text = "${{ " * 20000
+    found = line_output_refs(text, 1, "x", None)
+    wanted: tuple[list[OutputRef], list[str]] = ([], ["x:1: unclosed '${{' expression"])
+    return [] if found == wanted else [f"open expressions: got {found}"]
+
+
 def many_variable_failures() -> list[str]:
     """Check that a key made of many variables is matched without listing every value."""
     names = "abcdefghijklmnop"
@@ -1688,7 +2181,7 @@ def many_variable_failures() -> list[str]:
     return [
         f"many variables, output {name}: expected {want}"
         for name, want in wanted.items()
-        if step_writes_output(script, name, ROOT) != want
+        if step_writes_output(script, name, Place(ROOT)) != want
     ]
 
 
@@ -1711,8 +2204,17 @@ def scanned_file_failures() -> list[str]:
 
 def run_self_test() -> int:
     """Run planted bad and clean cases in temporary directories."""
-    failures = [*scanned_file_failures(), *many_variable_failures()]
-    cases = [*SELF_TEST_CASES, *table_cases()]
+    failures = [
+        *scanned_file_failures(),
+        *many_variable_failures(),
+        *key_failures(),
+        *open_expression_failures(),
+        *outside_script_failures(),
+        *outside_yaml_failures(),
+        *python_failures(),
+        *shell_failures(),
+    ]
+    cases = [*SELF_TEST_CASES, *table_cases(), *directory_cases()]
     for name, tree, target_rel, expected in cases:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -1731,7 +2233,9 @@ def run_self_test() -> int:
         print(f"FAIL self-test {failure}", file=sys.stderr)
     if failures:
         return 1
-    print(f"step-outputs self-test: {len(cases) + 2} cases ok")
+    count = len(cases) + 7 + len(KEY_CASES) + len(PYTHON_CASES)
+    count += step_output_cases.count()
+    print(f"step-outputs self-test: {count} cases ok")
     return 0
 
 
@@ -1762,7 +2266,7 @@ def main(argv: list[str] | None = None) -> int:
     except RuntimeError as exc:
         print(f"step-outputs: {exc}", file=sys.stderr)
         return 2
-    findings = check_files(files, ROOT)
+    findings = check_files(files, ROOT, tracked=not args.paths)
     for finding in findings:
         print(finding)
     if findings:

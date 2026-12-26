@@ -187,7 +187,7 @@ def ruff_format(
     paths: list[tuple[str, str, str]],
     ruff: str,
 ) -> int:
-    """Check added files or changed ranges in existing Python files."""
+    """Check new Python files, renamed ones included, or changed ranges in old ones."""
     files = intervals = unformatted = 0
     for status, old_path, path in paths:
         if Path(path).suffix not in {".py", ".pyi"} or not (tree / path).is_file():
@@ -195,7 +195,7 @@ def ruff_format(
         files += 1
         spans: list[tuple[int, int] | None] = (
             [None]
-            if status in {"A", "C"}
+            if status in {"A", "C"} or Path(old_path).suffix not in {".py", ".pyi"}
             else list(ranges(repo, base, head, path, old_path))
         )
         for span in spans:
@@ -232,23 +232,50 @@ def function_text(source: bytes, func: Function) -> tuple[bytes, ...]:
     return tuple(source.splitlines()[start - 1 : func.end_lineno])
 
 
+def was_python(old_path: str, source: bytes) -> bool:
+    """Return True when the base file was Python by its suffix or its shebang."""
+    first = source.split(b"\n", 1)[0]
+    return Path(old_path).suffix in {".py", ".pyi"} or (
+        first.startswith(b"#!") and b"python" in first
+    )
+
+
 def base_functions(
     repo: Repository, base: str, entry: tuple[str, str, str]
-) -> set[tuple[str, tuple[bytes, ...]]]:
-    """Return (dotted name, lines) of each function in the base version of a file.
+) -> Counter[tuple[str, tuple[bytes, ...]]]:
+    """Count the (dotted name, lines) of the functions in the base version of a file.
 
-    An added file has none, and neither has a base that does not parse: then every
-    function counts as changed.
+    An added file has none, and neither has a base that was not Python or does not
+    parse: then every function counts as changed.
     """
     status, old_path, _ = entry
     if status == "A":
-        return set()
+        return Counter()
     source = repo.git("cat-file", "blob", f"{base}:{old_path}")
+    if not was_python(old_path, source):
+        return Counter()
     try:
         module = ast.parse(source)
     except (SyntaxError, ValueError):
-        return set()
-    return {(name, function_text(source, func)) for name, func in top_functions(module)}
+        return Counter()
+    return Counter(
+        (name, function_text(source, func)) for name, func in top_functions(module)
+    )
+
+
+def changed_functions(
+    source: bytes, module: ast.Module, known: Counter[tuple[str, tuple[bytes, ...]]]
+) -> list[Function]:
+    """Return the functions without an equal one in the base; each base one counts once."""
+    left = known.copy()
+    changed: list[Function] = []
+    for name, func in top_functions(module):
+        key = (name, function_text(source, func))
+        if left[key] > 0:
+            left[key] -= 1
+        else:
+            changed.append(func)
+    return changed
 
 
 def is_overload(func: Function) -> bool:
@@ -324,9 +351,7 @@ def python_docstrings(
             line = getattr(exc, "lineno", None) or 1
             raise RuntimeError(f"{path}:{line}: cannot parse Python: {exc}") from exc
         known = base_functions(repo, base, entry)
-        for name, func in top_functions(module):
-            if (name, function_text(source, func)) in known:
-                continue
+        for func in changed_functions(source, module, known):
             checked += 1
             if needs_docstring(func):
                 missing += 1
@@ -721,10 +746,12 @@ def base_text_fixture_cases(
     )
 
 
-def deleted_tail_cases(root: Path, tools: tuple[str, str, str], jobs: int) -> int:
-    """Delete a decorator, and a last line that follows a blank one."""
+def base_file_cases(root: Path, tools: tuple[str, str, str], jobs: int) -> int:
+    """Run the cases that need one more file in the base."""
     longer = BODY_FIXTURE.replace("    return c\n", "    d = c + 4\n    return d\n")
     body = longer.replace("    return d\n", "\n    return d\n")
+    indented = "".join(f"    {line}\n" for line in BODY_FIXTURE.splitlines())
+    twins = f"if K:\n{indented}else:\n{indented.replace('x + 1', 'x + 10')}"
     edits = {
         "y planted deleted decorator": ("@print\n" + BODY_FIXTURE, BODY_FIXTURE),
         "z planted deleted line after a blank one": (
@@ -739,6 +766,28 @@ def deleted_tail_cases(root: Path, tools: tuple[str, str, str], jobs: int) -> in
         failures += run_case(
             initial, (name, {"pkg/tail.py": after}, 1, want, ""), tools, jobs
         )
+    script = "#!/usr/bin/env python3\n" + BODY_FIXTURE
+    text = "function plain changed without a docstring"
+    cases = (
+        ("twin", "pkg/t.py", twins, "pkg/t.py", twins.replace("10", "1"), text),
+        (
+            "last line",
+            "pkg/t.py",
+            BODY_FIXTURE,
+            "pkg/t.py",
+            BODY_FIXTURE.rstrip("\n") + " + 0\n",
+            text,
+        ),
+        ("old format", "pkg/o.py", "X =(1,2)\n", "pkg/t.py", None, ""),
+        ("text file", "pkg/t.txt", "X =(1,2)\n", "pkg/t.py", None, "pkg/t.py: changed"),
+        ("text functions", "pkg/t.txt", BODY_FIXTURE, "pkg/t.py", None, text),
+        ("unchanged script", "pkg/t", script, "pkg/t.py", None, ""),
+    )
+    for name, old_path, before, path, after, want in cases:
+        edit: dict[str, str | None] = {old_path: None, path: after or before}
+        case = (f"base file: {name}", edit, int(bool(want)), want, "")
+        initial = {**fixture_files(root), old_path: before}
+        failures += run_case(initial, case, tools, jobs)
     return failures
 
 
@@ -793,7 +842,7 @@ def run_case(
 def self_test(root: Path, tools: tuple[str, str, str], jobs: int) -> int:
     """Exercise real tools against independent committed base/head fixtures."""
     initial = fixture_files(root)
-    failures = deleted_tail_cases(root, tools, jobs)
+    failures = base_file_cases(root, tools, jobs)
     for case in fixture_cases(initial):
         failures += run_case(initial, case, tools, jobs)
     return int(failures > 0)

@@ -651,15 +651,30 @@ produces no output (pull request 513). The fast-suite test `step-outputs`
   `outputs:`. Remote `uses:` actions are skipped because their metadata lives
   outside the repository.
 
-A shell variable, a comment, a Python keyword argument, an argument of a command
-that prints nothing (`:`, `test`, `read`) or text sent to another file or to
-standard error does not count as a write. The check reads text and runs nothing: a write
-that can never execute still counts, a script that prints `{key}={value}` pairs
-passes when the name is one of its strings, and any other form is reported as
-missing. A `name=` line inside a longer value (`body<<EOF`) counts as a write.
+Only `echo` and `printf` count as printing their arguments, and the name must start
+a line. Only `cat`, `tee`, `sort`, `uniq`, `head`, `tail`, `tr`, `sed`, `grep` and
+`awk` count as passing on what they read, and only when they name no other input
+(`echo v=1 | cat < file` does not count). What these filters change or drop is not
+worked out. In Python (`scripts/python_output_writes.py`) the check starts at each
+`write`, `writelines`, `write_text` and `print` that reaches the output file and
+follows the text back to its strings. A `name=` string that never reaches such a
+call does not count.
+
+The check reads text and runs nothing: a write that can never execute still counts.
+So does text in a file that a later `>` overwrites before the step copies the file.
+So does a `name=` text whose line an earlier write already began without ending it.
+Any other form, such as `jq`, `python3 -c`, a key built from the arguments of a shell
+function, a here-document inside `$( )` or a PowerShell string, is reported as missing.
+A `name=` line inside a longer value (`body<<EOF`) counts as a write. The `\n` of a
+plain `echo` or of a `%s` argument is no line break, as in bash.
+Script paths start in the step's `working-directory`, or in the one from
+`defaults.run`. After `cd` or `pushd`, or when that directory is an expression or an
+absolute path, a script the step runs is not read and its output is reported as missing.
 Unrecognised YAML, an `if:` or `run:` over several lines without `|` or `>`, an
 expression over several lines, dynamic `steps[...]` forms and `steps` passed as
-a whole fail closed with `file:line`. `step-outputs-self-test` runs the planted
+a whole fail closed with `file:line`. So does a workflow, an action or a local
+`uses:` path that leads out of the repository through a link or `..`; a file named on
+the command line may be anywhere. `step-outputs-self-test` runs the planted
 cases on every platform.
 
 No call may name a keyword argument and also forward its function's `**kw`
@@ -819,14 +834,15 @@ It refuses new cppcheck findings in `.config/clang-tidy/lane-files.txt` units
 when C, headers or that list change. Finding counts keyed by file, rule and
 source text preserve existing debt through line moves. The FFmpeg-tree lane
 is outside this scan; Codacy remains its cppcheck barrier. For Python, new
-files must be formatted; existing files are checked only on added lines with
+files, and files renamed to `.py` or `.pyi` from another suffix, must be formatted;
+other files are checked only on added lines with
 `ruff format --check --range`, respecting `ruff.toml` exclusions. Every
 top-level Python function or class method whose text, decorators included,
 differs from the function of the same name in the base must carry a non-empty
 docstring (`path:line: function NAME changed without a docstring`). Exempt are
 bodies of at most three statements (nested statements counted), `__*__` names,
 `@overload` signatures, functions nested inside another function, and functions
-that only moved within the file or with a renamed file.
+that only moved within the file or with a renamed Python file.
 
 The checker exits 0 for clean changes, 1 for findings and 2 for tool or Git
 errors. Fix format findings with the printed `ruff format --range START-END

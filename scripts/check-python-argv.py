@@ -44,6 +44,7 @@ import pathlib
 import shutil
 import subprocess  # nosec B404 - fixed git argv, no shell, explicit deadline
 import sys
+from unittest import mock
 
 _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -1085,6 +1086,17 @@ def mixed_args_failures() -> list[str]:
         got = parse_mixed_args(parser, words)
         if (got.opt, got.files) != (opt, files):
             failures.append(f"parse_mixed_args({words}): got {got}")
+    plus = argparse.ArgumentParser(prefix_chars="+")
+    plus.add_argument("+opt", action="store_true")
+    plus.add_argument("files", nargs="*")
+    got = parse_mixed_args(plus, ["--", "+opt"])
+    if (got.opt, got.files) != (False, ["+opt"]):
+        failures.append(f"parse_mixed_args with prefix '+': got {got}")
+    # Python 3.12 and newer read that line right either way, so check the method too.
+    with mock.patch.object(plus, "parse_intermixed_args") as intermixed:
+        parse_mixed_args(plus, ["--", "+opt"])
+    if intermixed.called:
+        failures.append("parse_mixed_args: '+opt' after -- needs parse_args")
     return failures
 
 

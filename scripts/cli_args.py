@@ -20,12 +20,12 @@ def parse_mixed_args(
 ) -> argparse.Namespace:
     """Parse argv (default: the process arguments) with options and files in any order.
 
-    When a word after `--` starts with `-`, parse_args() reads the line, because it
+    When a word after `--` starts like an option, parse_args() reads the line, because it
     keeps that word a file everywhere. It then refuses `FILE --opt FILE` before the
     `--` with a usage error; it never takes a file for an option.
     """
     words = list(sys.argv[1:]) if argv is None else list(argv)
     after = words[words.index("--") + 1 :] if "--" in words else []
-    if any(word.startswith("-") for word in after):
+    if any(word.startswith(tuple(parser.prefix_chars)) for word in after):
         return parser.parse_args(words)
     return parser.parse_intermixed_args(words)

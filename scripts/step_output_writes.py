@@ -12,24 +12,36 @@ that reaches the file `$GITHUB_OUTPUT`:
 - a repository script that is run (not only named) and either opens
   `GITHUB_OUTPUT` itself or has its standard output redirected to it.
 
+Only PRINTERS print their arguments, and only PASSERS pass on what they read from
+a pipe, a file or a here-document. Any other command counts for nothing. What a
+filter such as `grep` changes or drops is not worked out. Python source is read by
+scripts/python_output_writes.py.
+
 Text sent elsewhere (another file, `$GITHUB_ENV`, standard output or error), a
-shell variable, a comment, an argument of a command that prints nothing and a
-Python keyword argument are no writes. The last redirect of standard output
+shell variable and a comment are no writes. The last redirect of standard output
 counts, and in nested blocks the innermost one. A copied file counts with what
 was written above the copy. Output names ignore case, as the runner does.
 
 This reads text, it does not run it: a write that can never execute still
-counts, a file that is overwritten before the copy still counts, and a form
-not listed above is reported as missing.
+counts, a file that is overwritten before the copy still counts, a key that
+follows `echo -n` on the same line still counts, and a form
+not listed above is reported as missing. Script paths start in the working
+directory of the step. A step that runs `cd` or `pushd`, or whose working
+directory is an expression or an absolute path, has no known one: the output of
+a script it runs is reported as missing.
 """
 
 from __future__ import annotations
 
-import ast
 from dataclasses import dataclass, field
 import pathlib
 import re
 
+from output_keys import LINE_START, has_key
+from python_output_writes import python_writes
+
+# Stands in the masked text where a here-document was; `\s` matches it.
+BODY_MARK = "\x1d"
 HEREDOC_RE = re.compile(r"<<(?!<)(-?)[ \t]*(?:'([\w.-]+)'|\"([\w.-]+)\"|\\?([\w.-]+))")
 SEPARATOR_RE = re.compile(r";;|;|&&|\|\||(?<![<>&|])&(?![>&])")
 # `1>` is standard output, and so is `v=1>`: only a separate number is a descriptor.
@@ -39,7 +51,7 @@ STDOUT_RE = re.compile(
 STDOUT_DUP_RE = re.compile(r"(?:(?:(?<=\s)|^)1|(?<![0-9&<>]))>&")
 STDIN_RE = re.compile(r"(?<![0-9<])<(?![<&(])[ \t]*")
 REDIRECT_RE = re.compile(r"(?:&|(?:(?<=\s)|^)\d+)?[<>]+[&|]?[ \t]*")
-WORD_RE = re.compile(r"\"[^\"]*\"|'[^']*'|[^\s;|&<>()]+")
+WORD_RE = re.compile(r"(?:\"[^\"]*\"|'[^']*'|\\.|[^\s;|&<>()\"'\\])+")
 WORD_OR_BRACE_RE = re.compile(r"\(|" + WORD_RE.pattern)
 PIPE_RE = re.compile(r"(?<!>)\|&?")
 ASSIGN_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
@@ -48,14 +60,9 @@ OUTPUT_ALIAS_RE = re.compile(
     r"[\"']?\$\{?GITHUB_OUTPUT\}?[\"']?\s*$"
 )
 LITERAL_ASSIGN_RE = re.compile(r"\b([A-Za-z_]\w*)=([A-Za-z0-9_.-]+)\b")
-PRINTF_KEY_RE = re.compile(
-    r"\bprintf\s+(?:--\s+)?[\"']%s(=|<<)[^\"']*[\"']\s+(\"[^\"]+\"|'[^']+'|\S+)"
-)
 INTERPRETER_RE = re.compile(r"(?:.*/)?(?:python(?:3(?:\.\d+)?)?|bash|sh)")
 PYTHON_RE = re.compile(r"(?:.*/)?python(?:3(?:\.\d+)?)?")
-REPO_SCRIPT_RE = re.compile(
-    r"(?:\./)?((?:scripts|tools|ffmpeg-patches)/[A-Za-z0-9_./-]+\.(?:py|sh|bash))"
-)
+REPO_SCRIPT_RE = re.compile(r"[A-Za-z0-9_.-][A-Za-z0-9_./-]*\.(?:py|sh|bash)")
 # Words that come before the command a shell statement runs.
 LEAD_WORDS = frozenset(
     "if then elif else while until do ! { ( time exec command env".split()
@@ -70,18 +77,39 @@ BLOCK_OPENERS: dict[str, frozenset[str]] = {
 }
 OPENERS = frozenset().union(*BLOCK_OPENERS.values())
 BLOCK_TOKEN_RE = re.compile(r"[()|]|[^\s()|<>&;]+")
-# Commands that print none of their arguments.
-SILENT_COMMANDS = frozenset(": true false [ [[ test let read".split())
-# The start of a word in command text, and the start of a line.
-WORD_START = r"(?:^|[\s\"']|\\n)"
-LINE_START = r"^[ \t]*"
-KEY_END = r"(?:=|<<(?!<))"
-KEY_TEMPLATE = r"((?:[\w.-]|\$\{\w+\}|\$(?=\w))+)"
-KEY_TOKEN_RE = re.compile(r"\$\{(\w+)\}|\$(\w+)|([\w.-]+)")
-FILE_WRITERS = frozenset({"write", "writelines", "write_text"})
-OPEN_MODE_RE = re.compile(r"[rwaxbt+]+")
-LOG_CALLS = frozenset("debug info warning error critical exception log".split())
+# Only these commands count as printing their arguments.
+PRINTERS = frozenset({"echo", "printf"})
+# Only these commands count as passing on what they read, and how many arguments
+# they take before the first one that names a file. A number is an option value.
+PASSERS = {
+    "cat": 0,
+    "sort": 0,
+    "uniq": 0,
+    "head": 0,
+    "tail": 0,
+    "sed": 1,
+    "grep": 1,
+    "awk": 1,
+    "tr": 2,
+    "tee": 1000,
+}
+# Where the text of a line starts in the arguments of `echo` or a `printf` format.
+PRINT_START = (
+    r"(?:\A\s*(?:-[neE]+\s+)*|^|\\n)(?:\$?[\"'])?(?:\$\((?:echo|printf)\s+[\"']?)?"
+)
+FIELD_RE = re.compile(r"%(%|[^%A-Za-z]*[A-Za-z])((?:=|<<)?)")
+# Text whose `\n` the shell turns into a line break before it is printed.
+ESCAPES_RE = re.compile(r"\$'|\$\((?:printf|echo\s+-[nE]*e)\s")
+ECHO_ESCAPES_RE = re.compile(r"\s*(?:-[nE]+\s+)*-[nE]*e")
 MASK = "\0"
+
+
+@dataclass(frozen=True)
+class Place:
+    """Where a step runs: the repository, and the directory in it (None: not known)."""
+
+    root: pathlib.Path
+    directory: str | None = ""
 
 
 @dataclass
@@ -91,15 +119,16 @@ class Command:
     text: str
     flat: str
     heredocs: list[tuple[str, bool]] = field(default_factory=list)
-    body: str = ""
+    bodies: list[str] = field(default_factory=list)
+    # Where the text after the last `case` pattern starts.
+    pattern_end: int = 0
 
 
 @dataclass
 class Writer:
-    """A statement, its place in the script, and the stages that reach a file."""
+    """The place of a statement in the script, and its stages that reach a file."""
 
     index: int
-    command: Command
     stages: list[Command]
 
 
@@ -162,7 +191,7 @@ def _read_bodies(text: str, i: int, owners: list[Command]) -> int:
                 if (line.lstrip("\t") if dashed else line).rstrip() == word:
                     break
                 lines.append(line)
-            command.body += "\n".join(lines) + "\n"
+            command.bodies.append("\n".join(lines) + "\n")
     return i
 
 
@@ -199,7 +228,7 @@ def split_script(text: str) -> list[Command]:
                 word = heredoc.group(2) or heredoc.group(3) or heredoc.group(4)
                 current.heredocs.append((word, bool(heredoc.group(1))))
                 current.text += " "
-                current.flat += " "
+                current.flat += BODY_MARK
                 i = heredoc.end()
                 continue
         quoted = bool(stack)
@@ -210,33 +239,36 @@ def split_script(text: str) -> list[Command]:
         current.flat += MASK * len(piece) if masked else piece
         i += size
     commands.append(current)
-    return [item for item in commands if item.text.strip()]
+    commands = [item for item in commands if item.text.strip()]
+    find_blocks(commands)
+    return commands
 
 
 def normal_word(word: str) -> str:
     """Return a shell word without its quotes and with `${X}` written as `$X`.
 
-    A single-quoted word with a `$` keeps its quotes: it names no variable.
+    A word with a single quote and a `$` stays as it is: it may name no variable.
     """
-    if word.startswith("'") and "$" in word:
+    if "'" in word and "$" in word:
         return word
-    if len(word) >= 2 and word[0] == word[-1] and word[0] in "'\"":
-        word = word[1:-1]
+    word = word.replace('"', "").replace("'", "")
     return re.sub(r"\$\{(\w+)\}", r"$\1", word)
 
 
 def stage_parts(command: Command) -> list[Command]:
-    """Split a statement at its unquoted pipes."""
+    """Split a statement at its unquoted pipes; each stage keeps its own bodies.
+
+    A `case` pattern is no part of the first stage.
+    """
     parts: list[Command] = []
-    start = 0
-    for match in PIPE_RE.finditer(command.flat):
-        parts.append(
-            Command(
-                command.text[start : match.start()], command.flat[start : match.start()]
-            )
-        )
-        start = match.end()
-    parts.append(Command(command.text[start:], command.flat[start:]))
+    start, used = command.pattern_end, 0
+    ends = [(m.start(), m.end()) for m in PIPE_RE.finditer(command.flat, start)]
+    for end, after in [*ends, (len(command.flat), 0)]:
+        flat = command.flat[start:end]
+        bodies = command.bodies[used : used + flat.count(BODY_MARK)]
+        parts.append(Command(command.text[start:end], flat, bodies=bodies))
+        used += len(bodies)
+        start = after
     return parts
 
 
@@ -285,16 +317,28 @@ def stdout_redirect(stage: Command) -> str | None:
     return normal_word(word.group(0)) if word else ""
 
 
-def file_arguments(stage: Command, program: str) -> list[str]:
-    """Return the file arguments of a stage that runs PROGRAM, else nothing.
-
-    Redirect targets are left out.
-    """
+def without_redirects(stage: Command) -> str:
+    """Return the text of a stage from its command word on, without redirects."""
     text = stage.text
     for match in reversed(list(REDIRECT_RE.finditer(stage.flat))):
         word = WORD_RE.match(text, match.end())
         text = text[: match.start()] + " " + text[word.end() if word else match.end() :]
-    words = WORD_RE.findall(command_text(Command(text, "")))
+    return command_text(Command(text, ""))
+
+
+def stage_words(stage: Command) -> list[str]:
+    """Return the command word of a stage and its arguments, without redirects."""
+    return WORD_RE.findall(without_redirects(stage))
+
+
+def command_word(stage: Command) -> str:
+    """Return the command a stage runs, "" when there is none."""
+    return "".join(stage_words(stage)[:1])
+
+
+def file_arguments(stage: Command, program: str) -> list[str]:
+    """Return the file arguments of a stage that runs PROGRAM, else nothing."""
+    words = stage_words(stage)
     if words[:1] != [program]:
         return []
     return [normal_word(word) for word in words[1:] if not word.startswith("-")]
@@ -336,7 +380,7 @@ def find_blocks(commands: list[Command]) -> list[Block]:
     """Return every closed block of a script, inner blocks before outer ones.
 
     A keyword counts only where a command can start. A `)` that closes no `(`
-    ends a `case` pattern.
+    ends a `case` pattern, which is recorded in its statement.
     """
     blocks: list[Block] = []
     stack: list[tuple[str, int]] = []
@@ -352,6 +396,8 @@ def find_blocks(commands: list[Command]) -> list[Block]:
                 blocks.append(Block(stack.pop()[1], index, tail))
             elif keyword and word in OPENERS:
                 stack.append((word, index))
+            elif word == ")" and stack and stack[-1][0] == "case":
+                command.pattern_end = match.end()
             at_command = stays_at_command(word, at_command)
     return blocks
 
@@ -359,7 +405,9 @@ def find_blocks(commands: list[Command]) -> list[Block]:
 def block_diverted(block: Block) -> bool:
     """True when no text of a block leaves through the pipeline it starts."""
     stages = stage_parts(block.tail)
-    return any(stdout_redirect(stage) is not None for stage in stages)
+    if any(stdout_redirect(stage) is not None for stage in stages):
+        return True
+    return len(reaching_stages(block.tail)) < len(stages)
 
 
 def block_reaches(block: Block, names: set[str]) -> bool:
@@ -392,26 +440,50 @@ def block_writers(
         if at in diverted:
             at = diverted[at]
         elif at < block.end and not sends_stdout_away(commands[at]):
-            found.append(Writer(at, commands[at], reaching_stages(commands[at])))
+            found.append(Writer(at, reaching_stages(commands[at])))
         at -= 1
     return found
 
 
+def passes_input(stage: Command) -> bool:
+    """True when a stage prints what it reads, and names no file to read instead."""
+    word = command_word(stage)
+    arguments = file_arguments(stage, word)
+    names = [item for item in arguments if not item.isdecimal()]
+    return word in PASSERS and len(names) <= PASSERS[word]
+
+
 def copied_files(stage: Command) -> set[str]:
-    """Return the files a stage reads: `< FILE` and the arguments of cat."""
-    files: set[str] = set()
-    for match in STDIN_RE.finditer(stage.flat):
-        word = WORD_RE.match(stage.text, match.end())
-        if word:
-            files.add(normal_word(word.group(0)))
-    return files.union(file_arguments(stage, "cat"))
+    """Return the files a stage prints: `< FILE`, and the arguments of cat."""
+    files = set(file_arguments(stage, "cat"))
+    if passes_input(stage):
+        for match in STDIN_RE.finditer(stage.flat):
+            word = WORD_RE.match(stage.text, match.end())
+            if word:
+                files.add(normal_word(word.group(0)))
+    return files
+
+
+def passes_pipe(stage: Command) -> bool:
+    """True when a stage prints the text that the stage before it pipes in."""
+    reads_other = "<" in stage.flat or BODY_MARK in stage.flat
+    return passes_input(stage) and not reads_other
+
+
+def reads_body(stage: Command) -> bool:
+    """True when the last input redirect of a stage is a here-document."""
+    return bool(stage.bodies) and stage.flat.rfind(BODY_MARK) > stage.flat.rfind("<")
 
 
 def reaching_stages(command: Command, last: int | None = None) -> list[Command]:
     """Return stage `last` (default: the final one) and those that pipe into it."""
     stages = stage_parts(command)
     end = len(stages) - 1 if last is None else last
-    cuts = [i for i in range(end) if stdout_redirect(stages[i]) is not None]
+    cuts = [
+        i
+        for i in range(end)
+        if stdout_redirect(stages[i]) is not None or not passes_pipe(stages[i + 1])
+    ]
     return stages[max(cuts, default=-1) + 1 : end + 1]
 
 
@@ -425,7 +497,7 @@ def writers_to(commands: list[Command], limits: dict[str, int]) -> list[Writer]:
             for i, stage in enumerate(stage_parts(command))
             if names & set(stdout_targets(stage))
         ]
-        found.extend(Writer(index, command, reaching_stages(command, i)) for i in reach)
+        found.extend(Writer(index, reaching_stages(command, i)) for i in reach)
     blocks = find_blocks(commands)
     for position, block in enumerate(blocks):
         names = {name for name, limit in limits.items() if block.end < limit}
@@ -446,52 +518,6 @@ def output_writers(commands: list[Command]) -> list[Writer]:
     return found + writers_to(commands, copied)
 
 
-def hide_quoted_blanks(text: str) -> str:
-    """Mask blanks inside quotes, so that no word inside a value looks like a key."""
-    out: list[str] = []
-    stack: list[str] = []
-    i = 0
-    for _ in range(len(text)):
-        if i >= len(text):
-            break
-        in_quotes = bool(stack) and stack[-1] in ("'", '"', "$'")
-        size = _quote_step(text, i, stack)
-        piece = text[i : i + size]
-        out.append(MASK if in_quotes and piece in (" ", "\t") else piece)
-        i += size
-    return "".join(out)
-
-
-def key_matches(template: str, name: str, bindings: dict[str, list[str]]) -> bool:
-    """True when a key such as `${a}_$b` can spell NAME with the known values.
-
-    It tracks the lengths of NAME that are spelled so far and builds no list of
-    combinations. Each use of a variable is read on its own.
-    """
-    lengths = {0}
-    for braced, plain, literal in KEY_TOKEN_RE.findall(template):
-        values = [literal] if literal else bindings.get(braced or plain, [])
-        lengths = {
-            at + len(value)
-            for at in lengths
-            for value in values
-            if name.lower().startswith(value.lower(), at)
-        }
-    return len(name) in lengths
-
-
-def has_key(
-    text: str, name: str, start: str, bindings: dict[str, list[str]] | None = None
-) -> bool:
-    """True when text holds `NAME=` or `NAME<<` after the pattern start."""
-    if re.search(start + re.escape(name) + KEY_END, text, re.M):
-        return True
-    return any(
-        key_matches(template, name, bindings or {})
-        for template in re.findall(start + KEY_TEMPLATE + KEY_END, text, re.M)
-    )
-
-
 def literal_bindings(commands: list[Command]) -> dict[str, list[str]]:
     """Collect `NAME=literal` shell variables, each with its distinct values."""
     bindings: dict[str, list[str]] = {}
@@ -505,25 +531,75 @@ def literal_bindings(commands: list[Command]) -> dict[str, list[str]]:
 
 def run_target(stage: Command) -> tuple[str, str]:
     """Return `(interpreter, script)` of a stage; empty strings when absent."""
-    words = [normal_word(word) for word in WORD_RE.findall(command_text(stage))]
+    words = [normal_word(word) for word in stage_words(stage)]
     if not words:
         return "", ""
     if not INTERPRETER_RE.fullmatch(words[0]):
         return "", words[0]
-    script = next((word for word in words[1:] if not word.startswith("-")), "")
-    return words[0], script
+    stdin = {"-"} if PYTHON_RE.fullmatch(words[0]) else {"-", "-s"}
+    for word in words[1:]:
+        if word in stdin:
+            break
+        if not word.startswith("-"):
+            return words[0], word
+    return words[0], ""
 
 
-def runs_interpreter(command: Command) -> bool:
-    """True when a here-document of this statement is code, not output text."""
-    return any(
-        INTERPRETER_RE.fullmatch(run_target(stage)[0]) for stage in stage_parts(command)
-    )
+def split_arguments(text: str) -> list[str]:
+    """Split the arguments of a command at the blanks outside quotes."""
+    words: list[str] = []
+    rest = text.lstrip()
+    for _ in range(len(text)):
+        if not rest:
+            break
+        after = after_assignment(rest)
+        words.append(rest[: len(rest) - len(after)].rstrip())
+        rest = after
+    return words
 
 
-def prints_nothing(stage: Command) -> bool:
-    """True when the command of a stage never prints its arguments."""
-    return command_text(stage).split()[:1] in [[name] for name in SILENT_COMMANDS]
+def printed_word(text: str) -> str:
+    """Mask each backslash of a text that is printed with its backslashes as they are."""
+    return text if ESCAPES_RE.search(text) else text.replace("\\", MASK)
+
+
+def field_lines(layout: str, arguments: list[str]) -> list[str]:
+    """Return the arguments of `printf` that start a line, each with its `=` or `<<`.
+
+    `printf` repeats its format until every argument is used.
+    """
+    layout = re.sub(r"^\$?[\"']|[\"']$", "", layout)
+    fields = [m for m in FIELD_RE.finditer(layout) if m.group(1) != "%"]
+    lines: list[str] = []
+    for i, word in enumerate(arguments if fields else []):
+        at = fields[i % len(fields)]
+        before = layout[: at.start()] or (layout if i >= len(fields) else "\n")
+        if at.group(1) not in ("s", "b") or not before.endswith(("\\n", "\n")):
+            continue
+        if at.group(2):
+            lines.append(normal_word(word) + at.group(2))
+        else:
+            lines.append(printed_word(word) if at.group(1) == "s" else word)
+    return lines
+
+
+def prints_key(stage: Command, name: str, bindings: dict[str, list[str]]) -> bool:
+    """True when the arguments of `echo` or `printf` start a line with the key NAME.
+
+    An argument of `printf` after the format counts only when its `%s` starts a
+    line. Bash prints the `\\n` of a plain `echo` as it is.
+    """
+    word = command_word(stage)
+    if word not in PRINTERS:
+        return False
+    shown = without_redirects(stage)[len(word) :]
+    if word == "echo":
+        lines = [shown if ECHO_ESCAPES_RE.match(shown) else printed_word(shown)]
+    else:
+        shown = re.sub(r"^\s*--\s", "", shown)
+        layout, *arguments = split_arguments(shown) or [""]
+        lines = [layout, *field_lines(layout, arguments)]
+    return any(has_key(line, name, PRINT_START, bindings) for line in lines)
 
 
 def commands_write(
@@ -532,121 +608,13 @@ def commands_write(
     name: str,
 ) -> bool:
     """True when the text of one writer holds the key NAME."""
-    for writer in writers:
-        printing = [stage for stage in writer.stages if not prints_nothing(stage)]
-        body = "" if runs_interpreter(writer.command) else writer.command.body
-        if not printing:
-            continue
-        if has_key(body, name, LINE_START, bindings):
+    for stage in [stage for writer in writers for stage in writer.stages]:
+        if prints_key(stage, name, bindings):
             return True
-        for stage in printing:
-            text = command_text(stage)
-            keys = [normal_word(arg) + sep for sep, arg in PRINTF_KEY_RE.findall(text)]
-            shown = "\n".join([hide_quoted_blanks(text), *keys])
-            if has_key(shown, name, WORD_START, bindings):
+        if reads_body(stage) and passes_input(stage):
+            if has_key(stage.bodies[-1], name, LINE_START, bindings):
                 return True
     return False
-
-
-def call_name(node: ast.AST) -> str:
-    """Return the last name of a called function: `write` for `f.write()`."""
-    if not isinstance(node, ast.Call):
-        return ""
-    func = node.func
-    if isinstance(func, ast.Attribute):
-        return func.attr
-    return func.id if isinstance(func, ast.Name) else ""
-
-
-def standard_stream(node: ast.Call) -> str:
-    """Return "stderr" or "stdout" when a call writes there, "" when it does not."""
-    if call_name(node) in LOG_CALLS:
-        return "stderr"
-    targets = [k.value for k in node.keywords if k.arg == "file"]
-    if isinstance(node.func, ast.Attribute):
-        targets.append(node.func.value)
-    elif call_name(node) == "print" and not targets:
-        return "stdout"
-    for target in targets:
-        name = getattr(target, "attr", getattr(target, "id", ""))
-        if name in ("stderr", "stdout"):
-            return name
-    return ""
-
-
-def writes_file(node: ast.AST) -> bool:
-    """True for a call that writes a file, or opens one in a mode that can write."""
-    if not isinstance(node, ast.Call) or standard_stream(node):
-        return False
-    if call_name(node) != "open":
-        return call_name(node) in FILE_WRITERS
-    values = [*node.args, *(k.value for k in node.keywords if k.arg == "mode")]
-    texts = [str(v.value) for v in values if isinstance(v, ast.Constant)]
-    return any(OPEN_MODE_RE.fullmatch(t) and set(t) & set("wax+") for t in texts)
-
-
-def opens_output_file(tree: ast.Module) -> bool:
-    """True when source looks GITHUB_OUTPUT up as a variable and writes a file."""
-    looked_up: list[ast.AST] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Subscript):
-            looked_up.append(node.slice)
-        elif isinstance(node, ast.Call) and call_name(node) in ("get", "getenv"):
-            looked_up.extend(node.args[:1])
-    return any(
-        isinstance(key, ast.Constant) and key.value == "GITHUB_OUTPUT"
-        for key in looked_up
-    ) and any(writes_file(node) for node in ast.walk(tree))
-
-
-def written_nodes(tree: ast.Module, *, redirected: bool) -> list[ast.AST]:
-    """Return the nodes whose text can be written.
-
-    Docstrings, log calls and text for standard error never are. Text for
-    standard output counts only when that is redirected.
-    """
-    unread = ("stderr",) if redirected else ("stderr", "stdout")
-    skipped: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
-            skipped.add(id(node.value))
-        elif isinstance(node, ast.Call) and standard_stream(node) in unread:
-            skipped.update(id(item) for item in ast.walk(node))
-    return [node for node in ast.walk(tree) if id(node) not in skipped]
-
-
-def is_pair(node: ast.AST) -> bool:
-    """True for an f-string that starts `{key}=` or `{key}<<`."""
-    return (
-        isinstance(node, ast.JoinedStr)
-        and len(node.values) > 1
-        and isinstance(node.values[0], ast.FormattedValue)
-        and isinstance(node.values[1], ast.Constant)
-        and str(node.values[1].value).startswith(("=", "<<"))
-    )
-
-
-def python_writes(source: str, name: str, *, redirected: bool) -> bool:
-    """True when Python source prints or writes the key NAME.
-
-    Without a redirect the source must open the file GITHUB_OUTPUT itself.
-    With `f"{key}={value}"` in the source, a string that is exactly NAME counts.
-    """
-    try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError):
-        return False
-    if not redirected and not opens_output_file(tree):
-        return False
-    nodes = written_nodes(tree, redirected=redirected)
-    strings = [
-        node.value
-        for node in nodes
-        if isinstance(node, ast.Constant) and isinstance(node.value, str)
-    ]
-    if name.lower() in map(str.lower, strings) and any(map(is_pair, nodes)):
-        return True
-    return any(has_key(text, name, LINE_START) for text in strings)
 
 
 def shell_script_writes(source: str, name: str, *, redirected: bool) -> bool:
@@ -655,21 +623,22 @@ def shell_script_writes(source: str, name: str, *, redirected: bool) -> bool:
     writers = output_writers(commands)
     if redirected:
         writers += [
-            Writer(at, item, reaching_stages(item))
+            Writer(at, reaching_stages(item))
             for at, item in enumerate(commands)
             if not sends_stdout_away(item)
         ]
     return commands_write(writers, literal_bindings(commands), name)
 
 
-def script_writes(
-    stage: Command, name: str, repo_root: pathlib.Path, *, redirected: bool
-) -> bool:
+def script_writes(stage: Command, name: str, place: Place, *, redirected: bool) -> bool:
     """True when a stage runs a repository script that writes the key NAME."""
-    match = REPO_SCRIPT_RE.fullmatch(run_target(stage)[1])
-    if match is None:
+    script = run_target(stage)[1]
+    if place.directory is None or not REPO_SCRIPT_RE.fullmatch(script):
         return False
-    path = repo_root / match.group(1)
+    root = place.root.resolve()
+    path = (root / place.directory / script).resolve()
+    if not path.is_relative_to(root):
+        return False
     try:
         source = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
@@ -678,36 +647,47 @@ def script_writes(
     return check(source, name, redirected=redirected)
 
 
-def body_writes(command: Command, name: str, *, redirected: bool) -> bool:
-    """True when a here-document fed to an interpreter writes the key NAME."""
-    if not command.body:
-        return False
-    runners = [run_target(stage)[0] for stage in stage_parts(command)]
-    if any(PYTHON_RE.fullmatch(runner) for runner in runners):
-        return python_writes(command.body, name, redirected=redirected)
-    return runs_interpreter(command) and shell_script_writes(
-        command.body, name, redirected=redirected
+def body_writes(stages: list[Command], name: str, *, redirected: bool) -> bool:
+    """True when a here-document that one of STAGES runs writes the key NAME."""
+    for stage in stages:
+        runner, script = run_target(stage)
+        if script or not reads_body(stage) or not INTERPRETER_RE.fullmatch(runner):
+            continue
+        reader = python_writes if PYTHON_RE.fullmatch(runner) else shell_script_writes
+        if reader(stage.bodies[-1], name, redirected=redirected):
+            return True
+    return False
+
+
+def changes_directory(commands: list[Command]) -> bool:
+    """True when a script changes its directory, so that relative paths move."""
+    return any(
+        command_word(stage) in ("cd", "pushd")
+        for command in commands
+        for stage in stage_parts(command)
     )
 
 
-def step_writes_output(run_text: str, name: str, repo_root: pathlib.Path) -> bool:
-    """True when the `run:` text of a step writes the output NAME."""
+def step_writes_output(run_text: str, name: str, place: Place) -> bool:
+    """True when the `run:` text of a step that starts in PLACE writes the output NAME."""
     commands = split_script(run_text)
+    if changes_directory(commands):
+        place = Place(place.root, None)
     writers = output_writers(commands)
     if commands_write(writers, literal_bindings(commands), name):
         return True
     for writer in writers:
-        if body_writes(writer.command, name, redirected=True):
+        if body_writes(writer.stages, name, redirected=True):
             return True
         if any(
-            script_writes(stage, name, repo_root, redirected=True)
+            script_writes(stage, name, place, redirected=True)
             for stage in writer.stages
         ):
             return True
     return any(
-        body_writes(command, name, redirected=False)
+        body_writes(stage_parts(command), name, redirected=False)
         or any(
-            script_writes(stage, name, repo_root, redirected=False)
+            script_writes(stage, name, place, redirected=False)
             for stage in stage_parts(command)
         )
         for command in commands
