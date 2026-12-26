@@ -75,9 +75,11 @@ EXPR_BODY_RE = re.compile(r"((?:'[^']*'|(?!\}\})[^'])*)\}\}")
 FLOW_START_RE = re.compile(r"\s*(?:[\w\"'-]+:\s+)?\{")
 # The key in a flow mapping, `{shell: bash, working-directory: x}`.
 DIRECTORY_RE = re.compile(
-    r"(?:^|[\s{,])[\"']?working-directory[\"']?:\s+"
-    r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^,}]+)"
+    r"(?:^|[\s{,])[\"']?working-directory[\"']?:"
+    r"(?:\s+(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^,}]+)|\s*$)"
 )
+# The value of a key with nothing behind it: it stands on the next line or is null.
+UNKNOWN_DIRECTORY = "$"
 STEP_OUTPUT_RE = re.compile(
     r"\bsteps"
     r"(?:\.([A-Za-z_][A-Za-z0-9_-]*)"
@@ -457,7 +459,7 @@ def apply_step_entry(
         else:
             step.run_text = text
     elif key == "working-directory":
-        step.directory = text
+        step.directory = text if val else UNKNOWN_DIRECTORY
     return next_idx, refs, errors
 
 
@@ -631,9 +633,14 @@ def directory_on(line: str, flow: bool) -> str | None:
     """Return the `working-directory` that LINE sets, in or outside a FLOW mapping."""
     if flow:
         match = DIRECTORY_RE.search(line)
-        return unquote_scalar(match.group(1).strip()) if match else None
-    key, value = split_key_value(line.strip()) or ("", "")
-    return unquote_scalar(value) if key == "working-directory" and value else None
+        if match is None:
+            return None
+        value = (match.group(1) or "").strip()
+    else:
+        key, value = split_key_value(line.strip()) or ("", "")
+        if key != "working-directory":
+            return None
+    return unquote_scalar(value) if value else UNKNOWN_DIRECTORY
 
 
 def default_directory(lines: list[str], idx: int, indent: int) -> str | None:
@@ -1680,6 +1687,9 @@ DIRECTORY_CASES: tuple[tuple[str, str, str, str, str, bool], ...] = (
     ("step_escape_none", "", "", r'"scripts\0"', "writes.py", False),
     ("step_escape_half", "", "", r'"\ud800"', "writes.py", False),
     ("job_escape", "", r'"\x73cripts"', "", "writes.py", True),
+    ("step_next_line", "", "", "\n          other", "scripts/writes.py", False),
+    ("workflow_next_line", "\n      other", "", "", "scripts/writes.py", False),
+    ("job_next_line", "", "\n        other", "", "scripts/writes.py", False),
 )
 WRITE_CASE_SCRIPTS = {
     "scripts/writes.py": (
@@ -1918,6 +1928,7 @@ NOT_READ_CASES = frozenset(
     {"script_after_cd", "script_after_pushd", "step_expression"}
     | {"step_expression_up", "step_absolute"}
     | {"step_escape_none", "step_escape_half"}
+    | {"step_next_line", "workflow_next_line", "job_next_line"}
 )
 NO_STEP = "step 'no' is not defined in job 'b'"
 # YAML below `runs-on:`, and the finding it must give (None: no finding).

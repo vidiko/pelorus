@@ -56,6 +56,8 @@ WORD_RE = re.compile(r"(?:\"[^\"]*\"|'[^']*'|\\.|[^\s;|&<>()\"'\\])+")
 WORD_OR_BRACE_RE = re.compile(r"\(|" + WORD_RE.pattern)
 COUNT_RE = re.compile(r"\+?[0-9]+")  # as in `head -n 3` and `tail -n +2`
 LINK_RE = re.compile(r"(?<![\w.$-])ln(?![\w.=-])")
+# A name with `..` behind it: `alias/../t.out`, not `../t.out` or `./../t.out`.
+NAME_PARENT_RE = re.compile(r"(?:\A|/)(?!\.{1,2}/)[^/]+/+(?:\./+)*\.\.(?:/|\Z)")
 PIPE_RE = re.compile(r"(?<!>)\|&?")
 ASSIGN_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 OUTPUT_ALIAS_RE = re.compile(
@@ -727,11 +729,13 @@ class Folders:
     def full(self, path: str, index: int, offset: int = 0) -> str:
         """Return the file that PATH names at character OFFSET of statement INDEX."""
         path = from_here(path)
+        # A name written before `..` can be a link that was there before the script.
+        links = self.links or NAME_PARENT_RE.search(path) is not None
         if is_fixed(path, self.bindings):
-            return tidy_path(path, links=self.links)
+            return tidy_path(path, links=links)
         ended = [start for at, start in self.ends.get(index, []) if at <= offset]
         folder = self.stacks[(ended or [index])[-1]][-1]
-        return tidy_path(posixpath.join(folder, path), links=self.links)
+        return tidy_path(posixpath.join(folder, path), links=links)
 
     def written(self, stage: Command, index: int) -> set[str]:
         """Return the files that a stage of statement INDEX sends its output to."""

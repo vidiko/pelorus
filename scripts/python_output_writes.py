@@ -471,6 +471,12 @@ def is_split(node: ast.AST) -> bool:
     return is_joined(node) or isinstance(node, ast.Starred) or call_name(node) == "join"
 
 
+def is_filled(node: ast.AST) -> bool:
+    """True for `"…{}…".format(x)` and `"…%s…" % x`, whose fields are not worked out."""
+    fills = isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod)
+    return fills or call_name(node) == "format"
+
+
 def changes_inside(node: ast.AST, changes: Changes) -> Changes:
     """Return what happens to the texts that NODE is made from.
 
@@ -479,6 +485,13 @@ def changes_inside(node: ast.AST, changes: Changes) -> Changes:
     """
     if is_split(node):
         return ()
+    if is_filled(node):
+        # A value can hold more lines, and `{` or `%` can be the start of a field.
+        return tuple(
+            (name, characters)
+            for name, characters in changes
+            if name == "lstrip" and not set(characters or "") & set("{%")
+        )
     name = call_name(node)
     change: tuple[str, str | None] = ("dedent", None)
     if name in ("strip", "lstrip") and isinstance(node, ast.Call):
