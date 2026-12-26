@@ -3,7 +3,7 @@
 
 Closed-loop quality-threshold encoding (CABR-style) modulates encoder rate controls per temporal window or shot to achieve a target visual quality score (e.g. VMAF $\ge 90.0$) at minimum bitrate cost ([ADR-0215](../adr/0215-quality-threshold-loop.md), [#166](https://github.com/VMAFx/pelorus/issues/166)).
 
-Under [ADR-0132](../adr/0132-source-side-complexity-scalar.md) and [ADR-0142](../adr/0142-no-source-side-qp-maps.md), Pelorus prohibits source-side per-block QP maps and runtime macroblock QP steering. Instead, quality steering operates at the window level using high-level rate controls (such as CRF or bitrate multiplier `b=`), letting the encoder retain full control over frame-level lookahead, temporal references, and trellis optimization.
+Under [ADR-0132](../adr/0132-per-shot-crf-steering.md) and [ADR-0142](../adr/0142-tune-auto-content-router.md), Pelorus prohibits source-side per-block QP maps and runtime macroblock QP steering. Instead, quality steering operates at the window level using high-level rate controls (such as CRF or bitrate multiplier `b=`), letting the encoder retain full control over frame-level lookahead, temporal references, and trellis optimization.
 
 ## Workflow overview
 

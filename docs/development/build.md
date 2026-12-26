@@ -1444,6 +1444,33 @@ docker build --file .devcontainer/base/Containerfile \
 Neither image passes a GPU through: the Vulkan shaders compile, the GPU tests
 do not run.
 
+## Documentation site
+
+`docs/` is published at <https://vidiko.github.io/pelorus/>
+([ADR-0267](../adr/0267-docs-site.md)). To build it and read it locally:
+
+```bash
+make docs-site
+.cache/docs-venv/bin/mkdocs serve
+```
+
+`make docs-site` installs the locked generator into `.cache/docs-venv`
+(`DOCS_VENV`) and builds into `build-docs/site`. The lock is made for Python 3.12
+and later. Each dead link, each missing anchor and each script or style from
+another host fails the build. `make verify-native` and the docs job of `ci.yml`
+run the same target; `docs-site.yml` publishes `master`.
+
+- **Links.** Write them as the forge needs them, relative to the page. A link to
+  a file outside `docs/` goes to the default branch of the repository on the
+  site; `scripts/docs/site_hook.py` does that while the site builds.
+- **New pages.** Add a line to `nav` in `mkdocs.yml`. Decision records and
+  research digests need none.
+- **Fonts and colours.** `docs/stylesheets/site.css`; the fonts lie in
+  `docs/assets/fonts/`.
+
+A fork turns on Pages with "GitHub Actions" as the source in its repository
+settings and changes `site_url` and `repo_url` in `mkdocs.yml`.
+
 ## Dependency updates (Renovate)
 
 `renovate.json` drives two kinds of machine updates, and the build-config

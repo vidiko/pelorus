@@ -391,7 +391,7 @@ The adapters ignore blank lines. Their recorded inputs are fixtures under
 
 ### x264 pass-1 stats
 
-`pel_tlm_parse_x264_stats()` reads the text produced by x264 `--pass 1 --stats` (also written by FFmpeg's libx264 two-pass path). The API is additive; it changes no wire layout or enum. Records use the existing `external` adapter identifier, as mapped in [research 0111](../research/0111-x264-libvpx-vp9-telemetry.md#31-field-mapping-table). Its presence mask is a subset of `pel_tlm_adapter_caps(PEL_TLM_ADAPTER_EXTERNAL, PEL_TLM_CODEC_H264)`, which permits every telemetry field rather than describing this parser's narrower output. Input/output ownership, thread safety, locale isolation, allocation and limits follow the text-parser contract above.
+`pel_tlm_parse_x264_stats()` reads the text produced by x264 `--pass 1 --stats` (also written by FFmpeg's libx264 two-pass path). The API is additive; it changes no wire layout or enum. Records use the existing `external` adapter identifier, as mapped in [research 0111](../research/0111-x264-libvpx-vp9-telemetry.md#31-field-by-field-crosswalk). Its presence mask is a subset of `pel_tlm_adapter_caps(PEL_TLM_ADAPTER_EXTERNAL, PEL_TLM_CODEC_H264)`, which permits every telemetry field rather than describing this parser's narrower output. Input/output ownership, thread safety, locale isolation, allocation and limits follow the text-parser contract above.
 
 Each record must contain these ordered fields through the final semicolon:
 

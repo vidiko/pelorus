@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 286" role="img" aria-labelledby="t d" font-family="ui-sans-serif, Segoe UI, Helvetica, Arial, sans-serif" text-anchor="middle">
+  <!-- Copyright 2026 Lusoris. SPDX-License-Identifier: EUPL-1.2 -->
+  <title id="t">Where Pelorus sits</title>
+  <desc id="d">Frames stay in GPU memory from the decoder through the Pelorus filters to the encoder. The filters attach PelorusSideData, which the encoder and vmafx read.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 10 5 0 10z" fill="#3b82f6"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 10 5 0 10z" fill="#8b5cf6"/></marker>
+  </defs>
+  <rect width="640" height="286" rx="14" fill="#0b1020"/>
+  <rect x="12" y="12" width="616" height="142" rx="12" fill="#111a35" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="28" y="35" text-anchor="start" font-size="14" font-weight="700" letter-spacing="1" fill="#94a3b8">GPU MEMORY</text>
+  <g fill="#0b1020" stroke-width="2">
+    <rect x="28" y="50" width="160" height="86" rx="10" stroke="#3b82f6"/>
+    <rect x="452" y="50" width="160" height="86" rx="10" stroke="#3b82f6"/>
+    <rect x="240" y="200" width="160" height="66" rx="10" stroke="#8b5cf6"/>
+    <rect x="452" y="200" width="160" height="66" rx="10" stroke="#8b5cf6"/>
+  </g>
+  <rect x="240" y="50" width="160" height="86" rx="10" fill="#06b6d4"/>
+  <g fill="none" stroke-width="2.5">
+    <path d="M188 93H238" stroke="#3b82f6" marker-end="url(#a)"/>
+    <path d="M400 93H450" stroke="#3b82f6" marker-end="url(#a)"/>
+    <path d="M320 136V198" stroke="#8b5cf6" marker-end="url(#b)"/>
+    <path d="M400 233H450" stroke="#8b5cf6" marker-end="url(#b)"/>
+    <path d="M374 200C374 168 500 178 506 138" stroke="#8b5cf6" marker-end="url(#b)"/>
+  </g>
+  <g font-size="18" font-weight="700" fill="#f8fafc">
+    <text x="108" y="82">Decoder</text>
+    <text x="320" y="88" fill="#0b1020">Pelorus filters</text>
+    <text x="532" y="82">Encoder</text>
+    <text x="320" y="228">PelorusSideData</text>
+    <text x="532" y="228">vmafx</text>
+  </g>
+  <g font-size="14" fill="#cbd5e1">
+    <text x="108" y="104">NVDEC, VAAPI,</text>
+    <text x="108" y="122">Vulkan Video</text>
+    <text x="320" y="110" fill="#0b1020">Vulkan compute</text>
+    <text x="532" y="104">NVENC, QSV,</text>
+    <text x="532" y="122">VAAPI, Vulkan</text>
+    <text x="320" y="250">what was measured</text>
+    <text x="532" y="250">quality scoring</text>
+  </g>
+</svg>
