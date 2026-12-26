@@ -94,6 +94,13 @@ test('codeql-workflow',
      workdir: meson.project_source_root(),
      suite: 'fast')
 
+# Issue #672: a job uses a local action only after it checked the source out.
+test('local-action-order',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'check-local-action-order.py', '--self-test'],
+     workdir: meson.project_source_root(),
+     suite: 'fast')
+
 # Issue #502: interop ABI minor bump guard and consistency check across sites.
 test('bump-abi-check',
      python_prog,
@@ -134,6 +141,13 @@ test('release-tag-rules',
 test('candidate-legs',
      python_prog,
      args: ['-I', meson.project_source_root() / 'scripts' / 'release' / 'check-candidate-legs.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     suite: 'fast')
+# ADR-0266: a release tag is signed and names the declared tagger.
+test('release-tag-identity',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'release' / 'check-tag-identity.py',
             '--self-test'],
      workdir: meson.project_source_root(),
      suite: 'fast')

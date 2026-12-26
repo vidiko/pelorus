@@ -157,10 +157,8 @@ def validate_workflow_file(path: Path) -> list[str]:
 
 def build_self_test_mutations(real_text: str) -> dict[str, tuple[str, str]]:
     """Build in-memory mutations per rule with their expected error substrings."""
-    draft_step = (
-        "      - name: Stop on a draft pull request\n"
-        "        if: github.event.pull_request.draft == true\n"
-        "        uses: ./.github/actions/draft-gate\n"
+    draft_step = _build_config()._step_block(
+        real_text, "name: Stop on a draft pull request"
     )
     checkout_step = _build_config()._step_block(real_text, "uses: actions/checkout@")
     return {

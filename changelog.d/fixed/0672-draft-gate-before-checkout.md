@@ -1,0 +1,1 @@
+- A draft pull request now shows the notice "Gate not run on a draft" in every gated job. Seven jobs called the draft gate as a local action before the checkout and failed with "Can't find 'action.yml'" instead. `scripts/check-local-action-order.py` refuses that order and any other draft gate text (ADR-0153, #672).
