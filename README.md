@@ -13,7 +13,7 @@ rate. Pelorus works on such flaws first, while the frames are still in graphics
 memory.
 
 All filters are experimental: the examples in the guide run on NVIDIA, AMD and
-Intel cards, but no filter has yet shown smaller files at the same quality on a
+Intel GPUs, but no filter has yet shown smaller files at the same quality on a
 fixed set of clips, so [look at the measurements](docs/development/bench-results.md)
 and try them on your own footage.
 
@@ -38,10 +38,11 @@ The filters are patches for FFmpeg. One script builds an FFmpeg with them and
 leaves your system FFmpeg alone. You need Linux with a Vulkan driver, the
 Vulkan headers and loader, and the [build tools](docs/development/build.md), plus
 `make`, `pkg-config`, `nasm`, `glslc`, `glslangValidator`, `curl`, `cosign`, and
-the GitHub CLI signed in with `gh auth login`. Each encoder except Vulkan Video also needs its
-[development package](docs/getting-started.md#what-you-need), or the script
-leaves it out. The tests after the build use `clang-tidy` and the development
-packages of oneVPL and dav1d. Run this in the `pelorus` folder:
+the GitHub CLI signed in with `gh auth login`. Each encoder except Vulkan Video
+also needs its [development package](docs/getting-started.md#what-you-need), or
+the script leaves it out; x265 is never part of this build. The tests after the
+build use `clang-tidy` and the development packages of oneVPL and dav1d. Run this
+in the `pelorus` folder:
 
 ```bash
 git clone https://github.com/FFmpeg/FFmpeg.git ../ffmpeg
@@ -50,10 +51,10 @@ FFMPEG_REPO="$PWD/../ffmpeg" KEEP_DIR="$PWD/../pelorus-ffmpeg" \
 ```
 
 The script tests what it built. A test that cannot run on your computer prints
-`SKIP:` and a reason, and the script stops. To accept the skip, set the test's
-variable to that reason and start again; the comment at the top of
-[the script](ffmpeg-patches/test/build-and-run.sh) lists the variables. Then
-decode, deband and encode on one GPU:
+`SKIP:` and a reason, and the script stops with an error that names a variable.
+To accept the skip, set that variable to a part of the reason that holds no path,
+and start again. `KEEP_DIR` must be a folder that does not exist yet. Then decode,
+deband and encode on one GPU:
 
 ```bash
 export LD_LIBRARY_PATH="$PWD/../pelorus-ffmpeg/lib"
