@@ -15,7 +15,9 @@ Rules:
    is out of scope.
 3. An ArgumentParser with at least one option and a positional nargs shape that
    fails mixed positional/option order ('FILE --opt FILE') must call
-   parse_intermixed_args() rather than parse_args(). Measured failing shapes:
+   parse_mixed_args() from scripts/cli_args.py, not parse_args() and not
+   parse_intermixed_args(): Python 3.10 to 3.12.3 read an option after '--' as
+   an option in the latter. Measured failing shapes of parse_args():
    nargs '*', '+' and an int >= 2 on Python 3.10 to 3.15; '?' when the parser has
    two or more positionals on 3.10 and 3.11 only. Parsers using add_subparsers(), argparse.REMAINDER,
    argparse.PARSER, or a positional in add_mutually_exclusive_group() are exempt
@@ -42,6 +44,12 @@ import pathlib
 import shutil
 import subprocess  # nosec B404 - fixed git argv, no shell, explicit deadline
 import sys
+
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from cli_args import parse_mixed_args  # noqa: E402
 
 DESCRIPTION = "Check that Python scripts parse command lines with stdlib argparse."
 
@@ -306,10 +314,18 @@ SELF_TEST_CASES: list[tuple[str, str, int]] = [
         1,
     ),
     (
-        "intermixed_star_accepted",
+        "direct_intermixed_star_refused",
         "import argparse\ndef main(argv=None):\n    p = argparse.ArgumentParser()\n"
         "    p.add_argument('--opt')\n    p.add_argument('files', nargs='*')\n"
         "    return p.parse_intermixed_args(argv)\n",
+        1,
+    ),
+    (
+        "mixed_helper_star_accepted",
+        "import argparse\nfrom cli_args import parse_mixed_args\n"
+        "def main(argv=None):\n    p = argparse.ArgumentParser()\n"
+        "    p.add_argument('--opt')\n    p.add_argument('files', nargs='*')\n"
+        "    return parse_mixed_args(p, argv)\n",
         0,
     ),
     (
@@ -546,6 +562,11 @@ SYMBOL_NARGS: dict[str, str] = {
     "ONE_OR_MORE": "+",
     "REMAINDER": "exempt",
     "PARSER": "exempt",
+}
+# Rule 3: parser methods that misread a line that mixes options and files.
+REFUSED_PARSE_CALLS = {
+    "parse_args": "refuses 'FILE --opt FILE'",
+    "parse_intermixed_args": "reads '-- --opt' as an option on Python 3.10 to 3.12.3",
 }
 TRY_STMT_TYPES = (ast.Try, ast.TryStar) if hasattr(ast, "TryStar") else (ast.Try,)
 
@@ -839,7 +860,7 @@ def parse_args_finding(
     helpers: dict[str, ParserSpec],
     imports: ArgparseImports,
 ) -> bool:
-    """Record what a method call adds to its parser; True for a refused parse_args()."""
+    """Record what a method call adds to its parser; True for a refused parse call."""
     if not isinstance(call.func, ast.Attribute):
         return False
     resolved = resolve_parser_expr(call.func.value, env, helpers, imports)
@@ -850,7 +871,7 @@ def parse_args_finding(
         spec.exempt = True
     elif call.func.attr == "add_argument":
         record_add_argument(call, spec, is_mutex, imports)
-    return call.func.attr == "parse_args" and requires_intermixed(spec)
+    return call.func.attr in REFUSED_PARSE_CALLS and requires_intermixed(spec)
 
 
 def bind_parser(
@@ -874,7 +895,7 @@ def analyze_parser_scope(
     helpers: dict[str, ParserSpec],
     outer: dict[str, tuple[ParserSpec, bool]],
 ) -> tuple[list[str], ParserSpec | None]:
-    """Scan one scope for Rule 3 parse_args() violations and any returned parser.
+    """Scan one scope for Rule 3 violations and any returned parser.
 
     For the module scope, outer receives the module-level parsers; a function
     scope reads them from there.
@@ -884,10 +905,12 @@ def analyze_parser_scope(
     returned: ParserSpec | None = None
     for stmt in scope_simple_statements(scope):
         findings.extend(
-            f"{path}:{call.lineno}: parser.parse_args() with mixed options "
-            "and positionals refuses 'FILE --opt FILE'; use parse_intermixed_args()"
+            f"{path}:{call.lineno}: parser.{call.func.attr}() with mixed options and "
+            f"positionals {REFUSED_PARSE_CALLS[call.func.attr]}; "
+            "use parse_mixed_args() from scripts/cli_args.py"
             for call in stmt_calls_postorder(stmt)
             if parse_args_finding(call, env, helpers, imports)
+            and isinstance(call.func, ast.Attribute)
         )
         if not isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.Return)):
             continue
@@ -902,7 +925,7 @@ def analyze_parser_scope(
 
 
 def intermixed_violations(tree: ast.Module, path: str) -> list[str]:
-    """Rule 3: report parsers needing parse_intermixed_args() across module scopes."""
+    """Rule 3: report parsers needing parse_mixed_args() across module scopes."""
     imports = collect_argparse_imports(tree)
     if not imports.modules and not imports.parsers:
         return []
@@ -1044,6 +1067,27 @@ def mirror_cli_failure(repo_root: pathlib.Path) -> str | None:
     return None
 
 
+def mixed_args_failures() -> list[str]:
+    """Parse planted command lines with the shared helper; return what went wrong."""
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--opt", action="store_true")
+    parser.add_argument("files", nargs="*")
+    cases: tuple[tuple[list[str], bool, list[str]], ...] = (
+        (["a", "--opt", "b"], True, ["a", "b"]),
+        (["--", "--opt"], False, ["--opt"]),
+        (["--", "a", "--opt"], False, ["a", "--opt"]),
+        (["--opt", "--", "--opt"], True, ["--opt"]),
+        (["a", "--opt", "--", "b"], True, ["a", "b"]),
+        ([], False, []),
+    )
+    failures: list[str] = []
+    for words, opt, files in cases:
+        got = parse_mixed_args(parser, words)
+        if (got.opt, got.files) != (opt, files):
+            failures.append(f"parse_mixed_args({words}): got {got}")
+    return failures
+
+
 def run_self_test(repo_root: pathlib.Path | None = None) -> int:
     """Run self-test suite covering planted cases and report outcome."""
     failures = 0
@@ -1063,6 +1107,10 @@ def run_self_test(repo_root: pathlib.Path | None = None) -> int:
     failure = mirror_cli_failure(repo_root)
     if failure:
         print(f"FAIL self-test 'mirror_contract_cli': {failure}", file=sys.stderr)
+        failures += 1
+
+    for failure in mixed_args_failures():
+        print(f"FAIL self-test 'mixed_args': {failure}", file=sys.stderr)
         failures += 1
 
     if failures:
@@ -1089,7 +1137,7 @@ def main(argv: list[str] | None = None) -> int:
         type=pathlib.Path,
         help="Optional Python files to check (defaults to git-tracked *.py)",
     )
-    args = parser.parse_intermixed_args(argv)
+    args = parse_mixed_args(parser, argv)
 
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     if args.self_test:

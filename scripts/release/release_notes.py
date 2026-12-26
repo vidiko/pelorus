@@ -28,6 +28,12 @@ import tempfile
 import urllib.parse
 from pathlib import Path
 
+_SCRIPTS_DIR = Path(__file__).resolve().parents[1]
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from cli_args import parse_mixed_args  # noqa: E402
+
 MIN_HIGHLIGHTS = 3
 MAX_HIGHLIGHTS = 6
 # HISS-02: deadline for each CLI run of --self-test; within the 30 s Meson
@@ -592,7 +598,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--tag", default=None, help="release tag vX.Y.Z[-rc.N]")
     parser.add_argument("--unwrap", default=None, help="unwrap existing release body file")
     parser.add_argument("positional", nargs="*", help="VERSION [CHANGELOG]")
-    return parser.parse_intermixed_args(argv)
+    return parse_mixed_args(parser, argv)
 
 
 def run_self_test() -> int:

@@ -32,6 +32,7 @@ _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from cli_args import parse_mixed_args  # noqa: E402
 from standards_exceptions import filter_excused, load_entries
 
 DESCRIPTION = "Check that Python except clauses with bare pass include explanatory comments."
@@ -252,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
         type=pathlib.Path,
         help="Optional Python files to check (defaults to git-tracked *.py)",
     )
-    args = parser.parse_intermixed_args(argv)
+    args = parse_mixed_args(parser, argv)
 
     if args.self_test:
         return run_self_test()

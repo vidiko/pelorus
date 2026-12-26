@@ -27,6 +27,7 @@ _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from cli_args import parse_mixed_args  # noqa: E402
 from shell_scan import command_end, is_shell_file, logical_lines  # noqa: E402
 from tracked_python import tracked_files  # noqa: E402
 
@@ -448,7 +449,7 @@ def main(argv: list[str] | None = None) -> int:
         type=pathlib.Path,
         help="Optional files to check (defaults to git ls-files)",
     )
-    args = parser.parse_intermixed_args(argv)
+    args = parse_mixed_args(parser, argv)
 
     if args.self_test:
         return run_self_test()

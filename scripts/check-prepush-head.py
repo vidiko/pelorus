@@ -19,6 +19,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from cli_args import parse_mixed_args  # noqa: E402
 from tracked_python import _git_executable, _run_git, repo_discovery_env  # noqa: E402
 
 MAX_LINES = 4096
@@ -326,7 +327,7 @@ def main() -> int:
     parser.add_argument("remote", nargs="?", help="remote name (ignored)")
     parser.add_argument("url", nargs="?", help="remote URL (ignored)")
     parser.add_argument("--self-test", action="store_true")
-    args = parser.parse_intermixed_args()
+    args = parse_mixed_args(parser)
     if args.self_test:
         return run_self_test()
     return check_pushed_head(pre_push_stream(sys.stdin.buffer), Path.cwd())

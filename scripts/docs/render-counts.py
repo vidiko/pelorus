@@ -33,6 +33,12 @@ import sys
 import tempfile
 from pathlib import Path
 
+_SCRIPTS_DIR = Path(__file__).resolve().parents[1]
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from cli_args import parse_mixed_args  # noqa: E402
+
 
 def _pair_re(name: str) -> re.Pattern[str]:
     """Compile pair regex for a generated marker span."""
@@ -391,7 +397,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         help="documentation files to check/render (default: README.md and docs/**/*.md)",
     )
-    return parser.parse_intermixed_args(argv)
+    return parse_mixed_args(parser, argv)
 
 
 def main(argv: list[str] | None = None) -> int:

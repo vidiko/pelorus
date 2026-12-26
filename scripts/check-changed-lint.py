@@ -25,6 +25,7 @@ import subprocess  # nosec B404 - explicit argv, no shell, bounded tool calls
 import sys
 import tarfile
 import tempfile
+from typing import Union
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -36,6 +37,8 @@ from tracked_python import (  # noqa: E402
     is_python,
     repo_discovery_env,
 )
+
+Function = Union[ast.FunctionDef, ast.AsyncFunctionDef]
 
 
 @dataclass(frozen=True)
@@ -137,30 +140,6 @@ def changed_paths(repo: Repository, base: str, head: str) -> list[tuple[str, str
     return entries
 
 
-def diff_hunks(
-    repo: Repository,
-    base: str,
-    head: str,
-    path: str,
-    old_path: str | None = None,
-) -> Iterator[tuple[int, int, int]]:
-    """Yield (new_start, new_count, deleted_indent) for every unified diff hunk.
-
-    deleted_indent is the indentation of the first non-blank deleted line, or -1.
-    """
-    target = (
-        [f"{base}:{old_path}", f"{head}:{path}"]
-        if old_path is not None and old_path != path
-        else ["--no-renames", base, head, "--", path]
-    )
-    diff = repo.git("diff", "-U0", *target)
-    hunk = rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@.*\n((?:-.*\n)*)"
-    for match in re.finditer(hunk, diff, re.M):
-        deleted = [line[1:] for line in match[3].splitlines() if line[1:].strip()]
-        indent = len(deleted[0]) - len(deleted[0].lstrip()) if deleted else -1
-        yield int(match[1]), int(match[2] or b"1"), indent
-
-
 def ranges(
     repo: Repository,
     base: str,
@@ -169,7 +148,14 @@ def ranges(
     old_path: str | None = None,
 ) -> Iterator[tuple[int, int]]:
     """Yield added line intervals with an exclusive end, ignoring pure deletions."""
-    for start, count, _ in diff_hunks(repo, base, head, path, old_path):
+    target = (
+        [f"{base}:{old_path}", f"{head}:{path}"]
+        if old_path is not None and old_path != path
+        else ["--no-renames", base, head, "--", path]
+    )
+    diff = repo.git("diff", "-U0", *target)
+    for match in re.finditer(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", diff, re.M):
+        start, count = int(match[1]), int(match[2] or b"1")
         if count:
             yield start, start + count
 
@@ -222,25 +208,50 @@ def ruff_format(
     return unformatted
 
 
-def top_functions(
-    tree: ast.Module,
-) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
-    """Return functions and methods not nested inside another function."""
-    found: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-    pending: list[ast.AST] = [tree]
+def top_functions(tree: ast.Module) -> list[tuple[str, Function]]:
+    """Return (dotted name, node) of functions not nested in another function."""
+    found: list[tuple[str, Function]] = []
+    pending: list[tuple[str, ast.AST]] = [("", tree)]
     for _ in range(sum(1 for _ in ast.walk(tree))):
         if not pending:
             break
-        node = pending.pop()
+        prefix, node = pending.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            found.append(node)
+            found.append((prefix + node.name, node))
             continue
-        pending.extend(reversed(list(ast.iter_child_nodes(node))))
-    found.sort(key=lambda item: (item.lineno, item.col_offset))
+        if isinstance(node, ast.ClassDef):
+            prefix += node.name + "."
+        pending.extend((prefix, child) for child in ast.iter_child_nodes(node))
+    found.sort(key=lambda item: (item[1].lineno, item[1].col_offset))
     return found
 
 
-def is_overload(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+def function_text(source: bytes, func: Function) -> tuple[bytes, ...]:
+    """Return the lines of a function, decorators included."""
+    start = min([func.lineno, *(d.lineno for d in func.decorator_list)])
+    return tuple(source.splitlines()[start - 1 : func.end_lineno])
+
+
+def base_functions(
+    repo: Repository, base: str, entry: tuple[str, str, str]
+) -> set[tuple[str, tuple[bytes, ...]]]:
+    """Return (dotted name, lines) of each function in the base version of a file.
+
+    An added file has none, and neither has a base that does not parse: then every
+    function counts as changed.
+    """
+    status, old_path, _ = entry
+    if status == "A":
+        return set()
+    source = repo.git("cat-file", "blob", f"{base}:{old_path}")
+    try:
+        module = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return set()
+    return {(name, function_text(source, func)) for name, func in top_functions(module)}
+
+
+def is_overload(func: Function) -> bool:
     """Return True when func carries an @overload or @*.overload decorator."""
     for dec in func.decorator_list:
         target = dec.func if isinstance(dec, ast.Call) else dec
@@ -256,7 +267,7 @@ def is_overload(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return False
 
 
-def statement_count(func: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+def statement_count(func: Function) -> int:
     """Count body statements including nested ones, excluding any docstring node."""
     body = list(func.body)
     if (
@@ -271,7 +282,7 @@ def statement_count(func: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
     )
 
 
-def needs_docstring(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+def needs_docstring(func: Function) -> bool:
     """Return True when func is non-exempt and lacks a non-empty docstring."""
     if len(func.name) >= 4 and func.name.startswith("__") and func.name.endswith("__"):
         return False
@@ -281,34 +292,20 @@ def needs_docstring(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return doc is None or not doc.strip()
 
 
-def function_touched(
-    func: ast.FunctionDef | ast.AsyncFunctionDef,
-    spans: list[tuple[int, int]],
-    deletions: list[tuple[int, int]],
-) -> bool:
-    """Return True when an added range or a deletion touches func's lines.
-
-    A deletion is (line before it, indentation of the deleted text). Directly
-    after the last line it counts only when the text was indented as func's body.
-    """
-    start = min([func.lineno, *(d.lineno for d in func.decorator_list)])
-    end = func.end_lineno or func.lineno
-    return any(lo <= end and hi > start for lo, hi in spans) or any(
-        start <= point < end or (point == end and indent > func.col_offset)
-        for point, indent in deletions
-    )
-
-
 def python_docstrings(
     repo: Repository,
     base: str,
-    head: str,
     tree: Path,
     paths: list[tuple[str, str, str]],
 ) -> int:
-    """Require docstrings on touched non-exempt Python functions and methods."""
+    """Require docstrings on changed non-exempt Python functions and methods.
+
+    A function is changed when the base has none of the same name and text. That
+    holds for every added, replaced or deleted line, whatever hunk git puts it in.
+    """
     files = checked = missing = 0
-    for _, old_path, path in paths:
+    for entry in paths:
+        path = entry[2]
         parts = Path(path).parts
         target = tree / path
         if (
@@ -321,18 +318,14 @@ def python_docstrings(
             continue
         files += 1
         try:
-            module = ast.parse(target.read_bytes(), filename=path)
+            source = target.read_bytes()
+            module = ast.parse(source, filename=path)
         except (SyntaxError, ValueError) as exc:
             line = getattr(exc, "lineno", None) or 1
             raise RuntimeError(f"{path}:{line}: cannot parse Python: {exc}") from exc
-        spans = list(ranges(repo, base, head, path, old_path))
-        deletions = [
-            (start, indent)
-            for start, count, indent in diff_hunks(repo, base, head, path, old_path)
-            if count == 0
-        ]
-        for func in top_functions(module):
-            if not function_touched(func, spans, deletions):
+        known = base_functions(repo, base, entry)
+        for name, func in top_functions(module):
+            if (name, function_text(source, func)) in known:
                 continue
             checked += 1
             if needs_docstring(func):
@@ -432,7 +425,7 @@ def check(
             tree = scratch / "head"
             extract_tree(repo, head, tree)
             findings = ruff_format(repo, base, head, tree, paths, tools[1])
-            findings += python_docstrings(repo, base, head, tree, paths)
+            findings += python_docstrings(repo, base, tree, paths)
             needs_c = any(
                 Path(path).suffix in {".c", ".h"}
                 or Path(old_path).suffix in {".c", ".h"}
@@ -650,6 +643,7 @@ def docstring_fixture_cases(
     )
     yield from deleted_line_fixture_cases(undoc)
     yield from docstring_edge_cases(undoc)
+    yield from base_text_fixture_cases(undoc)
 
 
 def deleted_line_fixture_cases(
@@ -684,6 +678,70 @@ def deleted_line_fixture_cases(
     )
 
 
+def base_text_fixture_cases(
+    undoc: str,
+) -> Iterator[tuple[str, dict[str, str | None], int, str, str]]:
+    """Planted cases that need the base text of a function, not only the hunks."""
+    found = "pkg/undoc.py:8: function target_undoc changed without a docstring"
+    target = undoc.index("def target_undoc")
+    head, body = undoc[:target], undoc[target:]
+    yield (
+        "u planted last statement and following lines replaced",
+        {"pkg/undoc.py": head + body.replace("    return d\n\n\n", "\nK = 1\n\n\n", 1)},
+        1,
+        found,
+        "untouched_legacy",
+    )
+    twin = "\n\ndef twin(x: int) -> int:\n    a = x + 1\n    return c\n"
+    legacy_end = undoc.index("\n\ndef target_undoc")
+    yield (
+        "v same last line in an added neighbour",
+        {"pkg/undoc.py": undoc[:legacy_end] + twin + undoc[legacy_end:]},
+        0,
+        "",
+        "",
+    )
+    yield (
+        "w function moved without a change",
+        {"pkg/undoc.py": body + "\n\n" + head.rstrip("\n") + "\n"},
+        0,
+        "",
+        "",
+    )
+    yield (
+        "x planted function moved into a class",
+        {
+            "pkg/undoc.py": head
+            + "class Box:\n"
+            + "".join(f"    {line}\n" if line else "\n" for line in body.splitlines())
+        },
+        1,
+        "pkg/undoc.py:9: function target_undoc changed without a docstring",
+        "untouched_legacy",
+    )
+
+
+def deleted_tail_cases(root: Path, tools: tuple[str, str, str], jobs: int) -> int:
+    """Delete a decorator, and a last line that follows a blank one."""
+    longer = BODY_FIXTURE.replace("    return c\n", "    d = c + 4\n    return d\n")
+    body = longer.replace("    return d\n", "\n    return d\n")
+    edits = {
+        "y planted deleted decorator": ("@print\n" + BODY_FIXTURE, BODY_FIXTURE),
+        "z planted deleted line after a blank one": (
+            body,
+            body.replace("\n    return d\n", "\n"),
+        ),
+    }
+    failures = 0
+    for name, (before, after) in edits.items():
+        initial = {**fixture_files(root), "pkg/tail.py": before}
+        want = "pkg/tail.py:1: function plain changed without a docstring"
+        failures += run_case(
+            initial, (name, {"pkg/tail.py": after}, 1, want, ""), tools, jobs
+        )
+    return failures
+
+
 def fixture_cases(
     initial: dict[str, str],
 ) -> Iterator[tuple[str, dict[str, str | None], int, str, str]]:
@@ -708,28 +766,36 @@ def fixture_cases(
     yield from docstring_fixture_cases(undoc)
 
 
+def run_case(
+    initial: dict[str, str],
+    case: tuple[str, dict[str, str | None], int, str, str],
+    tools: tuple[str, str, str],
+    jobs: int,
+) -> int:
+    """Commit one base/head fixture pair, check it, and return the failures (0 or 1)."""
+    name, edits, expected, needle, forbidden = case
+    with tempfile.TemporaryDirectory(prefix="changed-lint-test-") as directory:
+        repo = Repository(Path(directory), fixture_env())
+        repo.git("init", "-q")
+        base = fixture_commit(repo, dict(initial))
+        head = fixture_commit(repo, edits)
+        output = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            rc = check(repo, "unknown" if expected == 2 else base, head, jobs, tools)
+    text = output.getvalue()
+    if rc == expected and needle in text and not (forbidden and forbidden in text):
+        print(f"ok: {name}")
+        return 0
+    print(f"FAIL: {name} (rc {rc}, want {expected})\n{text}")
+    return 1
+
+
 def self_test(root: Path, tools: tuple[str, str, str], jobs: int) -> int:
     """Exercise real tools against independent committed base/head fixtures."""
     initial = fixture_files(root)
-    failures = 0
-    for name, edits, expected, needle, forbidden in fixture_cases(initial):
-        with tempfile.TemporaryDirectory(prefix="changed-lint-test-") as directory:
-            repo = Repository(Path(directory), fixture_env())
-            repo.git("init", "-q")
-            base = fixture_commit(repo, dict(initial))
-            head = fixture_commit(repo, edits)
-            output = io.StringIO()
-            with redirect_stdout(output), redirect_stderr(output):
-                rc = check(
-                    repo, "unknown" if expected == 2 else base, head, jobs, tools
-                )
-            text = output.getvalue()
-            bad_hit = bool(forbidden and forbidden in text)
-            if rc == expected and needle in text and not bad_hit:
-                print(f"ok: {name}")
-            else:
-                failures += 1
-                print(f"FAIL: {name} (rc {rc}, want {expected})\n{text}")
+    failures = deleted_tail_cases(root, tools, jobs)
+    for case in fixture_cases(initial):
+        failures += run_case(initial, case, tools, jobs)
     return int(failures > 0)
 
 

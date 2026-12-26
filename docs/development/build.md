@@ -643,7 +643,9 @@ produces no output (pull request 513). The fast-suite test `step-outputs`
   Accepted forms (`scripts/step_output_writes.py`) are a redirected command,
   here-document or `{ }`, loop, `if` or `case` block, a pipe into `tee`, a file
   the step wrote before and then copies, and a repository script that opens
-  `GITHUB_OUTPUT` itself or whose standard output is redirected to it;
+  `GITHUB_OUTPUT` itself or whose standard output is redirected to it. The last
+  redirect of a command counts. Names compare without regard to letter case,
+  as in the Actions runner;
 - a referenced local `uses: ./path` action must declare `<name>` in its
   `outputs:`. Remote `uses:` actions are skipped because their metadata lives
   outside the repository.
@@ -652,9 +654,11 @@ A shell variable, a comment, a Python keyword argument or text sent to another
 file does not count as a write. The check reads text and runs nothing: a write
 that can never execute still counts, a script that prints `{key}={value}` pairs
 passes when the name is one of its strings, and any other form is reported as
-missing. Unrecognised YAML, an `if:` or `run:` over several lines without `|` or
-`>`, dynamic `steps[...]` forms and `steps` passed as a whole fail closed with
-`file:line`. `step-outputs-self-test` runs the planted cases on every platform.
+missing. A `name=` line inside a longer value (`body<<EOF`) counts as a write.
+Unrecognised YAML, an `if:` or `run:` over several lines without `|` or `>`, an
+expression over several lines, dynamic `steps[...]` forms and `steps` passed as
+a whole fail closed with `file:line`. `step-outputs-self-test` runs the planted
+cases on every platform.
 
 No call may name a keyword argument and also forward its function's `**kw`
 unless the function removes that keyword from `kw` first. In
@@ -728,7 +732,10 @@ and refuses:
   option arguments (`FILE --opt FILE`, pull request 507): `*`, `+`, an integer
   `>= 2`, or `?` when the parser defines two or more positionals (refused by
   Python 3.10 and 3.11 only; the other shapes by 3.10 to 3.15). Such parsers
-  must call `parse_intermixed_args()`. Parsers using `add_subparsers()`,
+  must go through `parse_mixed_args()` in `scripts/cli_args.py`. A direct
+  `parse_intermixed_args()` is refused too: Python 3.10 to 3.12.3 read an
+  option after `--` as an option, so `-- --self-test` did not check a file
+  named `--self-test`. Parsers using `add_subparsers()`,
   `argparse.REMAINDER`, `argparse.PARSER`, or a positional inside
   `add_mutually_exclusive_group()` are exempt because `parse_intermixed_args()`
   raises `TypeError` on them. The check follows parser variables, including
@@ -812,11 +819,12 @@ source text preserve existing debt through line moves. The FFmpeg-tree lane
 is outside this scan; Codacy remains its cppcheck barrier. For Python, new
 files must be formatted; existing files are checked only on added lines with
 `ruff format --check --range`, respecting `ruff.toml` exclusions. Every
-top-level Python function or class method whose lines the committed diff touches
-must carry a non-empty docstring (`path:line: function NAME changed without a
-docstring`), exempting bodies of at most three statements (nested statements
-counted), `__*__` names, `@overload` signatures, functions nested inside another
-function, and pure file renames without content changes.
+top-level Python function or class method whose text, decorators included,
+differs from the function of the same name in the base must carry a non-empty
+docstring (`path:line: function NAME changed without a docstring`). Exempt are
+bodies of at most three statements (nested statements counted), `__*__` names,
+`@overload` signatures, functions nested inside another function, and functions
+that only moved within the file or with a renamed file.
 
 The checker exits 0 for clean changes, 1 for findings and 2 for tool or Git
 errors. Fix format findings with the printed `ruff format --range START-END

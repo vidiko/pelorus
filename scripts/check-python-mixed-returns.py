@@ -26,6 +26,8 @@ _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 sys.dont_write_bytecode = True
+
+from cli_args import parse_mixed_args  # noqa: E402
 import tracked_python  # noqa: E402
 
 ROOT = _SCRIPTS_DIR.parent
@@ -358,7 +360,7 @@ def main(argv: list[str] | None = None) -> int:
         type=pathlib.Path,
         help="Python files to check (default: every tracked Python file)",
     )
-    args = parser.parse_intermixed_args(argv)
+    args = parse_mixed_args(parser, argv)
     if args.self_test:
         return run_self_test()
     try:

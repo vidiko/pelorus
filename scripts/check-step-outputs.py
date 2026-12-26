@@ -49,6 +49,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 sys.dont_write_bytecode = True
 
+from cli_args import parse_mixed_args  # noqa: E402
 from shell_scan import WORKFLOW_SUFFIXES  # noqa: E402
 from step_output_writes import step_writes_output  # noqa: E402
 import tracked_python  # noqa: E402
@@ -61,7 +62,8 @@ IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
 # Escapes of a double-quoted YAML scalar that matter here; others stay as written.
 YAML_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "n": "\n", "t": "\t"}
 BLOCK_HEADER_RE = re.compile(r"^[|>][+-]?$")
-EXPR_SPAN_RE = re.compile(r"\$\{\{(.*?)\}\}")
+# A `}}` inside a string does not end the expression.
+EXPR_SPAN_RE = re.compile(r"\$\{\{((?:'[^']*'|(?!\}\})[^'])*)\}\}")
 STEP_OUTPUT_RE = re.compile(
     r"\bsteps"
     r"(?:\.([A-Za-z_][A-Za-z0-9_-]*)"
@@ -73,7 +75,8 @@ STEP_OUTPUT_RE = re.compile(
     r"|\[\s*\"([A-Za-z_][A-Za-z0-9_-]*)\"\s*\])",
     re.IGNORECASE,
 )
-QUOTED_NON_INDEX_RE = re.compile(r"(?<!\[)'(?:''|[^'])*'|(?<!\[)\"(?:\\.|[^\"])*\"")
+# A string, with the bracket before it when it is an index such as `['name']`.
+STRING_RE = re.compile(r"(\[\s*)?'(?:''|[^'])*'")
 # Any other use of the steps context, except a step's outcome or conclusion.
 UNREAD_STEPS_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])steps\b(?!\.[A-Za-z_][A-Za-z0-9_-]*\.(?:outcome|conclusion)\b)",
@@ -162,7 +165,7 @@ def extract_expr_refs(
     reading_step_index: int | None,
 ) -> tuple[list[OutputRef], list[str]]:
     """Extract `steps.ID.outputs.NAME` references and reject dynamic indexing."""
-    scrubbed = QUOTED_NON_INDEX_RE.sub("''", expr)
+    scrubbed = STRING_RE.sub(lambda m: m[0] if m[1] else "''", expr)
     refs: list[OutputRef] = []
     for match in STEP_OUTPUT_RE.finditer(scrubbed):
         step_id = match.group(1) or match.group(2) or match.group(3) or ""
@@ -189,7 +192,7 @@ def line_output_refs(
     refs: list[OutputRef] = []
     errors: list[str] = []
     if "${{" in text:
-        if text.count("${{") != text.count("}}"):
+        if "${{" in EXPR_SPAN_RE.sub("", text):
             return [], [f"{display}:{lineno}: unclosed '${{{{' expression"]
         for span in EXPR_SPAN_RE.finditer(text):
             found, errs = extract_expr_refs(
@@ -349,7 +352,10 @@ def consume_value_lines(
         return joiner.join(t for _, t in block), next_idx, refs, errors
     text = unquote_scalar(val)
     refs, errors = line_output_refs(text, lineno, display, step_index, bare_expr=is_if)
-    following = next((line for line in lines[idx + 1 :] if line.strip()), "")
+    following = next(
+        (line for line in lines[idx + 1 :] if line.strip() and line.lstrip()[0] != "#"),
+        "",
+    )
     if (is_if or is_run) and len(following) - len(following.lstrip(" ")) > key_indent:
         key = "if" if is_if else "run"
         errors.append(f"{display}:{lineno}: multi-line plain '{key}:' is not supported")
@@ -971,7 +977,9 @@ def verify_scope_refs(
             )
             if err is not None:
                 findings.append(f"{display}:{ref.lineno}: {err}")
-            elif declared is not None and ref.output not in declared:
+            elif declared is not None and ref.output.lower() not in {
+                name.lower() for name in declared
+            }:
                 findings.append(
                     f"{display}:{ref.lineno}: local action '{target.uses}' "
                     f"(step '{target.step_id}', line {target.lineno}) does not declare "
@@ -1111,6 +1119,23 @@ SELF_TEST_CASES: tuple[tuple[str, dict[str, str], str, str | None], ...] = (
         },
         ".github/workflows/w.yml",
         "local action './.github/actions/demo' (step 'act', line 7) does not declare output 'missing'",
+    ),
+    (
+        "clean_local_action_output_in_other_case",
+        {
+            ".github/actions/demo/action.yml": (
+                "name: Demo\noutputs:\n  Known:\n    value: x\n"
+                "runs:\n  using: composite\n  steps:\n"
+                "    - shell: bash\n      run: echo hi\n"
+            ),
+            ".github/workflows/w.yml": (
+                "name: T\non: push\njobs:\n  b:\n    runs-on: ubuntu-26.04\n    steps:\n"
+                "      - id: act\n        uses: ./.github/actions/demo\n"
+                "      - run: echo ${{ steps.act.outputs.kNOWN }}\n"
+            ),
+        },
+        ".github/workflows/w.yml",
+        None,
     ),
     (
         "planted_composite_action_unwritten_output",
@@ -1261,6 +1286,12 @@ WRITE_CASES: tuple[tuple[str, str, bool], ...] = (
     ("longer_file_variable", 'echo v=1 >> "$GITHUB_OUTPUT_FILE"\n', False),
     ("stderr_only", 'echo v=1 2>> "$GITHUB_OUTPUT"\n', False),
     ("suffix_of_name", "echo dev=1" + OUT, False),
+    ("name_inside_value", 'echo "w=a v=1"' + OUT, False),
+    ("here_string", "cat <<<v" + OUT + "v=1\nv\n", False),
+    ("digit_before_redirect", "echo v=12>>$GITHUB_OUTPUT\n", True),
+    ("second_quoted_line", 'echo "w=1\nv=2"' + OUT, True),
+    ("name_in_substitution", 'echo "$(echo v=1)"' + OUT, True),
+    ("second_loop_value", 'n=w\nn=v\necho "$n=1"' + OUT, True),
     ("block_redirected_elsewhere", "{ echo v=1 > x; echo w=1; }" + OUT, False),
     ("script_only_named", "cat scripts/writes.py\n", False),
     ("script_keyword_argument", "python3 scripts/keyword.py" + OUT, False),
@@ -1291,6 +1322,37 @@ WRITE_CASES: tuple[tuple[str, str, bool], ...] = (
     ),
     ("script_prints", "python3 scripts/prints.py" + OUT, True),
     ("shell_script_writes", "bash scripts/writes.sh\n", True),
+    ("ansi_c_quote", "printf $'don\\'t # trim'; echo v=1" + OUT, True),
+    ("backslash_in_single_quotes", "printf 'a\\'; echo v=1" + OUT, True),
+    ("ansi_c_text", "printf $'v=1\\n'" + OUT, True),
+    ("last_redirect_elsewhere", 'echo v=1 >> "$GITHUB_OUTPUT" > log\n', False),
+    ("last_redirect_is_output", 'echo v=1 > log >> "$GITHUB_OUTPUT"\n', True),
+    ("redirect_then_stderr_copy", 'echo v=1 >> "$GITHUB_OUTPUT" >&2\n', False),
+    ("redirect_then_stderr_file", 'echo v=1 >> "$GITHUB_OUTPUT" 2> log\n', True),
+    ("tee_and_redirect", 'echo v=1 | tee "$GITHUB_OUTPUT" > /dev/null\n', True),
+    ("subshell_text_elsewhere", "( echo v=1 > log )" + OUT, False),
+    ("subshell_writes", '( echo v=1 >> "$GITHUB_OUTPUT" ) > log\n', True),
+    ("stage_sent_elsewhere", "echo v=1 > log | cat" + OUT, False),
+    ("stage_piped_on", "echo v=1 | sort | cat" + OUT, True),
+    ("write_after_copy", "cat t.out" + OUT + "echo v=1 > t.out\n", False),
+    (
+        "write_between_copies",
+        "cat t.out" + OUT + "echo v=1 > t.out\ncat t.out" + OUT,
+        True,
+    ),
+    ("copy_in_block", "echo v=1 > t.out\n{\n  cat t.out\n}" + OUT, True),
+    ("name_from_two_variables", 'a=v\nb=x\necho "$a${b}=1"' + OUT, False),
+    ("name_from_unknown_variable", 'echo "v$b=1"' + OUT, False),
+    ("name_in_heredoc_variable", "n=v\ncat <<E" + OUT + "$n=1\nE\n", True),
+    ("other_letter_case", "echo V=1" + OUT, True),
+    (
+        "python_only_names_file",
+        'python3 - <<E\nprint("GITHUB_OUTPUT")\nprint("v=1")\nE\n',
+        False,
+    ),
+    ("script_logs_only", "python3 scripts/logs.py\n", False),
+    ("script_looks_up_only", "python3 scripts/lookup.py\n", False),
+    ("script_prints_to_file", "python3 scripts/print_file.py\n", True),
 )
 WRITE_CASE_SCRIPTS = {
     "scripts/writes.py": (
@@ -1302,12 +1364,64 @@ WRITE_CASE_SCRIPTS = {
     "scripts/docstring.py": '"""Text.\n\nv=1\n"""\nprint(2)\n',
     "scripts/keyword.py": "f(v=1)\n",
     "scripts/comment.py": "# v=1\nprint(2)\n",
+    "scripts/logs.py": (
+        'import os\nopen(os.environ["GITHUB_OUTPUT"], "a").write("w=1\\n")\nprint("v=1")\n'
+    ),
+    "scripts/lookup.py": 'import os\nx = "v=1", os.getenv("GITHUB_OUTPUT")\n',
+    "scripts/print_file.py": (
+        'import os\nwith open(os.environ["GITHUB_OUTPUT"], "a") as f:\n    print("v=1", file=f)\n'
+    ),
     "scripts/writes.sh": 'echo v=1 >> "$GITHUB_OUTPUT"\n',
 }
 READS_V = "is a run: step that never writes 'v' to GITHUB_OUTPUT"
 NO_STEP = "step 'no' is not defined in job 'b'"
 # YAML below `runs-on:`, and the finding it must give (None: no finding).
 YAML_CASES: tuple[tuple[str, str, str | None], ...] = (
+    (
+        "index_then_read_then_string",
+        "    steps:\n      - if: github.event['ref'] == steps.no.outputs.v || github.ref == 'x'\n        run: a\n",
+        NO_STEP,
+    ),
+    (
+        "string_then_read_then_string",
+        "    steps:\n      - if: matrix['os'] == 'linux' && steps.no.outputs.v == 'true'\n        run: a\n",
+        NO_STEP,
+    ),
+    (
+        "index_read_then_string",
+        "    steps:\n      - id: a\n        run: echo v=1 >> $GITHUB_OUTPUT\n      - if: steps['a'].outputs['v'] == '1'\n        run: a\n",
+        None,
+    ),
+    (
+        "mixed_case_step_id",
+        "    steps:\n      - id: Aa\n        run: echo v=1 >> $GITHUB_OUTPUT\n      - run: a ${{ steps.aA.outputs.v }}\n",
+        None,
+    ),
+    (
+        "braces_outside_expression",
+        '    steps:\n      - run: echo \'{"a":{"b":1}}\' ${{ github.sha }}\n',
+        None,
+    ),
+    (
+        "braces_in_string",
+        "    steps:\n      - run: a ${{ format('}}', steps.no.outputs.v) }} b\n",
+        NO_STEP,
+    ),
+    (
+        "open_expression",
+        "    steps:\n      - run: a ${{ github.sha }} ${{ steps.no\n",
+        "unclosed '${{' expression",
+    ),
+    (
+        "comment_below_run",
+        "    steps:\n      - run: make\n          # comment\n",
+        None,
+    ),
+    (
+        "text_below_run_comment",
+        "    steps:\n      - run: make\n          # comment\n          all\n",
+        "multi-line plain 'run:' is not supported",
+    ),
     (
         "if_double_quoted",
         "    steps:\n      - if: \"steps.no.outputs.v == '1'\"\n        run: a\n",
@@ -1470,6 +1584,20 @@ def table_cases() -> list[tuple[str, dict[str, str], str, str | None]]:
     return found
 
 
+def many_variable_failures() -> list[str]:
+    """Check that a key made of many variables is matched without listing every value."""
+    names = "abcdefghijklmnop"
+    values = "".join(f"{name}={digit}\n" for name in names for digit in range(8))
+    key = "".join(f"${{{name}}}" for name in names)
+    script = f'{values}echo "{key}=1"' + OUT
+    wanted = {"7" * len(names): True, "8" * len(names): False}
+    return [
+        f"many variables, output {name}: expected {want}"
+        for name, want in wanted.items()
+        if step_writes_output(script, name, ROOT) != want
+    ]
+
+
 def scanned_file_failures() -> list[str]:
     """Check which paths the default scan picks up."""
     root = pathlib.Path("/r")
@@ -1489,7 +1617,7 @@ def scanned_file_failures() -> list[str]:
 
 def run_self_test() -> int:
     """Run planted bad and clean cases in temporary directories."""
-    failures = scanned_file_failures()
+    failures = [*scanned_file_failures(), *many_variable_failures()]
     cases = [*SELF_TEST_CASES, *table_cases()]
     for name, tree, target_rel, expected in cases:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1525,7 +1653,7 @@ def main(argv: list[str] | None = None) -> int:
         type=pathlib.Path,
         help="workflow or action YAML files to check (default: tracked .github workflows and actions)",
     )
-    args = parser.parse_intermixed_args(argv)
+    args = parse_mixed_args(parser, argv)
     if args.self_test:
         return run_self_test()
     try:
