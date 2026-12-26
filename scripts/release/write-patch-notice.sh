@@ -20,7 +20,7 @@ self_test() {
 
   out_default="${tmp_dir}/notice-default.txt"
   GITHUB_SERVER_URL="" GITHUB_REPOSITORY="" bash "$0" "$out_default" "v1.2.3" "0123456789abcdef0123456789abcdef01234567" >/dev/null
-  grep -q '^Repository: https://github.com/VMAFx/pelorus (source' "$out_default" || {
+  grep -q '^Repository: https://github.com/vidiko/pelorus (source' "$out_default" || {
     echo "self-test FAIL: default repository line mismatch" >&2
     exit 1
   }
@@ -34,7 +34,7 @@ self_test() {
 
   out_partial="${tmp_dir}/notice-partial.txt"
   GITHUB_SERVER_URL="https://github.fork.example" GITHUB_REPOSITORY="" bash "$0" "$out_partial" "v1.2.3" "0123456789abcdef0123456789abcdef01234567" >/dev/null
-  grep -q '^Repository: https://github.com/VMAFx/pelorus (source' "$out_partial" || {
+  grep -q '^Repository: https://github.com/vidiko/pelorus (source' "$out_partial" || {
     echo "self-test FAIL: partial env should fallback to default" >&2
     exit 1
   }
@@ -87,7 +87,7 @@ series_sha256="$(value FFMPEG_SERIES_SHA256)"
 if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
   repo_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
 else
-  repo_url="https://github.com/VMAFx/pelorus"
+  repo_url="https://github.com/vidiko/pelorus"
 fi
 
 cat >"$out" <<NOTICE

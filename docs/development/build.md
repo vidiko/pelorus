@@ -423,8 +423,10 @@ The provenance check looks the attestation up by owner, not by repository:
 once a repository moves to another owner, GitHub answers 404 for the
 repository-scoped lookup (`--repo`) of attestations made before the move, while
 the owner that made them still serves them (CI run 44437030385). The signer
-workflow, source ref and source commit stay pinned, so an attestation from any
-other repository of that owner still fails.
+workflow, source ref and source commit stay pinned, so an attestation from
+another signer workflow, tag or commit fails. The lookup itself no longer names
+the repository that asked for the attestation; the pinned sha256 of the archive
+still fixes its bytes.
 
 Apply order, wherever FFmpeg is patched: the series in its own `series.txt`
 order, then `ffmpeg-patches/series.txt`. To do it by hand, in an FFmpeg
@@ -884,6 +886,36 @@ the `Makefile`, and the managed block at the end of `.gitattributes` byte for
 byte with the pinned engine's assets. Refresh them only with the adoption
 command in the ADR, never by hand.
 
+### Checks in a merge queue
+
+A GitHub merge queue tests each group of pull requests on a temporary branch and
+merges only when every required check reports there. Each workflow that carries a
+required check therefore also has the `merge_group` trigger.
+
+| Kind of check | In a merge group |
+| --- | --- |
+| Builds, tests, scans, documentation and lint | Run on the merged content; diffs start at the group's base commit, and the Markdown check covers every file |
+| Commit messages, DCO sign-off, co-change rules, 20 h changelog render limit | Decided on the pull request; a step in the same job says so |
+
+No local check compares the workflows with the ruleset yet. When you add a required
+check to `.github/rulesets/main.json`, or change a job that carries one:
+
+- give its workflow the `merge_group` trigger;
+- set no `if:` or `needs:` on the job, because GitHub counts a skipped job as passed;
+- take a diff base from `github.event.merge_group.base_sha`, because
+  `github.base_ref` and the pull request fields are empty in a merge group.
+
+After the queue rule is switched on, look at one merge group and compare its check
+names with the ruleset. To undo the triggers, remove the queue rule first;
+otherwise the queue waits for checks that never report.
+
+A changelog render pull request can pass on its own and fail in the queue, when a
+pull request ahead of it brings a new fragment. The rendered `CHANGELOG.md` then
+lacks that fragment, so the failure is correct. Once the fragment has landed, the
+hourly render workflow refreshes its pull request and arms auto-merge again as
+soon as a render is due; a render made by hand needs a new render on the current
+`master`.
+
 ### CodeQL code scanning
 
 The repository scans C/C++, Python, and GitHub Actions workflows with CodeQL
@@ -898,6 +930,12 @@ initialization.
 SHA pinning with `# v` comments, draft PR gates, trigger matrix, and
 least-privilege permissions). The fast test suite runs its `--self-test`
 battery on all platforms.
+
+`scripts/check-local-action-order.py` covers every workflow. A job may use an
+action from this repository (`uses: ./...`) only after its checkout step, and
+each draft gate must be the first step with the agreed text. A draft pull
+request therefore fails with the notice "Gate not run on a draft" and nothing
+else.
 
 Since [ADR-0153](../adr/0153-praetor-full-adoption.md) the manifest declines
 no adoption step. A local audit therefore also needs two things CI does not
@@ -1233,7 +1271,7 @@ SHA-256. The `Dev container image` workflow
 | Trigger | Job | Result |
 | --- | --- | --- |
 | Pull request touching `.devcontainer/base/**`, the licence gate, `scripts/check-devcontainer-image.py`, the `Makefile`, or the workflow | `build` | builds and loads the image, runs `make verify-offline` offline inside it, pushes nothing; on a draft its first step fails by design |
-| Push to `master` touching the same paths, or manual dispatch | `publish` | builds and loads the image, runs `make verify-offline` offline inside it, pushes `ghcr.io/vmafx/pelorus-dev` by digest without a tag, requires the pushed digest to equal the loaded one, attests SLSA build provenance for that digest, and only then points the commit SHA and `latest` tags at it |
+| Push to `master` touching the same paths, or manual dispatch | `publish` | builds and loads the image, runs `make verify-offline` offline inside it, pushes `ghcr.io/vidiko/pelorus-dev` by digest without a tag, requires the pushed digest to equal the loaded one, attests SLSA build provenance for that digest, and only then points the commit SHA and `latest` tags at it |
 
 To run the same smoke check locally:
 
@@ -1246,7 +1284,19 @@ Only `publish` holds `packages: write`, with `id-token`, `attestations`, and
 `artifact-metadata` for the attestation. Check a published digest with:
 
 ```bash
-gh attestation verify oci://ghcr.io/vmafx/pelorus-dev@sha256:<digest> --repo VMAFx/pelorus
+gh attestation verify oci://ghcr.io/vidiko/pelorus-dev@sha256:<digest> --owner vidiko \
+  --signer-workflow vidiko/pelorus/.github/workflows/devcontainer-image.yml
+```
+
+The owner is the one that published the digest, and `--signer-workflow` accepts
+only an attestation made by the image workflow of this repository. The
+repository moved from `VMAFx` to `vidiko`, and GitHub answers 404 for `--repo`
+on attestations made before the move. Check an image published before it, such
+as the pinned base image below, with the old names:
+
+```bash
+gh attestation verify oci://ghcr.io/vmafx/pelorus-dev@sha256:<digest> --owner VMAFx \
+  --signer-workflow VMAFx/pelorus/.github/workflows/devcontainer-image.yml
 ```
 
 A failed gate, digest comparison or attestation stops `publish` before any tag
@@ -1258,16 +1308,16 @@ commit SHA tag belongs to the failed run's commit alone: point it back at the
 gated digest and check that it prints that digest:
 
 ```bash
-docker buildx imagetools create --prefer-index=false --tag ghcr.io/vmafx/pelorus-dev:<commit-sha> ghcr.io/vmafx/pelorus-dev@sha256:<digest>
-docker buildx imagetools inspect --format '{{.Manifest.Digest}}' ghcr.io/vmafx/pelorus-dev:<commit-sha>
+docker buildx imagetools create --prefer-index=false --tag ghcr.io/vidiko/pelorus-dev:<commit-sha> ghcr.io/vidiko/pelorus-dev@sha256:<digest>
+docker buildx imagetools inspect --format '{{.Manifest.Digest}}' ghcr.io/vidiko/pelorus-dev:<commit-sha>
 ```
 
 Every publish moves `latest`, so a later run may own it by now. List the
 publishing runs, pushes to `master` and manual dispatches:
 
 ```bash
-gh run list --repo VMAFx/pelorus --workflow devcontainer-image.yml --event push --json databaseId,headSha,status,conclusion,updatedAt
-gh run list --repo VMAFx/pelorus --workflow devcontainer-image.yml --event workflow_dispatch --json databaseId,headSha,status,conclusion,updatedAt
+gh run list --repo vidiko/pelorus --workflow devcontainer-image.yml --event push --json databaseId,headSha,status,conclusion,updatedAt
+gh run list --repo vidiko/pelorus --workflow devcontainer-image.yml --event workflow_dispatch --json databaseId,headSha,status,conclusion,updatedAt
 ```
 
 While one of them is queued or in progress, wait for it. If a run updated after
@@ -1277,8 +1327,8 @@ failed run is the last one to reach `Promote tags`, point `latest` back too and
 check it:
 
 ```bash
-docker buildx imagetools create --prefer-index=false --tag ghcr.io/vmafx/pelorus-dev:latest ghcr.io/vmafx/pelorus-dev@sha256:<digest>
-docker buildx imagetools inspect --format '{{.Manifest.Digest}}' ghcr.io/vmafx/pelorus-dev:latest
+docker buildx imagetools create --prefer-index=false --tag ghcr.io/vidiko/pelorus-dev:latest ghcr.io/vidiko/pelorus-dev@sha256:<digest>
+docker buildx imagetools inspect --format '{{.Manifest.Digest}}' ghcr.io/vidiko/pelorus-dev:latest
 ```
 
 The bundle builds on that image. `.devcontainer/Dockerfile.praetor` and the
@@ -1294,12 +1344,15 @@ Refresh the pin whenever `.devcontainer/base/Containerfile` changes:
 
 1. Merge the Containerfile change to `master`; wait for `publish` to push.
 2. Read the new digest from the `publish` run summary, or from
-   `gh api 'orgs/VMAFx/packages/container/pelorus-dev/versions?per_page=5'`
+   `gh api 'orgs/vidiko/packages/container/pelorus-dev/versions?per_page=5'`
    (the version tagged with the commit SHA).
-3. Verify it: `gh attestation verify oci://ghcr.io/vmafx/pelorus-dev@sha256:<digest> --repo VMAFx/pelorus`.
+3. Verify it: `gh attestation verify oci://ghcr.io/vidiko/pelorus-dev@sha256:<digest> --owner vidiko --signer-workflow vidiko/pelorus/.github/workflows/devcontainer-image.yml`.
 4. Re-render, never hand-edit:
    `praetorctl devcontainer --force --source-root <Praetor checkout at the pin>
-   --base-image ghcr.io/vmafx/pelorus-dev@sha256:<digest>`.
+   --base-image ghcr.io/vidiko/pelorus-dev@sha256:<digest>`.
+   The digest must resolve without a login: GHCR creates a package as private,
+   so the first pin to `ghcr.io/vidiko/pelorus-dev` needs its visibility set to
+   public in the package settings first.
 5. Run `praetorctl audit --offline` and confirm `DevContainer bundle` reports in sync.
 
 #### Licence record and notices
@@ -1484,16 +1537,21 @@ SemVer tags `v<major>.<minor>.<patch>` and release candidates
 v0.1.0 (`PELORUS_ABI_MINOR` bumps on additions). The shared conformance fixture
 must pass in both Pelorus and vmafx before a release that touches the ABI.
 
-The `Release` workflow (`.github/workflows/release.yml`) runs three jobs in
-order ([ADR-0169](../adr/0169-release-provenance-slsa3.md)):
+The `Release` workflow (`.github/workflows/release.yml`) runs four jobs in
+order ([ADR-0169](../adr/0169-release-provenance-slsa3.md),
+[ADR-0266](../adr/0266-release-tag-identity.md)):
 
-1. `ci` calls the whole `CI` workflow (`uses: ./.github/workflows/ci.yml`:
+1. `tag-identity` asks GitHub for the tag and refuses it unless the tag is
+   annotated, verified, points at the commit of the run and names the tagger
+   declared in `scripts/release/release-tagger.json`. On a branch the job passes
+   without this check.
+2. `ci` (`needs: tag-identity`) calls the whole `CI` workflow (`uses: ./.github/workflows/ci.yml`:
    core, FFmpeg patch-stack regenerate, replay, link and smoke, the lavapipe
    lane, sanitizers, Windows, docs), so a tagged commit with a broken stack never builds a
    release. The call runs with the caller's `github` context, and `ci.yml`
    keys its concurrency group on the workflow name so it cannot cancel a push
    or pull-request run.
-2. `build` (`needs: ci`) calls the reusable `.github/workflows/release-build.yml`,
+3. `build` (`needs: ci`) calls the reusable `.github/workflows/release-build.yml`,
    whose only trigger is `workflow_call`. Its one job configures with
    `meson setup --werror build`, builds with `make build`, runs the fast suite,
    checks the rendered changelog, extracts the release notes from the
@@ -1520,12 +1578,12 @@ order ([ADR-0169](../adr/0169-release-provenance-slsa3.md)):
    before the attestation, so the attestation covers only what this job built.
    GitHub signs it with the reusable workflow's identity, isolated from the
    caller: SLSA Build Level 3, which `praetorctl audit` measures (HISS-11).
-3. `publish` (`needs: build`) runs only on a `v*` tag push. It downloads the
+4. `publish` (`needs: build`) runs only on a `v*` tag push. It downloads the
    artefact, re-checks `SHA256SUMS`, and runs `gh release create` with the
    archive, the SBOM, the provenance bundle, `SHA256SUMS`, and
    `SHA256SUMS.sigstore.json`. It is the only job with `contents: write`.
 
-A tag push first checks the tag shape and the rc numbering
+On a tag push, `build` first checks the tag shape and the rc numbering
 (`scripts/release/verify-release.py tag`, [release candidates](release.md)),
 then asserts that `${GITHUB_REF_NAME#v}` equals the version meson
 reports (`meson introspect --projectinfo build`; meson already fails
@@ -1533,8 +1591,12 @@ configuration if `pelorus.h` disagrees), that `pelorus.h` carries the same
 number for number, and fails with an `::error::` line on a mismatch. A
 `vX.Y.Z-rc.N` tag additionally runs the candidate legs check and publishes a
 prerelease that is never `latest`. A manual `workflow_dispatch` is a **non-publishing rehearsal**: it
-runs `ci` and `build`, including the attestation and the signature, skips only
-the tag assertion, and never runs `publish`. Review the tag and the
+runs `ci` and `build`, including the attestation and the signature, skips
+the tag assertion, and never runs `publish`. Dispatched on a branch, it also
+skips the tag identity check. Dispatched on a tag, it runs that check first, and
+neither `ci` nor `build` starts when the check refuses the tag or cannot read it.
+The workflow file comes from the tag, so tags cut before ADR-0266 (up to
+`v0.4.2`) have no such job ([rehearse](release.md#rehearse)). Review the tag and the
 `## [X.Y.Z]` notes before pushing a tag: a manual dispatch is not a
 substitute for the tag event and never publishes on its own.
 
@@ -1551,15 +1613,17 @@ Each release carries five files besides the notes. Verify them with the GitHub
 CLI, cosign v3 or newer, and `sha256sum`:
 
 ```bash
-TAG=v0.2.3
-gh release download "$TAG" --repo VMAFx/pelorus
+TAG=v0.4.1
+# the owner that made the release: VMAFx up to v0.4.1, vidiko from v0.4.2 on
+OWNER=VMAFx
+gh release download "$TAG" --repo vidiko/pelorus
 # SLSA provenance: signed by the reusable release build, built from the tag
-gh attestation verify "pelorus-ffmpeg-patches-$TAG.tar.gz" -R VMAFx/pelorus \
-  --signer-workflow VMAFx/pelorus/.github/workflows/release-build.yml \
+gh attestation verify "pelorus-ffmpeg-patches-$TAG.tar.gz" --owner "$OWNER" \
+  --signer-workflow "$OWNER/pelorus/.github/workflows/release-build.yml" \
   --source-ref "refs/tags/$TAG"
 # cosign signature over the checksums
 cosign verify-blob \
-  --certificate-identity "https://github.com/VMAFx/pelorus/.github/workflows/release-build.yml@refs/tags/$TAG" \
+  --certificate-identity "https://github.com/$OWNER/pelorus/.github/workflows/release-build.yml@refs/tags/$TAG" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --bundle SHA256SUMS.sigstore.json \
   SHA256SUMS

@@ -173,3 +173,4 @@ sibling keep vmafx's number (e.g. 0100, 0108) for an easy cross-walk.
 | [0260](0260-mc-gpu-predictors.md) | Compute the mc predictors on the GPU and hand motion to denoise | Accepted; `meta=1` part of decision 8 replaced by [0262](0262-mc-deferred-readback.md) |
 | [0262](0262-mc-deferred-readback.md) | Defer the `meta=1` motion readback of `pelorus_mc_vulkan` | Proposed |
 | [0263](0263-zero-copy-device-input-legs.md) | Check hardware decode at the input to the zero-copy chain | Accepted |
+| [0266](0266-release-tag-identity.md) | A release tag names the declared tagger and the forge reads it as verified | Accepted |

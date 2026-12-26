@@ -17,8 +17,11 @@ workflow shape is in [build](build.md#release).
 `scripts/release/verify-release.py tag` also refuses an rc whose predecessor is
 missing (`rc.3` without `rc.2`), an rc number that is not above the existing
 ones, an rc of a version that is already released, and a final `vX.Y.0` (from
-0.4.0) without any candidate. The release build runs it on every tag push, with
-the tag list read from the remote.
+0.4.0) without any candidate or whose newest candidate is not a published
+prerelease. The release build runs it on every tag push, with the tag and
+release lists read from the remote. `tag-release.sh` runs it before it tags,
+with the tag list of the repository that `origin` pushes to, so a stale local
+tag does not count.
 
 ## Version strings
 
@@ -92,23 +95,64 @@ exist.
 3. Merge. Dispatch `Tester publish` from the default branch with an empty `ref`
    (the commit must be the merge commit), wait for the environment approval and a
    green run ([runbook](tester-image.md)).
-4. Tag that commit with the pre-tag guard and push the tag:
-   `bash scripts/release/tag-release.sh vX.Y.Z-rc.N && git push origin vX.Y.Z-rc.N`.
+4. Check out that commit: with the repository's hooks installed, Git refuses to
+   push a tag on any commit but the checked-out one. Tag it and push the tag with
+   the pre-tag guard:
+   `bash scripts/release/tag-release.sh --sha <full sha> vX.Y.Z-rc.N --push`.
+   Without `--sha` the script takes the newest commit of master, which may have
+   moved since the `Tester publish` run. It refuses a tagger
+   other than the one in `scripts/release/release-tagger.json`, and it refuses to
+   tag when `origin` pushes to anything but the repository it reads back
+   (`vidiko/pelorus`, or the one named with `--repo` or `GITHUB_REPOSITORY`).
+   It also refuses when a Git `insteadOf` rule would send its search for an
+   existing tag to another address than the push; remove that rule first.
+   The commit to tag must declare the same tagger as the checkout you run the
+   script from, because the release run reads the declaration of the tagged
+   commit. If they differ, change `release-tagger.json` on the branch you
+   release from, merge that change and repeat step 3 for the new commit. The
+   `Tester publish` run of the old commit does not count for the new one.
+   After the push it reads tagger and verification back from the forge
+   ([ADR-0266](../adr/0266-release-tag-identity.md)). When that last read fails,
+   stop the release run by hand and leave the tag as it is until you have decided
+   what to do with it. Do not rely on the run to stop itself: its first job,
+   `tag-identity`, reads the forge again with its own token. It refuses a tag that
+   the forge does not verify, but if only the local read failed, the run goes on
+   to build and publish.
+   A fork that signs tags with an SSH key must set `gpg.ssh.allowedSignersFile`
+   first: without it Git cannot check the signature, and the script deletes the
+   new tag before the push.
 5. Watch the run. The result is a prerelease with the same assets as a release
    plus `CANDIDATE_LEGS.json`. `gh release view vX.Y.Z-rc.N --json isPrerelease`
-   must print `true`.
+   must print `true`. If a job failed for a passing reason such as a network
+   error, re-run the failed jobs. If the run still published no prerelease, cut
+   the next candidate. The final release is refused until the newest candidate is
+   a published prerelease: a candidate tag alone does not count.
 
 ## Cut the final release
 
 Same steps with `X.Y.Z`, without the suffix. Tag with
-`bash scripts/release/tag-release.sh vX.Y.Z && git push origin vX.Y.Z`.
+`bash scripts/release/tag-release.sh --sha <full sha> vX.Y.Z --push`.
 The `## [X.Y.Z]` section is the
 whole release: merge the bullets of the candidate sections into it, write its
 `### Highlights` subsection by hand (3 to 6 user-facing bullets for the whole
 release), keep maintainer-internal items in the closing `### Maintenance`
 subsection, and remove the candidate headings (the prereleases keep their own
-notes). The release build refuses the tag when no candidate of that version
-exists (from 0.4.0).
+notes). From 0.4.0 on, `tag-release.sh` and the release build refuse the tag
+when the newest candidate of that version was not published.
+
+If the release build still refuses a final tag that is already public, leave the
+tag where it is. Wait until the release run of the newest candidate has ended,
+then look at that candidate:
+
+- It is a published prerelease by now, for example because its release run was
+  still going: re-run the failed jobs of the run of the final tag.
+- The `build` job of its release run passed and only `publish` failed: re-run
+  the failed jobs of that run. When the prerelease is published, re-run the
+  failed jobs of the run of the final tag.
+- Anything else: the version stays unreleased. `verify-release.py` refuses every
+  candidate of a version whose final tag exists, so a new candidate and a second
+  `build` of the old one both fail. Go on with the next minor version and its
+  own candidates.
 
 ## Patch release from a patch branch
 
@@ -131,17 +175,33 @@ request with signed commits and the required checks.
 3. Dispatch `Tester publish` **from master** with `ref` set to the full 40-hex
    SHA of the patch-branch tip; a branch name or short SHA is refused, so the
    run name names the commit.
-4. Tag with `bash scripts/release/tag-release.sh --sha <full sha> vX.Y.Z+1` and
-   push the tag; `release.yml` runs CI on the tag and builds the release.
+4. Tag and push with the script of a master checkout, but run it inside a second
+   checkout of the commit to tag: with the repository's hooks installed, Git
+   refuses to push a tag on any commit but the checked-out one. From the master
+   checkout, `git fetch origin`,
+   `git worktree add --detach ../pelorus-lts <full sha>` and `cd ../pelorus-lts`
+   lead there. Then run
+   `bash <master checkout>/scripts/release/tag-release.sh --sha <full sha> vX.Y.Z+1 --push`.
+   The hooks run the checks of the patch branch during the push. Afterwards
+   `git worktree remove ../pelorus-lts`, run from the master checkout, removes
+   the second checkout. On the forge,
+   `release.yml` runs CI on the tag and builds the release. The workflow file comes
+   from the tagged commit, so a patch branch cut before ADR-0266 runs without the
+   `tag-identity` job: the read-back of `--push` is then the only check of the
+   pushed tag.
 
 ## Rehearse
 
 A manual dispatch of `Release` runs `ci` and `build` without the tag steps and
-never publishes. To rehearse the tag steps, push `vX.Y.Z-rc.N` in a fork, or
+never publishes. Started on a tag instead of a branch, it still runs the
+`tag-identity` check, because its files are signed as `refs/tags/<tag>`, the
+identity that verifies a release. A tag cut before ADR-0266 runs its own older
+workflow file, which has no such check. To rehearse the tag steps, push `vX.Y.Z-rc.N` in a fork, or
 test the rules directly: `python3 -I scripts/release/verify-release.py --self-test`,
 `python3 -I scripts/release/check-candidate-legs.py --self-test`,
 `python3 -I scripts/release/check-changelog-staleness.py --self-test`,
 `python3 -I scripts/release/open-render-pr.py --self-test`,
+`python3 -I scripts/release/check-tag-identity.py --self-test`,
 `bash scripts/release/tag-release.sh --self-test`,
 `bash scripts/release/check-publish-ref.sh --self-test` and
 `bash scripts/release/extract-release-notes.sh --self-test`.
