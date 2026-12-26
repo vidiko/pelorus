@@ -23,6 +23,12 @@ import sys
 import tempfile
 from pathlib import Path
 
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from cli_args import parse_mixed_args  # noqa: E402
+
 MAX_BYTES = 1 << 20
 # One rule each of pelorus_sei_fit.h, rewritten so the header no longer
 # matches what sei_fit_test.c pins.
@@ -153,7 +159,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("src", nargs="?", type=Path, help="source header path")
     parser.add_argument("out", nargs="?", type=Path, help="output header path")
     parser.add_argument("name", nargs="?", choices=list(PLANTS.keys()), help="plant name")
-    return parser.parse_args(argv)
+    return parse_mixed_args(parser, argv)
 
 
 def main(argv: list[str] | None = None) -> int:

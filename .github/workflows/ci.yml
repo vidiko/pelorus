@@ -796,6 +796,7 @@ jobs:
           "$PY310" -I scripts/check-codeql-workflow.py --self-test
           "$PY310" -I scripts/check-local-action-order.py --self-test
           "$PY310" -I scripts/docs/render-counts.py --self-test
+          "$PY310" -I scripts/check-python-argv.py --self-test
           "$PY310" -I scripts/docs/site_hook.py --self-test
           "$PY310" -I scripts/docs/page_shape_hook.py --self-test
           "$PY310" -I scripts/adr/check-status.py --self-test

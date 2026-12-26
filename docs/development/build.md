@@ -634,6 +634,82 @@ A `with` statement counts as fall-through only when it names `contextlib.suppres
 other context managers that swallow exceptions are not recognised.
 `python-mixed-returns-self-test` runs the planted cases on every platform.
 
+Every `steps.<id>.outputs.<name>` reference in `.github/workflows/*.{yml,yaml}`
+and in any tracked `action.{yml,yaml}` must name a step defined earlier in the
+same job or composite action. Job-level and composite-action `outputs:` and a
+job's `environment:` are evaluated after all steps finish. An `id:` alone
+produces no output (pull request 513). The fast-suite test `step-outputs`
+(`scripts/check-step-outputs.py`) checks this without a YAML dependency:
+
+- a referenced `run:` step must send `<name>=` or `<name><<` to `GITHUB_OUTPUT`.
+  Accepted forms (`scripts/step_output_writes.py`) are a redirected command,
+  here-document or `{ }`, `( )`, loop, `if` or `case` block, a pipe into `tee`, a file
+  the step wrote before and then copies, and a repository script that opens
+  `GITHUB_OUTPUT` itself or whose standard output is redirected to it. The last
+  redirect of a command counts, and in nested blocks the innermost redirect.
+  Names compare without regard to letter case,
+  as in the Actions runner;
+- a referenced local `uses: ./path` action must declare `<name>` in its
+  `outputs:`. The path starts at the repository root. A path with no `action.yml`
+  or `action.yaml` in this checkout, such as one in a second checkout, is reported
+  as not verified.
+  Remote `uses:` actions are skipped because their metadata lives outside the
+  repository.
+
+Only `echo` and `printf` count as printing their arguments, and the name must start
+a line with no blank before it. Only `cat`, `tee`, `sort`, `uniq`, `head`, `tail`, `tr`, `sed`, `grep` and
+`awk` count as passing on what they read, and only when they name no other input
+(`echo v=1 | cat < file` does not count). What these filters change or drop is not
+worked out. In Python (`scripts/python_output_writes.py`) the check starts at each
+`write`, `writelines`, `write_text` and `print` that reaches the output file and
+follows the text back to its strings. A `name=` string that never reaches such a
+call does not count. `strip()`, `lstrip()` and `dedent()` change a whole text
+as Python does, with the characters they are given, before the check looks for the
+name. `dedent()` of a text with an inserted value is worked out only when the script
+shows every value it can have and none has a line end; otherwise the indented name is
+reported as missing. It is also reported as missing when `%` or `format()` fills the text
+before `dedent()` gets it, unless the filled text goes back into the same variable: that
+indented name still counts as written. A text put together from parts keeps the blanks of each part, so
+`f"{x}\n".strip()` is reported as missing when `x` starts with a blank. A line end that
+such a call takes off one part is not worked out. A `strip()` that can take a letter,
+digit or `=` off is not followed.
+
+The check reads text and runs nothing: a write that can never execute still counts.
+So does text in a file that a later `>` overwrites before the step copies the file.
+So does a `name=` text whose line an earlier write already began without ending it.
+A variable in a key can have any value that a `NAME=value` in the script gives it,
+before or after the use; the values of a `for` variable are not read.
+Any other form, such as `jq`, `python3 -c`, a key built from the arguments of a shell
+function or by a command (`$(name)=1`), a here-document inside `$( )` or a PowerShell
+string, is reported as missing.
+Also reported as missing are an `exec >>` for the rest of the script, a redirect at the
+call of a shell function, `${GITHUB_OUTPUT:?}`, and a script named through a variable
+(`"$PWD/w.py"`) or after an interpreter option with its own value (`-X utf8`).
+A `name=` line inside a longer value (`body<<EOF`) counts as a write. The `\n` of a
+plain `echo` or of a `%s` argument is no line break, as in bash.
+Script paths start in the step's `working-directory`, or in the one from
+`defaults.run`. From the first `cd` or `pushd` on, or when that directory is an
+expression, an absolute path or a value that goes on in the next line, a script the step runs is not
+read. The finding then
+names the script and says that its working directory is not known. A script that runs
+before the first `cd` is read. A file that the step writes and then copies must be the
+same file at both places: after `cd sub`, `t.out` is another file and `../t.out` is the
+same one. `name/../t.out` is never taken for `t.out`, since `name` can be a symbolic link.
+When a statement of the script holds the word `ln`, `../t.out` after `cd name` is not
+taken for it either; there, a link that is checked in, or that another script makes, is
+not seen. After `set -P` or `set -o physical` anywhere in the script, `sub/..` is never
+taken for the folder that holds `sub`; the same option given to the shell itself, as in
+`shell: bash -P {0}`, is not seen. A `cd` in a pipeline or a background job moves only that job. A `cd` that
+never runs, as in `true || cd sub`, is followed all the same. A path that starts with a
+variable counts as absolute unless the script gives the variable a relative path;
+`$PWD/t.out` is `t.out` in the current directory.
+Unrecognised YAML, an `if:` or `run:` over several lines without `|` or `>`, an
+expression over several lines, dynamic `steps[...]` forms and `steps` passed as
+a whole fail closed with `file:line`. So does a workflow, an action or a local
+`uses:` path that leads out of the repository through a link or `..`, whether or not a
+step reads an output of that action; a file named on the command line may be anywhere. `step-outputs-self-test` runs the planted
+cases on every platform.
+
 No call may name a keyword argument and also forward its function's `**kw`
 unless the function removes that keyword from `kw` first. In
 `def f(**kw): return g(timeout=60, **kw)`, a caller that passes `timeout` gets
@@ -700,7 +776,25 @@ and refuses:
   `argv is None` stays allowed;
 - the same `argv` operations anywhere in a module that has a command line (it
   reads `sys.argv` or defines `main` or `parse_args`) but does not import
-  `argparse`.
+  `argparse`;
+- `parser.parse_args()` on an `ArgumentParser` that defines at least one option
+  together with a positional `nargs` shape that refuses mixed positional and
+  option arguments (`FILE --opt FILE`, pull request 507): `*`, `+`, an integer
+  `>= 2`, or `?` when the parser defines two or more positionals (refused by
+  Python 3.10 to 3.12.3, not by 3.12.14; the other shapes by 3.10 to 3.15). Such parsers
+  must go through `parse_mixed_args()` in `scripts/cli_args.py`. A direct
+  `parse_intermixed_args()` is refused too: Python 3.10 to 3.12.3 read an
+  option after `--` as an option, so `-- --self-test` did not check a file
+  named `--self-test`. Parsers using `add_subparsers()`,
+  `argparse.REMAINDER`, `argparse.PARSER`, or a positional inside
+  `add_mutually_exclusive_group()` are exempt because `parse_intermixed_args()`
+  raises `TypeError` on them. The check follows parser variables, including
+  module-level ones used in a function, plain aliases, argument groups,
+  `parents=[...]` lists, and helper functions in the same module that return a
+  parser. Parsers imported from other modules, passed as parameters, stored on
+  attributes or containers, or configured with non-literal flag names, dynamic
+  `nargs`, or `*args`/`**kwargs`, and a method kept in a name
+  (`parse = parser.parse_args`) are not followed. `parse_known_args()` is not checked.
 
 A module without a command line, such as a test helper whose `argv` is a
 recorded subprocess call, is out of scope. Two files are excepted in the script
@@ -762,7 +856,8 @@ A Ruff finding the code answers on purpose carries
 and `S607` are left to Bandit and its reviewed `# nosec` markers.
 
 `make verify-native` also runs `changed-lint`: its self-test plants a cppcheck
-`unreadVariable` and an unformatted Python file before the real scan
+`unreadVariable`, an unformatted Python file, and changed undocumented Python
+functions before the real scan
 ([ADR-0258](../adr/0258-changed-code-lint-gate.md)). Install `cppcheck` from your
 system packages, or point `CPPCHECK=/path/to/cppcheck` (the script's `--cppcheck`
 option) at another build; Ruff comes from `make python-lint`. The scan in
@@ -772,8 +867,15 @@ It refuses new cppcheck findings in `.config/clang-tidy/lane-files.txt` units
 when C, headers or that list change. Finding counts keyed by file, rule and
 source text preserve existing debt through line moves. The FFmpeg-tree lane
 is outside this scan; Codacy remains its cppcheck barrier. For Python, new
-files must be formatted; existing files are checked only on added lines with
-`ruff format --check --range`, respecting `ruff.toml` exclusions.
+files, and files renamed to `.py` or `.pyi` from another suffix, must be formatted;
+other files are checked only on added lines with
+`ruff format --check --range`, respecting `ruff.toml` exclusions. Every
+top-level Python function or class method whose text, decorators included,
+differs from the function of the same name in the base must carry a non-empty
+docstring (`path:line: function NAME changed without a docstring`). Exempt are
+bodies of at most three statements (nested statements counted), `__*__` names,
+`@overload` signatures, functions nested inside another function, and functions
+that only moved within the file or with a renamed Python file.
 
 The checker exits 0 for clean changes, 1 for findings and 2 for tool or Git
 errors. Fix format findings with the printed `ruff format --range START-END
