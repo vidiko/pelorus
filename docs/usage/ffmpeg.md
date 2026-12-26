@@ -29,7 +29,8 @@ the claimed path (no `hwdownload`, no auto-inserted scale, the encoder taking
 a hardware frames context). Anything else says so next to the recipe.
 The marked zero-copy recipes run verbatim through `ffmpeg-patches/test/doc-recipes-smoke.py`
 on a GPU host, and the static gate `--check-doc` keeps every boundary-table section
-covered against drift. Its last full run (2026-11-02, FFmpeg n9.0.2 with the
+covered against drift. A device run starts with the same check and stops if the page
+fails it. The last full run (2026-11-02, FFmpeg n9.0.2 with the
 Pelorus stack) passed all seven runs: the three NVENC recipes and Vulkan to
 `hevc_vulkan` on an RTX 4090 (driver 615.78.08), the VAAPI recipe on an Arc A380
 (iHD 26.3.5) and on a Radeon iGPU (radeonsi, Mesa 26.2.5), and the QSV recipe on
@@ -238,15 +239,52 @@ The table counts only the frames each filter keeps in its own state.
 
 | Filter | Frames kept | Default | Maximum |
 | --- | --- | --- | --- |
-| `pelorus_mc_vulkan` | the previous input frame, always | 1 | 1 |
+| `pelorus_mc_vulkan` | with `meta=1`, `async_depth - 1` held frames plus the reference frame of the oldest one; with `meta=0` or `async_depth=1`, the previous input frame | 2 | 4 |
 | `pelorus_denoise_vulkan` | `prev` earlier frames plus the held frame when `lookahead=1` | 3 | 5 |
 
-The default is `prev=3`, `lookahead=0`. The maximum is `prev=4` and
-`lookahead=1`. `scripts/check-doc-recipes.py` reads the numbers from
-`PEL_DENOISE_MAX_PREV`, the option defaults in
-`vf_pelorus_denoise_vulkan.c` and the single `AVFrame *prev` of
-`vf_pelorus_mc_vulkan.c`. It checks the table and uses the sum for the filters
-in each hardware decode recipe as a lower bound for `-extra_hw_frames`.
+Mc defaults to `meta=1:async_depth=2`, which adds one frame of latency.
+At the maximum depth of 4 it holds three frames, and the command buffer of
+the oldest one still holds its reference frame. Set `async_depth=1` for synchronous readback. With `meta=0`,
+mc ignores the depth and keeps only the previous reference in its own state.
+
+Denoise defaults to `prev=3:lookahead=0` and reaches its maximum at
+`prev=4:lookahead=1`. `scripts/check-doc-recipes.py` reads the `async_depth`,
+`prev` and `lookahead` options from the filter sources and resolves their
+limits, including `PEL_DENOISE_MAX_PREV`. It checks the table and uses the
+sum for each hardware decode recipe as a lower bound for `-extra_hw_frames`.
+A code block that names `ffmpeg` together with one of these filters, `-hwaccel` or
+`-extra_hw_frames` must not contain `<` or `>`, not even in a comment: a shell
+redirection can hide a flag or the whole command from the check. `BLOCK_EXEMPTIONS`
+in the script lists the single blocks that are exempt, each by its exact text.
+The check also refuses a line with three or more backticks or tildes that does
+not open or close a code block on its own line, such as a fence that opens right
+behind a list marker. Every opening fence names a language (`text` if there is
+none), every code block has a closing fence, and none opens inside HTML or front
+matter that is still open. Put a closing fence in the column of its opening
+fence: the check refuses some other columns, and every other one from the fifth
+column on. It also counts HTML in inline code: end a comment with `-->` and a tag
+such as `<div>` with a blank line. In a code block, only spaces and tabs may
+separate words outside comments; the check refuses a no-break space there,
+because a shell reads it as part of a word.
+
+In every code block other than a `text` block, a line that names
+`pelorus_mc_vulkan` or `pelorus_denoise_vulkan` must be part of a command the
+check reads. It reads a command whose line starts with `ffmpeg`, or with variable
+assignments before `ffmpeg`, and refuses the filter name anywhere else: behind
+`sudo` or a path to ffmpeg, in a filter chain on its own, or in a comment line.
+Put a fragment, program output, source code or a command of another program in a
+`text` block. There the check reads only the lines that start with `ffmpeg`, as
+commands, and accepts the filter name and a no-break space on every other line.
+
+Each line before such a command in its code block must end on its own, so that
+the command cannot start there. Plain words, simple variables such as `$HOME`
+outside double quotes, quotes that close on the same line and comments are fine. So is a line of
+variable assignments that ends in a backslash. The check refuses any other
+line, such as one with an open quote, brackets or `$(...)`.
+
+In a command, a backslash that joins two lines must be the last character of its
+line. The check refuses white space after it, because the backslash then joins
+nothing.
 
 When a filter skips the per-frame wait, each command buffer also holds its
 input and output frames until reuse. FFmpeg uses four command buffers per
@@ -288,7 +326,8 @@ Here `pelorus_denoise_vulkan` runs at its default `meta=0`. Each command buffer
 holds its input and output frames until reuse, with four command buffers per
 compute queue. At `prev=3`, each reads the current input and the three before
 it. On one queue, those overlapping reads keep seven distinct inputs in GPU
-memory, including the frames in the filter state. With the default
+memory, including the frames in the filter state. Mc at its default
+`async_depth=2` holds one more input that denoise has not received yet. With the default
 `tiling=optimal`, the chain also holds four outputs in GPU memory. FFmpeg's
 `ff_vk_filter_config_output()` in `libavfilter/vulkan_filter.c` reuses the
 input frames context for these outputs only if the size and pixel format
@@ -325,7 +364,7 @@ ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk -i input.mkv \
 
 ## Chaining stages
 
-```bash
+```text
 -vf "pelorus_analyze_vulkan,
      pelorus_grain_estimate_vulkan,
      pelorus_mc_vulkan=bsize=16:search=24:meta=1,
@@ -703,7 +742,7 @@ NVENC's external-ME-hint input (`enableExternalMEHints` +
 # Verified on an RTX 4090, exit code 0, 120 frames. Behind NVDEC derive Vulkan
 # from CUDA (#296, ADR-0191).
 ffmpeg -init_hw_device cuda=cu:0 -init_hw_device vulkan=vk@cu -filter_hw_device vk \
-  -hwaccel cuda -hwaccel_device cu -hwaccel_output_format cuda -extra_hw_frames 1 -i in.mkv \
+  -hwaccel cuda -hwaccel_device cu -hwaccel_output_format cuda -extra_hw_frames 2 -i in.mkv \
   -vf "hwupload,pelorus_mc_vulkan=bsize=16:search=24,hwupload=derive_device=cuda" \
   -c:v hevc_nvenc -preset p5 -cq 28 -pelorus_me_hints 1 out.mkv
 ```

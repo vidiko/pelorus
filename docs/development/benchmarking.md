@@ -209,7 +209,7 @@ scoring against the noisy source itself**:
 
 The four-arm reference run on a noisy clip (`hevc_nvenc`, 4 CQ points: 22, 26, 30, 34) is executed with:
 
-```bash
+```text
 python3 -I scripts/bench/run-bench.py \
   --ffmpeg /tmp/pel-ff-run/ffmpeg \
   --vmaf vmaf \

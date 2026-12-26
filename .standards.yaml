@@ -18,6 +18,9 @@ facets:
 overrides:
   branch_protection:
     review_mode: single_maintainer
+    # The audit then requires only checks whose workflow has the merge_group trigger,
+    # so a required check that loses the trigger no longer matches the ruleset file.
+    merge_queue: true
     # Declared at its live value; the forge default is the stricter one.
     require_extra_approval_for_unattributed_changes: true
 register:

@@ -69,7 +69,7 @@ frame 0 only without `pelorus_scenecut`:
 
 ```bash
 ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk \
-       -hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan -extra_hw_frames 1 \
+       -hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan -extra_hw_frames 2 \
        -i input.mkv \
        -vf "pelorus_mc_vulkan=meta=1,pelorus_scenecut" \
        -force_key_frames source \

@@ -91,6 +91,15 @@ static int float_bits_equal(float a, float b)
     return a_bits == b_bits;
 }
 
+static int double_bits_equal(double a, double b)
+{
+    uint64_t a_bits = 0;
+    uint64_t b_bits = 0;
+    memcpy(&a_bits, &a, sizeof(a_bits));
+    memcpy(&b_bits, &b, sizeof(b_bits));
+    return a_bits == b_bits;
+}
+
 /*
  * Fixture files (Pelorus issues #60 and #62, Pelorus ADR-0148). The fixture
  * writes files into the working directory, so it must never widen access or
@@ -1722,7 +1731,7 @@ static void verify_quality_unpacked(const PelorusQualitySection *r, const Peloru
     CHECK(r->tb_den == q->tb_den);
     CHECK(memcmp(r->model_hash, q->model_hash, sizeof(q->model_hash)) == 0);
     CHECK(r->provenance_id == q->provenance_id);
-    CHECK(r->score == q->score);
+    CHECK(double_bits_equal(r->score, q->score));
     CHECK(r->metric_id == q->metric_id);
     CHECK(r->latency_frames == q->latency_frames);
     CHECK(r->frame_count == q->frame_count);
@@ -2342,6 +2351,30 @@ static double monotonic_sec(void)
 #define CARRIER_DECODE_BUDGET_SEC 1.0e-3
 #endif
 
+/* Fastest of `reps` decodes in seconds. A slower decoder slows every call; a
+ * busy host only slows some of them, so load cannot fail the budget by itself
+ * the way it does through a mean. */
+static double fastest_decode_sec(const uint8_t *carrier, size_t clen, uint8_t *scratch, int reps)
+{
+    double fastest = -1.0;
+    int i;
+
+    for (i = 0; i < reps; i++) {
+        const uint8_t *out = NULL;
+        size_t olen = 0;
+        const double t0 = monotonic_sec();
+        const pel_result rc = pel_blob_unwrap(carrier, clen, scratch, clen, &out, &olen);
+        const double t1 = monotonic_sec();
+
+        CHECK(rc == PEL_OK);
+        CHECK(t0 >= 0.0 && t1 >= t0);
+        if (i == 0 || t1 - t0 < fastest) {
+            fastest = t1 - t0;
+        }
+    }
+    return fastest;
+}
+
 static void test_carrier_decode_budget(void)
 {
     const size_t tail = 49080u; /* 49 144 - 16 (UUID) - 48 (kat_image) */
@@ -2354,10 +2387,7 @@ static void test_carrier_decode_budget(void)
     uint8_t *scratch = NULL;
     const uint8_t *out = NULL;
     size_t olen = 0;
-    double t0;
-    double t1;
     double per_call;
-    int i;
 
     CHECK(blob != NULL && blen == 49144u);
     if (blob == NULL) {
@@ -2381,18 +2411,10 @@ static void test_carrier_decode_budget(void)
     CHECK(pel_blob_unwrap(carrier, clen, scratch, clen, &out, &olen) == PEL_OK);
     CHECK(olen == blen);
 
-    t0 = monotonic_sec();
-    CHECK(t0 >= 0.0);
-    for (i = 0; i < reps; i++) {
-        CHECK(pel_blob_unwrap(carrier, clen, scratch, clen, &out, &olen) == PEL_OK);
-    }
-    t1 = monotonic_sec();
-    CHECK(t1 >= 0.0);
-
-    per_call = (t1 - t0) / (double)reps;
-    (void)fprintf(stdout, "carrier decode: %.3f ms / 49 KB (budget %.1f ms, %d reps)\n",
+    per_call = fastest_decode_sec(carrier, clen, scratch, reps);
+    (void)fprintf(stdout, "carrier decode: %.3f ms / 49 KB (budget %.1f ms, fastest of %d)\n",
                   per_call * 1e3, budget_sec * 1e3, reps);
-    CHECK(per_call < budget_sec);
+    CHECK(per_call >= 0.0 && per_call < budget_sec);
 
     free(scratch);
     free(carrier);

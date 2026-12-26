@@ -83,11 +83,11 @@ The vendor kits (`nvidia`, `intel`) remain amd64 only because they rely on vendo
 
 ## One-time setup (maintainer)
 
-1. Make the package `ghcr.io/vmafx/pelorus` public after the first publish.
+1. Make the package `ghcr.io/vidiko/pelorus` public after the first publish.
    GHCR creates a package on its first push, private, and its visibility
    cannot be changed through the API. The first dispatch therefore runs every
    step, then fails its last step, the anonymous pull of both digests. In the
-   package settings, link it to `VMAFx/pelorus`, change its visibility to
+   package settings, link it to `vidiko/pelorus`, change its visibility to
    public, and run the workflow again.
 2. Create the GitHub environment `tester-publish`: deployment branches limited
    to the default branch, the maintainer as required reviewer.
@@ -97,7 +97,7 @@ The vendor kits (`nvidia`, `intel`) remain amd64 only because they rely on vendo
 ## Publish
 
 ```bash
-gh workflow run tester-publish.yml -R VMAFx/pelorus --ref master
+gh workflow run tester-publish.yml -R vidiko/pelorus --ref master
 # optional input: --field ref=<commit, branch or tag reachable from master>
 ```
 
@@ -222,18 +222,24 @@ rejects the same flags in the workflow, the Containerfile and `build-ffmpeg.sh`.
 ## Verify an image
 
 ```bash
-IMAGE=ghcr.io/vmafx/pelorus
+IMAGE=ghcr.io/vidiko/pelorus
 DIGEST=$(docker buildx imagetools inspect "$IMAGE:tester-YYYYMMDD-SHA8" --format '{{json .Manifest}}' | jq -r .digest)
 cosign verify \
-  --certificate-identity-regexp '^https://github\.com/VMAFx/pelorus/\.github/workflows/tester-publish\.yml@' \
+  --certificate-identity-regexp '^https://github\.com/vidiko/pelorus/\.github/workflows/tester-publish\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   "$IMAGE@$DIGEST"
-gh attestation verify "oci://$IMAGE@$DIGEST" -R VMAFx/pelorus \
-  --signer-workflow VMAFx/pelorus/.github/workflows/tester-publish.yml
-gh attestation verify "oci://$IMAGE@$DIGEST" -R VMAFx/pelorus \
-  --signer-workflow VMAFx/pelorus/.github/workflows/tester-publish.yml \
+gh attestation verify "oci://$IMAGE@$DIGEST" --owner vidiko \
+  --signer-workflow vidiko/pelorus/.github/workflows/tester-publish.yml
+gh attestation verify "oci://$IMAGE@$DIGEST" --owner vidiko \
+  --signer-workflow vidiko/pelorus/.github/workflows/tester-publish.yml \
   --predicate-type https://spdx.dev/Document/v2.3
 ```
+
+An image keeps the owner that published it. For one published before the
+repository moved from `VMAFx` to `vidiko` (tags up to `20261017`), use
+`ghcr.io/vmafx/pelorus` as `IMAGE` and `VMAFx` in place of `vidiko` everywhere
+else in these commands. Keep `--owner`: GitHub answers 404 for `-R` on
+attestations made before the move.
 
 The third command checks the SBOM attestation (SPDX 2.3). The `-source` image
 has the first two checks against its own digest and carries no SBOM

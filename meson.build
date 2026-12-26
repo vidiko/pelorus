@@ -94,6 +94,13 @@ test('codeql-workflow',
      workdir: meson.project_source_root(),
      suite: 'fast')
 
+# Issue #672: a job uses a local action only after it checked the source out.
+test('local-action-order',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'check-local-action-order.py', '--self-test'],
+     workdir: meson.project_source_root(),
+     suite: 'fast')
+
 # Issue #502: interop ABI minor bump guard and consistency check across sites.
 test('bump-abi-check',
      python_prog,
@@ -134,6 +141,13 @@ test('release-tag-rules',
 test('candidate-legs',
      python_prog,
      args: ['-I', meson.project_source_root() / 'scripts' / 'release' / 'check-candidate-legs.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     suite: 'fast')
+# ADR-0266: a release tag is signed and names the declared tagger.
+test('release-tag-identity',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'release' / 'check-tag-identity.py',
             '--self-test'],
      workdir: meson.project_source_root(),
      suite: 'fast')
@@ -866,6 +880,22 @@ test('python-argv-self-test',
      timeout: 60,
      suite: 'fast')
 
+# A workflow that runs on every pull request also needs the merge_group trigger.
+test('merge-group-triggers',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'check-merge-group-triggers.py'],
+     workdir: meson.project_source_root(),
+     timeout: 60,
+     suite: 'fast')
+
+test('merge-group-triggers-self-test',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'check-merge-group-triggers.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     timeout: 60,
+     suite: 'fast')
+
 # Every tracked file outside docs/ and an explicit allow-list must avoid hardcoded
 # upstream repository and container registry name literals (#499).
 # The tree scan lists files with git, which Windows CI does not guarantee on PATH.
@@ -1202,6 +1232,14 @@ test('mc-predictor-ab-self-test',
 test('mc-denoise-handoff-ab-self-test',
      python_prog,
      args: ['-I', meson.project_source_root() / 'ffmpeg-patches' / 'test' / 'mc-denoise-handoff-ab.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     suite: 'fast')
+
+# Deferred motion readback (ADR-0262). Only the canned logs run here.
+test('mc-readback-ab-self-test',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'ffmpeg-patches' / 'test' / 'mc-readback-ab.py',
             '--self-test'],
      workdir: meson.project_source_root(),
      suite: 'fast')

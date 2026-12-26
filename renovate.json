@@ -91,6 +91,13 @@
       "groupName": "python lint tools"
     },
     {
+      "description": "Documentation site generator (ADR-0267): one pull request bumps the whole hashed lock",
+      "matchFileNames": [
+        ".config/docs/requirements.txt"
+      ],
+      "groupName": "documentation site"
+    },
+    {
       "description": "praetor-managed files: praetorctl adopt ships their updates and praetorctl audit locks them byte for byte",
       "matchFileNames": [
         ".github/workflows/praetor-docs.yml",

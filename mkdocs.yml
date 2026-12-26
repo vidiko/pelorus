@@ -1,0 +1,169 @@
+# Copyright 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Documentation site (ADR-0267). Build it with:
+#   python3 -m venv .cache/docs-venv
+#   .cache/docs-venv/bin/pip install --require-hashes -r .config/docs/requirements.txt
+#   .cache/docs-venv/bin/mkdocs build --strict
+site_name: Pelorus
+site_url: https://vidiko.github.io/pelorus/
+site_description: GPU video filters for FFmpeg that clean up a picture before a hardware encoder sees it.
+repo_url: https://github.com/vidiko/pelorus
+repo_name: vidiko/pelorus
+edit_uri: edit/master/docs/
+copyright: >-
+  Copyright 2026 Lusoris. EUPL-1.2; the FFmpeg patches are LGPL-2.1-or-later.
+  <a href="https://vidiko.github.io/pelorus/licensing/">Licensing</a>
+
+docs_dir: docs
+site_dir: build-docs/site
+
+# Figure specs, agent plans and the ADR form are not pages.
+exclude_docs: |
+  /figures/
+  /superpowers/
+  /adr/0000-template.md
+
+theme:
+  name: material
+  # Colours and fonts come from docs/stylesheets/site.css. `font: false` keeps
+  # Material from loading Google Fonts.
+  font: false
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+    - toc.follow
+  icon:
+    repo: fontawesome/brands/github
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  # Heading anchors as GitHub makes them, so one link works in both places.
+  - toc:
+      permalink: true
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight:
+      anchor_linenums: true
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.tasklist:
+      custom_checkbox: true
+  # scripts/docs/site_hook.py turns the marked formulas into MathML.
+  - pymdownx.arithmatex:
+      generic: true
+
+# `mkdocs build --strict` fails on every category set to warn. ADRs and research
+# digests are reached from the ADR index and from the pages that cite them.
+validation:
+  nav:
+    omitted_files: info
+    not_found: warn
+    absolute_links: warn
+  links:
+    not_found: warn
+    anchors: warn
+    absolute_links: warn
+    unrecognized_links: warn
+
+hooks:
+  - tools/figures/mkdocs_hook.py
+  - scripts/docs/site_hook.py
+
+extra_css:
+  - stylesheets/site.css
+
+nav:
+  - Home: index.md
+  - Start: getting-started.md
+  - Guide:
+      - Zero-copy FFmpeg pipeline: usage/ffmpeg.md
+      - Anime tune: usage/anime.md
+      - Quality loop with vmafx: usage/quality-loop.md
+      - Film grain in HEVC: usage/grain-fgs-bsf.md
+      - Backends:
+          - Vulkan: backends/vulkan.md
+          - DRM modifiers: backends/vulkan-drm-modifiers.md
+          - QSV region steering: backends/qsv-roi.md
+          - libaom region steering: backends/libaom-roi.md
+      - Test your hardware:
+          - Hardware we need: usage/hardware-we-need.md
+          - Tester kit: usage/tester.md
+  - Filters:
+      - Deband: metrics/deband.md
+      - Denoise: metrics/denoise.md
+      - Motion compensation: metrics/mc.md
+      - Dehalo: metrics/dehalo.md
+      - Anti-aliasing: metrics/aa.md
+      - Deblock: metrics/deblock.md
+      - Border repair: metrics/borderfix.md
+      - Analyze: metrics/analyze.md
+      - Grain estimate: metrics/grain_estimate.md
+      - Scene cut: metrics/scenecut.md
+      - Measuring:
+          - Grain scoring: metrics/grain-scoring.md
+          - QP feedback: metrics/qp-feedback.md
+          - Encoder telemetry: metrics/encoder-telemetry.md
+  - Reference:
+      - Architecture: architecture/overview.md
+      - Filter options: api/control-plane.md
+      - Interop ABI: api/interop-abi.md
+      - Quality window: api/quality-window.md
+      - Encode record: api/encode-record.md
+      - Encoder telemetry: api/encoder-telemetry.md
+      - Grain conversion: api/grain-convert.md
+      - Grain tables: api/grain-table.md
+      - Vulkan export contract: api/vulkan-export-contract.md
+      - VMAFx mirror contract: api/mirror-contract.md
+      - Licensing: licensing.md
+      - Sources: references.md
+  - Status:
+      - Status: status.md
+      - Roadmap: roadmap.md
+      - Benchmark results: development/bench-results.md
+      - Hardware reports: hardware-reports/index.md
+  - Development:
+      - Build: development/build.md
+      - Principles: principles.md
+      - Benchmarking: development/benchmarking.md
+      - Grain ladder: development/grain-ladder.md
+      - FFmpeg patch invariants: development/ffmpeg-patch-invariants.md
+      - Rebase notes: rebase-notes.md
+      - Tester kit internals: development/tester.md
+      - Tester images: development/tester-image.md
+      - Releases: development/release.md
+      - Agent reference: development/agent-reference.md
+      - Decision records: adr/README.md

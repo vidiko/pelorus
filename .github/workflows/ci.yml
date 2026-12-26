@@ -5,6 +5,8 @@ on:
     branches: [master]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
   # The Release workflow calls this file so a tag publishes only after the
   # full CI matrix (FFmpeg stack, sanitizers, Windows, docs) is green.
   workflow_call:
@@ -64,7 +66,8 @@ jobs:
           ")
           "$FLOOR_PYTHON" -m venv "$RUNNER_TEMP/meson-floor"
           "$RUNNER_TEMP/meson-floor/bin/pip" install "meson==$floor" "ninja==1.13.2"
-          "$RUNNER_TEMP/meson-floor/bin/meson" --version | grep -Fxq "$floor"
+          installed=$("$RUNNER_TEMP/meson-floor/bin/meson" --version)
+          [ "$installed" = "$floor" ]
           "$RUNNER_TEMP/meson-floor/bin/ninja" --version
           export NINJA="$RUNNER_TEMP/meson-floor/bin/ninja"
           "$RUNNER_TEMP/meson-floor/bin/meson" setup --werror build-floor
@@ -211,7 +214,16 @@ jobs:
     steps:
       - name: Stop on a draft pull request
         if: github.event.pull_request.draft == true
-        uses: ./.github/actions/draft-gate
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event.pull_request.draft != true
         with:
@@ -338,7 +350,16 @@ jobs:
     steps:
       - name: Stop on a draft pull request
         if: github.event.pull_request.draft == true
-        uses: ./.github/actions/draft-gate
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event.pull_request.draft != true
         with:
@@ -681,17 +702,17 @@ jobs:
           scripts/check-python-lint.sh
       # ADR-0258: refuse new cppcheck findings and changed Python format drift.
       - name: Install cppcheck
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cppcheck
       - name: Changed-code lint (cppcheck delta, ruff format on changed lines)
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
-          BASE_REF: ${{ github.base_ref }}
+          DIFF_BASE: ${{ github.event.merge_group.base_sha || format('origin/{0}', github.base_ref) }}
         run: |
           python3 -I scripts/check-changed-lint.py --cppcheck cppcheck --self-test
-          python3 -I scripts/check-changed-lint.py --cppcheck cppcheck --base "origin/${BASE_REF}"
+          python3 -I scripts/check-changed-lint.py --cppcheck cppcheck --base "${DIFF_BASE}"
       - name: Load build configuration
         uses: ./.github/actions/load-build-config
       - name: Changelog render owed at most 24 h
@@ -707,10 +728,10 @@ jobs:
         if: github.event_name == 'pull_request'
         run: python3 -I scripts/release/check-changelog-staleness.py --pull-request --max-age-hours 20
       - name: A changed CHANGELOG.md matches its fragments
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
-          BASE_REF: ${{ github.base_ref }}
-        run: if git diff --quiet "origin/${BASE_REF}...HEAD" -- CHANGELOG.md; then echo "CHANGELOG.md unchanged"; else bash scripts/release/concat-changelog-fragments.sh --check; fi
+          DIFF_BASE: ${{ github.event.merge_group.base_sha || format('origin/{0}', github.base_ref) }}
+        run: if git diff --quiet "${DIFF_BASE}...HEAD" -- CHANGELOG.md; then echo "CHANGELOG.md unchanged"; else bash scripts/release/concat-changelog-fragments.sh --check; fi
       - name: Co-change rules hold over the pull request
         if: github.event_name == 'pull_request'
         env:
@@ -718,6 +739,9 @@ jobs:
         run: |
           python3 -I scripts/check-cochange.py --self-test
           python3 -I scripts/check-cochange.py --require-base --base "origin/${BASE_REF}" --head HEAD
+      - name: Checks decided on the pull request
+        if: github.event_name == 'merge_group'
+        run: echo "The co-change rules (exemptions are commit trailers) and the 20 h render debt were decided on the pull request."
       - name: Every ADR has an index row
         run: |
           missing=0
@@ -730,10 +754,13 @@ jobs:
             }
           done
           exit $missing
+      - name: The documentation site builds without a warning
+        run: make docs-site
       - name: Generated counts and ADR status match source
         run: |
           python3 -I scripts/docs/render-counts.py --self-test
           python3 -I scripts/docs/render-counts.py
+          python3 -I scripts/docs/site_hook.py --self-test
           python3 -I scripts/adr/check-status.py --self-test
           python3 -I scripts/adr/check-status.py
       - name: Recipes keep hardware encoders free of hwdownload
@@ -766,8 +793,10 @@ jobs:
         run: |
           "$PY310" --version
           "$PY310" -I scripts/check-codeql-workflow.py --self-test
+          "$PY310" -I scripts/check-local-action-order.py --self-test
           "$PY310" -I scripts/docs/render-counts.py --self-test
           "$PY310" -I scripts/check-python-argv.py --self-test
+          "$PY310" -I scripts/docs/site_hook.py --self-test
           "$PY310" -I scripts/adr/check-status.py --self-test
           "$PY310" -I scripts/check-doc-recipes.py --self-test
           "$PY310" -I scripts/check-ci-test-wiring.py --self-test

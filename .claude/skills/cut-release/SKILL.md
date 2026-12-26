@@ -7,7 +7,8 @@ description: Use when cutting a Pelorus release — verify the gate, bump the ve
 
 Releases are **tag-triggered**: pushing `vX.Y.Z` (or a candidate `vX.Y.Z-rc.N`,
 see below) runs `.github/workflows/release.yml`,
-which first runs the full CI workflow, then calls `.github/workflows/release-build.yml`.
+which first checks the tagger and the verification of the tag (ADR-0266), then runs the full CI workflow,
+then calls `.github/workflows/release-build.yml`.
 That reusable workflow asserts the tag equals the `meson.build` version, gates on
 build+tests, extracts notes from the `## [X.Y.Z]` changelog section (fails if missing or empty), packages the
 FFmpeg patch stack, writes an SPDX SBOM and `SHA256SUMS`, attests SLSA build
@@ -42,11 +43,16 @@ creates the GitHub release with five assets: `pelorus-ffmpeg-patches-vX.Y.Z.tar.
    only (defined by `VERSION_SITES` in `scripts/prepare-release.py`, compile-context
    projections, and `RELEASE_DOCS` in `scripts/release/check-changelog-staleness.py`;
    any other path fails pull request CI per ADR-0251).
-5. **Tag + push** (signed tag via pre-tag guard):
+5. **Tag + push** (signed tag via pre-tag guard). Check out the commit to tag
+   first: the hooks refuse to push a tag on any other commit.
 
    ```sh
-   bash scripts/release/tag-release.sh vX.Y.Z && git push origin vX.Y.Z
+   bash scripts/release/tag-release.sh --sha <full sha> vX.Y.Z --push
    ```
+
+   It refuses a tagger other than `scripts/release/release-tagger.json` and reads
+   the pushed tag back from the forge (ADR-0266). Read-back red: stop the release
+   run, do not move or delete the tag.
 
 6. Watch `gh run watch` for the release run; check `gh release view vX.Y.Z` lists
    the five assets, then verify them as `docs/development/build.md`
@@ -64,10 +70,13 @@ From 0.4.0 every minor goes through `vX.Y.Z-rc.N` first; the full procedure is
 - Changelog section `## [X.Y.Z-rc.N]`; the final `## [X.Y.Z]` lists the whole release.
 - Before tagging, dispatch `Tester publish` from the default branch at the
   release commit and wait for it to go green (the candidate gate reads that run).
-- The pre-tag guard (`bash scripts/release/tag-release.sh vX.Y.Z-rc.N`)
+- The pre-tag guard (`bash scripts/release/tag-release.sh --sha <full sha> vX.Y.Z-rc.N`)
   refuses the tag when its shape is wrong, when `rc.(N-1)` does not exist, or
   when a leg of `scripts/release/candidate-legs.json` is red. The release is a
   prerelease and never `latest`; check `gh release view vX.Y.Z-rc.N --json isPrerelease`.
+- From 0.4.0 on, the guard and the release build refuse the final `vX.Y.0`
+  until the newest candidate is a published prerelease; its tag alone does not
+  count.
 
 ## Rules
 

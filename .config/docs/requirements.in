@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+# Documentation site build (ADR-0267). The pins live only in requirements.txt,
+# the hashed lock that `make docs-site` installs and Renovate bumps.
+# Regenerate with the command in its header.
+latex2mathml
+mkdocs
+mkdocs-material

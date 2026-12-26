@@ -15,7 +15,7 @@ contexts, and this page says which fields to read. Decision record:
 Six filters write new frames into their own output pool: `deband`, `denoise`,
 `dehalo`, `aa`, `deblock`, `borderfix`. Each takes `tiling=optimal` (the
 default) or `tiling=drm`
-([ADR-0184](../adr/0184-vulkan-drm-modifier-pools.md)). `analyze`,
+([ADR-0184](../adr/0184-vulkan-drm-modifier-output-pools.md)). `analyze`,
 `grain_estimate` and `mc` pass their input frame through, so their output is
 in the upstream pool and this contract describes that pool only when it is
 one of the six.
@@ -88,7 +88,7 @@ external-image info for `OPAQUE_FD`, and it requires
 needs no repeat query: Pelorus lists only modifiers for which the driver
 accepts `DMA_BUF` export with the pool's real create flags
 (`pel_vk_pool_mod_image()` in `ffmpeg-patches/files/pelorus_vulkan_pool.h`,
-[ADR-0184](../adr/0184-vulkan-drm-modifier-pools.md)).
+[ADR-0184](../adr/0184-vulkan-drm-modifier-output-pools.md)).
 
 - Export info present: call `vkGetMemoryFdKHR` on each `AVVkFrame.mem[i]` with
   the handle type from the table above.

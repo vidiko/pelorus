@@ -246,7 +246,8 @@ def enumerate_devices(
 
 def chain(bsize: int | None) -> str:
     """Build the upload, optional mc, and download chain."""
-    mc = f",pelorus_mc_vulkan=bsize={bsize}" if bsize is not None else ""
+    # The recorded ratios include a synchronous readback after every search.
+    mc = f",pelorus_mc_vulkan=bsize={bsize}:async_depth=1" if bsize is not None else ""
     return f"format=yuv420p,hwupload{mc},hwdownload,format=yuv420p"
 
 
