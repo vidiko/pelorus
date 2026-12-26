@@ -6,38 +6,54 @@
 `parse_intermixed_args()` accepts it, but Python 3.10 to 3.12.3 (measured; not
 3.12.14, 3.13.15 or 3.14.10) read an option after `--` as an option:
 `-- --self-test` ran the self-test in place of a check of the file `--self-test`.
-
-Python 3.10, 3.11 and 3.12.3 drop a second `--` after another positional than the files
-(`VERSION -- --`): both methods lose it there, so a file named `--` is not checked.
+So each word after the first `--` gets a mark that no option starts with, and the
+parser takes the mark off again when it stores the word.
 """
 
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 import sys
+from typing import NoReturn
+
+# No word of a command line can hold this character.
+FILE_MARK = "\0"
 
 
-class Refused(Exception):
-    """A command line that parse_args() reports as a usage error."""
+def unmarked(convert: Callable[[str], object] | None) -> Callable[[str], object]:
+    """Return the `type` of a positional argument, for a word that can have the mark."""
+
+    def read(word: str) -> object:
+        """Take the mark off, then convert the word."""
+        word = word.removeprefix(FILE_MARK)
+        return word if convert is None else convert(word)
+
+    read.__name__ = getattr(convert, "__name__", "str")
+    return read
 
 
-def parse_or_none(
+def parse_marked(
     parser: argparse.ArgumentParser, words: list[str]
-) -> argparse.Namespace | None:
-    """Return what parse_args() reads, None in place of its usage error."""
+) -> argparse.Namespace:
+    """Parse words of which some have the mark; a usage error shows them without it."""
+    report = parser.error
+    files = [action for action in parser._actions if not action.option_strings]
+    types = [action.type for action in files]
 
-    def refuse(message: str) -> None:
-        """Raise in place of printing the usage and leaving the process."""
-        raise Refused(message)
+    def refuse(message: str) -> NoReturn:
+        """Report a usage error in the words that the user gave."""
+        report(message.replace(repr(FILE_MARK)[1:-1], "").replace(FILE_MARK, ""))
 
     setattr(parser, "error", refuse)
+    for action in files:
+        action.type = unmarked(action.type)
     try:
-        return parser.parse_args(words)
-    except (Refused, argparse.ArgumentError):
-        return None
+        return parser.parse_intermixed_args(words)
     finally:
         delattr(parser, "error")
+        for action, convert in zip(files, types):
+            action.type = convert
 
 
 def parse_mixed_args(
@@ -45,15 +61,11 @@ def parse_mixed_args(
 ) -> argparse.Namespace:
     """Parse argv (default: the process arguments) with options and files in any order.
 
-    When a word after `--` looks like an option, parse_args() reads the line first,
-    because it keeps that word a file everywhere. It refuses a line with `FILE --opt`
-    before the `--` on some versions; parse_intermixed_args() reads that one right.
+    Every word after the first `--` is a file, also when it looks like an option.
     """
     words = list(sys.argv[1:]) if argv is None else list(argv)
-    after = words[words.index("--") + 1 :] if "--" in words else []
-    marks = ("--", *parser.prefix_chars)
-    if any(word.startswith(marks) for word in after):
-        found = parse_or_none(parser, words)
-        if found is not None:
-            return found
-    return parser.parse_intermixed_args(words)
+    if "--" not in words:
+        return parser.parse_intermixed_args(words)
+    after = words.index("--") + 1
+    marked = [FILE_MARK + word for word in words[after:]]
+    return parse_marked(parser, words[:after] + marked)

@@ -67,7 +67,9 @@ YAML_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "n": "\n", "t": "\t"}
 BLOCK_HEADER_RE = re.compile(r"^[|>][+-]?$")
 # A `}}` inside a string does not end the expression.
 EXPR_BODY_RE = re.compile(r"((?:'[^']*'|(?!\}\})[^'])*)\}\}")
-DIRECTORY_RE = re.compile(r"(?:^|[\s{,])[\"']?working-directory[\"']?:\s+([^,}]+)")
+DIRECTORY_RE = re.compile(
+    r"(?:^|[\s{,])[\"']?working-directory[\"']?:\s+(\"[^\"]*\"|'[^']*'|[^,}]+)"
+)
 STEP_OUTPUT_RE = re.compile(
     r"\bsteps"
     r"(?:\.([A-Za-z_][A-Za-z0-9_-]*)"
@@ -1586,6 +1588,16 @@ WRITE_CASES: tuple[tuple[str, str, bool], ...] = (
     ("two_bodies_own", "cat <<E >&2 | cat <<F" + OUT + "w=1\nE\nv=1\nF\n", True),
     ("two_bodies_last", "cat <<E <<F" + OUT + "v=1\nE\nw=1\nF\n", False),
     ("shell_body_runs", "bash <<'E'" + OUT + "echo v=1\nE\n", True),
+    (
+        "printer_file_after_cd",
+        "python3 scripts/prints.py > t.out\ncd x\ncat t.out" + OUT,
+        False,
+    ),
+    (
+        "printer_file_from_cd",
+        "python3 scripts/prints.py > t.out\ncd x\ncat ../t.out" + OUT,
+        True,
+    ),
     ("script_after_cd", "cd scripts\npython3 scripts/writes.py\n", False),
     ("script_after_pushd", "pushd scripts\npython3 scripts/writes.py\n", False),
     ("script_before_cd", "python3 scripts/writes.py\ncd scripts\n", True),
@@ -1624,9 +1636,15 @@ DIRECTORY_CASES: tuple[tuple[str, str, str, str, str, bool], ...] = (
     ("job_before_workflow", "x", "scripts", "", "writes.py", True),
     ("step_before_job", "", "x", "scripts", "writes.py", True),
     ("none", "", "", "", "scripts/writes.py", True),
+    ("workflow_comma", '"a,b"', "", "", "writes.py", True),
+    ("job_comma", "", "'a,b'", "", "writes.py", True),
+    ("job_comma_misses", "", '"a,b"', "", "scripts/writes.py", False),
 )
 WRITE_CASE_SCRIPTS = {
     "scripts/writes.py": (
+        'import os\nopen(os.environ["GITHUB_OUTPUT"], "a").write("v=1\\n")\n'
+    ),
+    "a,b/writes.py": (
         'import os\nopen(os.environ["GITHUB_OUTPUT"], "a").write("v=1\\n")\n'
     ),
     "scripts/prints.py": 'print("v=1")\n',
@@ -2171,6 +2189,7 @@ def shell_failures() -> list[str]:
         root = pathlib.Path(tmp)
         (root / "scripts").mkdir()
         for rel, content in WRITE_CASE_SCRIPTS.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_text(content, encoding="utf-8")
         return [
             f"shell {script}: expected {want}"

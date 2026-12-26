@@ -35,6 +35,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import pathlib
+import posixpath
 import re
 
 from output_keys import LINE_START, has_key
@@ -53,6 +54,7 @@ STDIN_RE = re.compile(r"(?<![0-9<])<(?![<&(])[ \t]*")
 REDIRECT_RE = re.compile(r"(?:&|(?:(?<=\s)|^)\d+)?[<>]+[&|]?[ \t]*")
 WORD_RE = re.compile(r"(?:\"[^\"]*\"|'[^']*'|\\.|[^\s;|&<>()\"'\\])+")
 WORD_OR_BRACE_RE = re.compile(r"\(|" + WORD_RE.pattern)
+COUNT_RE = re.compile(r"\+?[0-9]+")  # as in `head -n 3` and `tail -n +2`
 PIPE_RE = re.compile(r"(?<!>)\|&?")
 ASSIGN_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 OUTPUT_ALIAS_RE = re.compile(
@@ -132,6 +134,8 @@ class Command:
     bodies: list[Body] = field(default_factory=list)
     # Where the text after the last `case` pattern starts.
     pattern_end: int = 0
+    # For one stage: where it starts in its statement.
+    offset: int = 0
 
 
 @dataclass
@@ -144,11 +148,13 @@ class Writer:
 
 @dataclass
 class Block:
-    """A block: its first and last statement, and the text after its closing word."""
+    """A block: its first and last statement, and the text after it."""
 
     start: int
     end: int
     tail: Command
+    # True for `( )` and in a pipeline: a `cd` inside ends with the block.
+    subshell: bool = False
 
 
 def _close_or_open(ch: str, top: str, stack: list[str]) -> None:
@@ -217,9 +223,8 @@ def _read_bodies(text: str, i: int, bodies: list[Body]) -> int:
     return i
 
 
-def _is_shift(text: str, i: int) -> bool:
-    """True when `<<` at text[i] is the operator of `(( ))`."""
-    line = text[text.rfind("\n", 0, i) + 1 : i]
+def _is_shift(line: str) -> bool:
+    """True when `<<` after LINE, without its quoted text, is the operator of `(( ))`."""
     return line.rfind("((") > line.rfind("))")
 
 
@@ -231,6 +236,8 @@ class Splitter:
         self.text = text
         self.at = 0
         self.stack: list[str] = []
+        # The current line up to here, with its quoted characters masked.
+        self.line = ""
         self.current = Command("", "")
         self.commands: list[Command] = []
         # The here-documents that start after the current line.
@@ -250,6 +257,8 @@ class Splitter:
             return
         quoted = bool(self.stack)
         size = _quote_step(text, i, self.stack)
+        plain = (code and text[i] != "\\") or text.startswith("$(", i)
+        self.line += text[i : i + size] if plain else MASK * size
         masked = quoted or bool(self.stack) or size > 1
         self._add(text[i : i + size], masked=masked)
 
@@ -276,11 +285,7 @@ class Splitter:
     def _heredoc(self) -> bool:
         """Read `<<WORD`; the text of one inside `$( )` belongs to no statement."""
         match = HEREDOC_RE.match(self.text, self.at)
-        if (
-            not match
-            or self.current.text.endswith("<")
-            or _is_shift(self.text, self.at)
-        ):
+        if not match or self.current.text.endswith("<") or _is_shift(self.line):
             return False
         dash, single, double, plain = match.groups()
         literal = plain is None or match.group(0)[-len(plain) - 1] == "\\"
@@ -297,6 +302,7 @@ class Splitter:
         """Read a line end and the here-documents after it; `|` continues a pipeline."""
         if self.text[self.at] != "\n":
             return False
+        self.line = ""
         self.at = _read_bodies(self.text, self.at + 1, self.waiting)
         self.waiting = []
         if self.stack or self.current.flat.rstrip().endswith(("|", "|&")):
@@ -355,7 +361,8 @@ def stage_parts(command: Command) -> list[Command]:
     for end, after in [*ends, (len(command.flat), 0)]:
         flat = command.flat[start:end]
         bodies = command.bodies[used : used + flat.count(BODY_MARK)]
-        parts.append(Command(command.text[start:end], flat, bodies=bodies))
+        text = command.text[start:end]
+        parts.append(Command(text, flat, bodies=bodies, offset=start))
         used += len(bodies)
         start = after
     return parts
@@ -485,7 +492,7 @@ def find_blocks(commands: list[Command]) -> list[Block]:
     ends a `case` pattern, which is recorded in its statement.
     """
     blocks: list[Block] = []
-    stack: list[tuple[str, int]] = []
+    stack: list[tuple[str, int, bool]] = []
     for index, command in enumerate(commands):
         at_command = True
         is_function = command.flat.split()[:1] == ["function"]
@@ -495,9 +502,12 @@ def find_blocks(commands: list[Command]) -> list[Block]:
             if keyword and stack and stack[-1][0] in BLOCK_OPENERS.get(word, ()):
                 rest = slice(match.end(), None)
                 tail = Command(command.text[rest], command.flat[rest])
-                blocks.append(Block(stack.pop()[1], index, tail))
+                _, first, apart = stack.pop()
+                apart = apart or len(stage_parts(tail)) > 1
+                blocks.append(Block(first, index, tail, apart))
             elif keyword and word in OPENERS:
-                stack.append((word, index))
+                piped = command.flat[: match.start()].rstrip(" \t\n&").endswith("|")
+                stack.append((word, index, word == "(" or piped))
             elif word == ")" and stack and stack[-1][0] == "case":
                 command.pattern_end = match.end()
             at_command = stays_at_command(word, at_command)
@@ -551,7 +561,7 @@ def passes_input(stage: Command) -> bool:
     """True when a stage prints what it reads, and names no file to read instead."""
     word = command_word(stage)
     arguments = file_arguments(stage, word)
-    names = [item for item in arguments if not item.isdecimal()]
+    names = [item for item in arguments if not COUNT_RE.fullmatch(item)]
     return word in PASSERS and len(names) <= PASSERS[word]
 
 
@@ -589,21 +599,126 @@ def reaching_stages(command: Command, last: int | None = None) -> list[Command]:
     return stages[max(cuts, default=-1) + 1 : end + 1]
 
 
+def is_fixed(path: str, bindings: dict[str, list[str]]) -> bool:
+    """True when a path does not depend on the directory the shell is in.
+
+    A path that starts with a variable is fixed unless the script gives the
+    variable a relative path: `$RUNNER_TEMP/f` and `f=$(mktemp)` are absolute.
+    """
+    variable = re.match(r"\$(\w+)", path)
+    values = bindings.get(variable.group(1), []) if variable else [path]
+    return all(value.startswith(("/", "~", "$", "`")) for value in values)
+
+
+def path_bindings(commands: list[Command]) -> dict[str, list[str]]:
+    """Collect every value that the script gives a variable, for `is_fixed`."""
+    bindings: dict[str, list[str]] = {}
+    for stage in [stage for command in commands for stage in stage_parts(command)]:
+        for word in split_assignments(stage)[0]:
+            name, _, value = normal_word(word).partition("=")
+            bindings.setdefault(name, []).append(value)
+    return bindings
+
+
+def tidy_path(path: str) -> str:
+    """Remove `.` and `..` from a path, but no `..` directly after a variable."""
+    if not path.startswith(("$", "~", "`")):
+        return posixpath.normpath(path)
+    head, _, rest = path.partition("/")
+    return f"{head}/{posixpath.normpath(rest)}" if rest else head
+
+
+def next_folders(
+    stage: Command, stack: list[str], index: int, bindings: dict[str, list[str]]
+) -> list[str]:
+    """Return the directory stack after one stage of statement INDEX.
+
+    The last entry is the current directory.
+    """
+    word, *arguments = stage_words(stage) or [""]
+    if word not in ("cd", "pushd", "popd"):
+        return stack
+    if word == "popd" and len(stack) > 1 and not arguments:
+        return stack[:-1]
+    path = normal_word(arguments[-1]) if arguments else ""
+    if path.startswith(("-", "+")) or not path:
+        folder = f"$ {index}"  # Not known: a name that no script can use.
+    elif is_fixed(path, bindings):
+        folder = path
+    else:
+        folder = posixpath.join(stack[-1], path)
+    return [*(stack if word == "pushd" else stack[:-1]), folder]
+
+
+class Folders:
+    """The directory that each statement of a script runs in."""
+
+    def __init__(self, commands: list[Command]) -> None:
+        """Follow `cd`, `pushd` and `popd`; a subshell ends where it began.
+
+        "" is the directory of the step.
+        """
+        self.bindings = path_bindings(commands)
+        self.stacks: list[list[str]] = []
+        # For each statement: where a subshell ends in it, and its first statement.
+        self.ends: dict[int, list[tuple[int, int]]] = {}
+        for block in find_blocks(commands):
+            if block.subshell:
+                at = len(commands[block.end].flat) - len(block.tail.flat)
+                self.ends.setdefault(block.end, []).append((at, block.start))
+        stack = [""]
+        for index, command in enumerate(commands):
+            self.stacks.append(stack)
+            if index in self.ends:
+                stack = self.stacks[self.ends[index][-1][1]]
+            else:
+                last = stage_parts(command)[-1]
+                stack = next_folders(last, stack, index, self.bindings)
+
+    def full(self, path: str, index: int, offset: int = 0) -> str:
+        """Return the file that PATH names at character OFFSET of statement INDEX."""
+        if is_fixed(path, self.bindings):
+            return tidy_path(path)
+        ended = [start for at, start in self.ends.get(index, []) if at <= offset]
+        folder = self.stacks[(ended or [index])[-1]][-1]
+        return tidy_path(posixpath.join(folder, path))
+
+    def written(self, stage: Command, index: int) -> set[str]:
+        """Return the files that a stage of statement INDEX sends its output to."""
+        files = {
+            self.full(path, index, stage.offset)
+            for path in file_arguments(stage, "tee")
+        }
+        redirect = STDOUT_RE.search(stage.flat)
+        target = stdout_redirect(stage)
+        if redirect and target:
+            files.add(self.full(target, index, stage.offset + redirect.start()))
+        return files
+
+
 def writers_to(commands: list[Command], limits: dict[str, int]) -> list[Writer]:
     """Return the writers of each file in limits above its statement number."""
+    folders = Folders(commands)
     found: list[Writer] = []
     for index, command in enumerate(commands):
         names = {name for name, limit in limits.items() if index < limit}
         reach = [
             i
             for i, stage in enumerate(stage_parts(command))
-            if names & set(stdout_targets(stage))
+            if names & folders.written(stage, index)
         ]
         found.extend(Writer(index, reaching_stages(command, i)) for i in reach)
     blocks = find_blocks(commands)
     for position, block in enumerate(blocks):
         names = {name for name, limit in limits.items() if block.end < limit}
-        if names and block_reaches(block, names):
+        # A redirect of a block opens its file before the block can run `cd`.
+        targets = {
+            path
+            for stage in stage_parts(block.tail)
+            for path in stdout_targets(stage)
+            if folders.full(path, block.start) in names
+        }
+        if targets and block_reaches(block, targets):
             found.extend(block_writers(commands, block, blocks[:position]))
     return found
 
@@ -611,11 +726,13 @@ def writers_to(commands: list[Command], limits: dict[str, int]) -> list[Writer]:
 def output_writers(commands: list[Command]) -> list[Writer]:
     """Return every statement whose text reaches GITHUB_OUTPUT, copies included."""
     names = output_names(commands)
+    folders = Folders(commands)
     found = writers_to(commands, dict.fromkeys(names, len(commands)))
     copied: dict[str, int] = {}
     for writer in found:
         for stage in writer.stages:
-            for name in copied_files(stage) - names:
+            for path in copied_files(stage) - names:
+                name = folders.full(path, writer.index, stage.offset)
                 copied[name] = max(copied.get(name, 0), writer.index)
     return found + writers_to(commands, copied)
 

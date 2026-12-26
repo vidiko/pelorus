@@ -649,7 +649,8 @@ produces no output (pull request 513). The fast-suite test `step-outputs`
   as in the Actions runner;
 - a referenced local `uses: ./path` action must declare `<name>` in its
   `outputs:`. The path starts at the repository root. A path with no `action.yml`
-  in this checkout, such as one in a second checkout, is reported as not verified.
+  or `action.yaml` in this checkout, such as one in a second checkout, is reported
+  as not verified.
   Remote `uses:` actions are skipped because their metadata lives outside the
   repository.
 
@@ -660,7 +661,9 @@ a line with no blank before it. Only `cat`, `tee`, `sort`, `uniq`, `head`, `tail
 worked out. In Python (`scripts/python_output_writes.py`) the check starts at each
 `write`, `writelines`, `write_text` and `print` that reaches the output file and
 follows the text back to its strings. A `name=` string that never reaches such a
-call does not count.
+call does not count. `strip()`, `lstrip()` and `dedent()` take their blanks off
+before the check looks for the name. A `strip()` that can take a letter, digit or `=`
+off is not followed.
 
 The check reads text and runs nothing: a write that can never execute still counts.
 So does text in a file that a later `>` overwrites before the step copies the file.
@@ -678,7 +681,10 @@ Script paths start in the step's `working-directory`, or in the one from
 `defaults.run`. From the first `cd` or `pushd` on, or when that directory is an
 expression or an absolute path, a script the step runs is not read. The finding then
 names the script and says that its working directory is not known. A script that runs
-before the first `cd` is read.
+before the first `cd` is read. A file that the step writes and then copies must be the
+same file at both places: after `cd sub`, `t.out` is another file and `../t.out` is the
+same one. A path that starts with a variable counts as absolute unless the script gives
+the variable a relative path.
 Unrecognised YAML, an `if:` or `run:` over several lines without `|` or `>`, an
 expression over several lines, dynamic `steps[...]` forms and `steps` passed as
 a whole fail closed with `file:line`. So does a workflow, an action or a local

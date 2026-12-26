@@ -40,7 +40,9 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 from dataclasses import dataclass, field
+import io
 import pathlib
 import shutil
 import subprocess  # nosec B404 - fixed git argv, no shell, explicit deadline
@@ -1080,6 +1082,7 @@ def mixed_args_failures() -> list[str]:
         (["--", "a", "--opt"], False, ["a", "--opt"]),
         (["--opt", "--", "--opt"], True, ["--opt"]),
         (["a", "--opt", "--", "b"], True, ["a", "b"]),
+        (["a", "--opt", "b", "--", "--opt", "--"], True, ["a", "b", "--opt", "--"]),
         ([], False, []),
     )
     failures: list[str] = []
@@ -1094,11 +1097,35 @@ def mixed_args_failures() -> list[str]:
         got = parse_mixed_args(plus, ["--", word])
         if (got.opt, got.files) != (False, [word]):
             failures.append(f"parse_mixed_args with prefix '+', {word}: got {got}")
-    # Python 3.12 and newer read that line right either way, so check the method too.
-    with mock.patch.object(plus, "parse_intermixed_args") as intermixed:
-        parse_mixed_args(plus, ["--", "+opt"])
-    if intermixed.called:
-        failures.append("parse_mixed_args: '+opt' after -- needs parse_args")
+    return failures + marked_failures()
+
+
+def marked_failures() -> list[str]:
+    """Check how the shared helper keeps each word after `--` a file."""
+    parser = argparse.ArgumentParser(prog="p")
+    parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("size", type=int)
+    parser.add_argument("name", choices=["--self-test"])
+    failures: list[str] = []
+    got = parse_mixed_args(parser, ["--", "4", "--self-test"])
+    if (got.self_test, got.size, got.name) != (False, 4, "--self-test"):
+        failures.append(f"parse_mixed_args with a type and choices: got {got}")
+    # Python 3.12.14 and newer keep these words files, so check what they are given.
+    with mock.patch.object(parser, "parse_intermixed_args") as intermixed:
+        parse_mixed_args(parser, ["--", "--", "--self-test", "in.h"])
+    words = intermixed.call_args.args[0]
+    if words[0] != "--" or any(word.startswith("-") for word in words[1:]):
+        failures.append(f"parse_mixed_args: {words} has an option after --")
+    # Three files where two fit: a usage error in the words that the user gave.
+    errors = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(errors):
+            got = parse_mixed_args(parser, ["--", "4", "--self-test", "--self-test"])
+        failures.append(f"parse_mixed_args with a file too many: got {got}")
+    except SystemExit:
+        text = errors.getvalue()
+        if "arguments: --self-test\n" not in text or parser.error.__name__ != "error":
+            failures.append(f"parse_mixed_args with a file too many: printed {text!r}")
     return failures
 
 

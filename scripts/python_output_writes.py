@@ -29,6 +29,8 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable
 from dataclasses import dataclass
+import re
+import textwrap
 
 from output_keys import LINE_START, has_key
 
@@ -48,6 +50,10 @@ SAME_ARGUMENT = frozenset(
     "str list tuple set iter sorted reversed dedent Path fspath".split()
 )
 SAME_OBJECT = frozenset("strip lstrip rstrip encode lower upper format".split())
+STRIPS = frozenset({"strip", "lstrip", "rstrip"})
+# Calls that take blanks off the start of a line.
+UNINDENTS = frozenset({"strip", "lstrip", "dedent"})
+KEY_CHARACTER_RE = re.compile(r"[\w.<=-]")
 OPEN_MODULES = frozenset({"io", "codecs", "builtins"})
 OUTPUT_VARIABLE = "GITHUB_OUTPUT"
 # More steps or longer paths than this end the search: the output is reported.
@@ -337,6 +343,10 @@ def follow_call(program: Program, node: ast.Call, path: Path) -> list[Item]:
         found = [item for f in functions for item in program.results.get(f, [])]
         return [(value, (*inner, *path)) for value, inner in found]
     name = call_name(node)
+    if name in STRIPS and node.args:
+        characters = text_of(node.args[0])
+        if characters is None or KEY_CHARACTER_RE.search(characters):
+            return []  # it can take a part of the key away
     if name in SAME_OBJECT and isinstance(node.func, ast.Attribute):
         return [(node.func.value, path)]
     if name in SAME_ARGUMENT and len(node.args) == 1:
@@ -496,7 +506,8 @@ def opens_output(program: Program, node: ast.AST) -> bool:
 def is_stdout(program: Program, node: ast.AST) -> bool:
     """True for `sys.stdout`, and for a `stdout` that the file does not set."""
     if isinstance(node, ast.Attribute):
-        return node.attr == "stdout" and last_name(node.value) == "sys"
+        streams = ("stdout", "__stdout__")
+        return node.attr in streams and last_name(node.value) == "sys"
     named = isinstance(node, ast.Name) and node.id == "stdout"
     return named and not program.values_of(node)
 
@@ -559,12 +570,26 @@ def written_text(program: Program, node: ast.AST, *, redirected: bool) -> list[I
     return [(text, () if name == "write" else (EACH,))] if reaches else []
 
 
-def text_has_key(program: Program, node: ast.AST, name: str, *, later: bool) -> bool:
+def same_text(text: str) -> str:
+    """Return TEXT as it is."""
+    return text
+
+
+def text_has_key(
+    program: Program,
+    node: ast.AST,
+    name: str,
+    change: Callable[[str], str] = same_text,
+    *,
+    later: bool,
+) -> bool:
     """True when a line of one written text starts with the key NAME.
 
-    With LATER the first line does not count: it can stand after other text.
+    CHANGE is what a call such as `dedent()` does to the text. With LATER the
+    first line does not count: it can stand after other text.
     """
     text, parts, _ = line_text(node)
+    text = change(text)
     if later:
         text = text.partition("\n")[2]
     if "=" not in text and "<<" not in text:
@@ -574,6 +599,26 @@ def text_has_key(program: Program, node: ast.AST, name: str, *, later: bool) -> 
         values = [text_of(item) for item in sources(program, [(part, ())])]
         known[f"p{at}"] = [value for value in values if value is not None]
     return has_key(text, name, LINE_START, known)
+
+
+def unindented(
+    program: Program,
+    found: list[ast.AST],
+    step: Callable[[Program, ast.AST, Path], list[Item]],
+) -> list[tuple[ast.AST, Callable[[str], str]]]:
+    """Return the texts in FOUND that go through `strip`, `lstrip` or `dedent`.
+
+    Each comes with the function that takes its blanks off.
+    """
+    changed: list[tuple[ast.AST, Callable[[str], str]]] = []
+    for call in found:
+        name = call_name(call)
+        if name not in UNINDENTS:
+            continue
+        change = textwrap.dedent if name == "dedent" else str.lstrip
+        inner = sources(program, [(call, ())], step)
+        changed += [(node, change) for node in inner]
+    return changed
 
 
 def python_writes(source: str, name: str, *, redirected: bool) -> bool:
@@ -590,9 +635,13 @@ def python_writes(source: str, name: str, *, redirected: bool) -> bool:
         for node in program.nodes
         for item in written_text(program, node, redirected=redirected)
     ]
-    return any(
-        text_has_key(program, node, name, later=later)
-        for later, step in ((False, follow_text), (True, follow_later_lines))
-        for node in sources(program, start, step)
-        if is_joined(node) or text_of(node) is not None
-    )
+    for later, step in ((False, follow_text), (True, follow_later_lines)):
+        found = sources(program, start, step)
+        plain = [(node, same_text) for node in found]
+        if any(
+            text_has_key(program, node, name, change, later=later)
+            for node, change in [*plain, *unindented(program, found, step)]
+            if is_joined(node) or text_of(node) is not None
+        ):
+            return True
+    return False
