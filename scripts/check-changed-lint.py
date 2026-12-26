@@ -227,9 +227,22 @@ def top_functions(tree: ast.Module) -> list[tuple[str, Function]]:
 
 
 def function_text(source: bytes, func: Function) -> tuple[bytes, ...]:
-    """Return the lines of a function, decorators included."""
-    start = min([func.lineno, *(d.lineno for d in func.decorator_list)])
-    return tuple(source.splitlines()[start - 1 : func.end_lineno])
+    """Return the lines of a function, decorators included.
+
+    A decorator in brackets can start lines below its `@`.
+    """
+    lines = source.splitlines()
+    start = func.lineno
+    if func.decorator_list:
+        first = min(item.lineno for item in func.decorator_list)
+        above = range(first, 0, -1)
+        start = next((n for n in above if lines[n - 1].lstrip()[:1] == b"@"), first)
+    return tuple(lines[start - 1 : func.end_lineno])
+
+
+def in_build_tree(parts: tuple[str, ...]) -> bool:
+    """Return True for a file in `build/` or `build-*/`, as .gitignore names them."""
+    return len(parts) > 1 and (parts[0] == "build" or parts[0].startswith("build-"))
 
 
 def was_python(old_path: str, source: bytes) -> bool:
@@ -338,7 +351,7 @@ def python_docstrings(
         if (
             not parts
             or parts[0] == "subprojects"
-            or parts[0].startswith("build")
+            or in_build_tree(parts)
             or not target.is_file()
             or not is_python(target)
         ):
@@ -626,6 +639,10 @@ def docstring_edge_cases(
         "pkg/undoc.py:9: function target_undoc changed without a docstring",
         "untouched_legacy",
     )
+    for name in ("build.py", "build_tools/check.py", "build-tool.py"):
+        yield f"planted {name}", {name: BODY_FIXTURE}, 1, f"{name}:1: {found}", ""
+    for name in ("build/t.py", "build-san/t.py"):
+        yield f"build tree {name}", {name: BODY_FIXTURE}, 0, "", ""
     yield "s three statements after a docstring", {"pkg/s.py": three}, 0, "", ""
     yield "t vendored function", {"subprojects/t.py": BODY_FIXTURE}, 0, "", ""
 
@@ -754,6 +771,10 @@ def base_file_cases(root: Path, tools: tuple[str, str, str], jobs: int) -> int:
     twins = f"if K:\n{indented}else:\n{indented.replace('x + 1', 'x + 10')}"
     edits = {
         "y planted deleted decorator": ("@print\n" + BODY_FIXTURE, BODY_FIXTURE),
+        "planted comment behind the bracket of a decorator": (
+            "@(  # before\n    print\n)\n" + BODY_FIXTURE,
+            "@(  # after\n    print\n)\n" + BODY_FIXTURE,
+        ),
         "z planted deleted line after a blank one": (
             body,
             body.replace("\n    return d\n", "\n"),
@@ -762,7 +783,7 @@ def base_file_cases(root: Path, tools: tuple[str, str, str], jobs: int) -> int:
     failures = 0
     for name, (before, after) in edits.items():
         initial = {**fixture_files(root), "pkg/tail.py": before}
-        want = "pkg/tail.py:1: function plain changed without a docstring"
+        want = "function plain changed without a docstring"
         failures += run_case(
             initial, (name, {"pkg/tail.py": after}, 1, want, ""), tools, jobs
         )

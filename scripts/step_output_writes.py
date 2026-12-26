@@ -55,6 +55,7 @@ REDIRECT_RE = re.compile(r"(?:&|(?:(?<=\s)|^)\d+)?[<>]+[&|]?[ \t]*")
 WORD_RE = re.compile(r"(?:\"[^\"]*\"|'[^']*'|\\.|[^\s;|&<>()\"'\\])+")
 WORD_OR_BRACE_RE = re.compile(r"\(|" + WORD_RE.pattern)
 COUNT_RE = re.compile(r"\+?[0-9]+")  # as in `head -n 3` and `tail -n +2`
+LINK_RE = re.compile(r"(?<![\w.$-])ln(?![\w.=-])")
 PIPE_RE = re.compile(r"(?<!>)\|&?")
 ASSIGN_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 OUTPUT_ALIAS_RE = re.compile(
@@ -639,12 +640,25 @@ def path_bindings(commands: list[Command]) -> dict[str, list[str]]:
     return bindings
 
 
-def tidy_path(path: str) -> str:
-    """Remove `.` and `..` from a path, but no `..` directly after a variable."""
+def tidy_path(path: str, *, links: bool = False) -> str:
+    """Remove `.` and `..` from a path, but no `..` directly after a variable.
+
+    With LINKS any folder can be a symbolic link, and `link/..` is not the folder
+    that holds the link: then `..` stays.
+    """
+    if links:
+        kept = [part for part in path.split("/")[1:] if part not in ("", ".")]
+        first = path.partition("/")[0]
+        return "/".join([*([] if first == "." else [first]), *kept])
     if not path.startswith(("$", "~", "`")):
         return posixpath.normpath(path)
     head, _, rest = path.partition("/")
     return f"{head}/{posixpath.normpath(rest)}" if rest else head
+
+
+def makes_links(commands: list[Command]) -> bool:
+    """True when a statement holds the word `ln`, whatever program it runs."""
+    return any(LINK_RE.search(command.flat) for command in commands)
 
 
 def next_folders(
@@ -652,7 +666,8 @@ def next_folders(
 ) -> list[str]:
     """Return the directory stack after one stage of statement INDEX.
 
-    The last entry is the current directory.
+    The last entry is the current directory. For `cd ..` the shell takes the last
+    name off that directory, also when the name is a symbolic link; not with `-P`.
     """
     word, *arguments = stage_words(stage) or [""]
     if word not in ("cd", "pushd", "popd"):
@@ -660,12 +675,13 @@ def next_folders(
     if word == "popd" and len(stack) > 1 and not arguments:
         return stack[:-1]
     path = from_here(normal_word(arguments[-1])) if arguments else ""
-    if path.startswith(("-", "+")) or not path:
+    physical = any(re.fullmatch(r"-[A-Za-z]*P[A-Za-z]*", item) for item in arguments)
+    if path.startswith(("-", "+")) or not path or physical:
         folder = f"$ {index}"  # Not known: a name that no script can use.
     elif is_fixed(path, bindings):
-        folder = path
+        folder = tidy_path(path)
     else:
-        folder = posixpath.join(stack[-1], path)
+        folder = tidy_path(posixpath.join(stack[-1], path))
     return [*(stack if word == "pushd" else stack[:-1]), folder]
 
 
@@ -690,6 +706,7 @@ class Folders:
         "" is the directory of the step.
         """
         self.bindings = path_bindings(commands)
+        self.links = makes_links(commands)
         self.stacks: list[list[str]] = []
         # For each statement: where a subshell ends in it, and its first statement.
         self.ends: dict[int, list[tuple[int, int]]] = {}
@@ -711,10 +728,10 @@ class Folders:
         """Return the file that PATH names at character OFFSET of statement INDEX."""
         path = from_here(path)
         if is_fixed(path, self.bindings):
-            return tidy_path(path)
+            return tidy_path(path, links=self.links)
         ended = [start for at, start in self.ends.get(index, []) if at <= offset]
         folder = self.stacks[(ended or [index])[-1]][-1]
-        return tidy_path(posixpath.join(folder, path))
+        return tidy_path(posixpath.join(folder, path), links=self.links)
 
     def written(self, stage: Command, index: int) -> set[str]:
         """Return the files that a stage of statement INDEX sends its output to."""

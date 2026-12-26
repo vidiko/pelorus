@@ -665,7 +665,9 @@ worked out. In Python (`scripts/python_output_writes.py`) the check starts at ea
 follows the text back to its strings. A `name=` string that never reaches such a
 call does not count. `strip()`, `lstrip()` and `dedent()` change a whole text
 as Python does, with the characters they are given, before the check looks for the
-name. A text put together from parts keeps the blanks of each part, so
+name. `dedent()` of a text with an inserted value is worked out only when the script
+shows every value it can have and none has a line end; otherwise the indented name is
+reported as missing. A text put together from parts keeps the blanks of each part, so
 `f"{x}\n".strip()` is reported as missing when `x` starts with a blank. A line end that
 such a call takes off one part is not worked out. A `strip()` that can take a letter,
 digit or `=` off is not followed.
@@ -673,7 +675,8 @@ digit or `=` off is not followed.
 The check reads text and runs nothing: a write that can never execute still counts.
 So does text in a file that a later `>` overwrites before the step copies the file.
 So does a `name=` text whose line an earlier write already began without ending it.
-A variable in a key can have any value that the script gives it, before or after the use.
+A variable in a key can have any value that a `NAME=value` in the script gives it,
+before or after the use; the values of a `for` variable are not read.
 Any other form, such as `jq`, `python3 -c`, a key built from the arguments of a shell
 function or by a command (`$(name)=1`), a here-document inside `$( )` or a PowerShell
 string, is reported as missing.
@@ -688,7 +691,9 @@ expression or an absolute path, a script the step runs is not read. The finding 
 names the script and says that its working directory is not known. A script that runs
 before the first `cd` is read. A file that the step writes and then copies must be the
 same file at both places: after `cd sub`, `t.out` is another file and `../t.out` is the
-same one. A `cd` in a pipeline or a background job moves only that job. A `cd` that
+same one. When a statement of the script holds the word `ln`, `name/../t.out` is not
+taken for `t.out`, since `name` can be a symbolic link; a link that is checked in, or that
+another script makes, is not seen. A `cd` in a pipeline or a background job moves only that job. A `cd` that
 never runs, as in `true || cd sub`, is followed all the same. A path that starts with a
 variable counts as absolute unless the script gives the variable a relative path;
 `$PWD/t.out` is `t.out` in the current directory.
@@ -783,7 +788,7 @@ and refuses:
   parser. Parsers imported from other modules, passed as parameters, stored on
   attributes or containers, or configured with non-literal flag names, dynamic
   `nargs`, or `*args`/`**kwargs`, and a method kept in a name
-  (`parse = parser.parse_args`) are not followed.
+  (`parse = parser.parse_args`) are not followed. `parse_known_args()` is not checked.
 
 A module without a command line, such as a test helper whose `argv` is a
 recorded subprocess call, is out of scope. Two files are excepted in the script

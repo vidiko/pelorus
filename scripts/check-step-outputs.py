@@ -62,13 +62,21 @@ ROOT = _SCRIPTS_DIR.parent
 AFTER_STEPS_KEYS = frozenset({"outputs", "environment"})
 DESCRIPTION = "Find workflow or composite-action step outputs that nothing writes."
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
-# Escapes of a double-quoted YAML scalar that matter here; others stay as written.
-YAML_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "n": "\n", "t": "\t"}
+# The escapes of a double-quoted YAML scalar (YAML 1.2.2, section 5.7).
+YAML_ESCAPES = dict(
+    zip('0abtnvfre "/\\N_LP', '\0\a\b\t\n\v\f\r\x1b "/\\\x85\xa0\u2028\u2029')
+)
+YAML_ESCAPE_RE = re.compile(
+    r"\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U(000[0-9A-Fa-f]{5}|0010[0-9A-Fa-f]{4})|(.))"
+)
 BLOCK_HEADER_RE = re.compile(r"^[|>][+-]?$")
 # A `}}` inside a string does not end the expression.
 EXPR_BODY_RE = re.compile(r"((?:'[^']*'|(?!\}\})[^'])*)\}\}")
+FLOW_START_RE = re.compile(r"\s*(?:[\w\"'-]+:\s+)?\{")
+# The key in a flow mapping, `{shell: bash, working-directory: x}`.
 DIRECTORY_RE = re.compile(
-    r"(?:^|[\s{,])[\"']?working-directory[\"']?:\s+(\"[^\"]*\"|'[^']*'|[^,}]+)"
+    r"(?:^|[\s{,])[\"']?working-directory[\"']?:\s+"
+    r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^,}]+)"
 )
 STEP_OUTPUT_RE = re.compile(
     r"\bsteps"
@@ -107,6 +115,14 @@ def strip_yaml_comment(line: str) -> str:
     return _strip_hash_fn()(line, False)
 
 
+def yaml_escape(match: re.Match[str]) -> str:
+    """Return the character of one YAML escape; an unknown one stays as written."""
+    digits = match.group(1) or match.group(2) or match.group(3)
+    if digits:
+        return chr(int(digits, 16))
+    return YAML_ESCAPES.get(match.group(4), match.group(0))
+
+
 def unquote_scalar(value: str) -> str:
     """Strip matching outer single or double quotes from a YAML scalar."""
     trimmed = value.strip()
@@ -114,9 +130,7 @@ def unquote_scalar(value: str) -> str:
         inner = trimmed[1:-1]
         if trimmed[0] == "'":
             return inner.replace("''", "'")
-        return re.sub(
-            r"\\(.)", lambda m: YAML_ESCAPES.get(m.group(1), m.group(0)), inner
-        )
+        return YAML_ESCAPE_RE.sub(yaml_escape, inner)
     return trimmed
 
 
@@ -613,15 +627,30 @@ def parse_outputs_mapping(
     return declared, refs, idx, errors
 
 
+def directory_on(line: str, flow: bool) -> str | None:
+    """Return the `working-directory` that LINE sets, in or outside a FLOW mapping."""
+    if flow:
+        match = DIRECTORY_RE.search(line)
+        return unquote_scalar(match.group(1).strip()) if match else None
+    key, value = split_key_value(line.strip()) or ("", "")
+    return unquote_scalar(value) if key == "working-directory" and value else None
+
+
 def default_directory(lines: list[str], idx: int, indent: int) -> str | None:
-    """Return the `working-directory` in the `defaults:` block at line idx, if any."""
+    """Return the `working-directory` in the `defaults:` block at line idx, if any.
+
+    A comma or `}` ends an unquoted value only inside a flow mapping.
+    """
+    flow = False
     for number, raw in enumerate(lines[idx:]):
         line = strip_yaml_comment(raw)
         if number and line.strip() and len(line) - len(line.lstrip(" ")) <= indent:
             break
-        match = DIRECTORY_RE.search(line)
-        if match:
-            return unquote_scalar(match.group(1).strip())
+        flow = flow or FLOW_START_RE.match(line) is not None
+        found = directory_on(line, flow)
+        if found is not None:
+            return found
+        flow = flow and not line.rstrip().endswith("}")
     return None
 
 
@@ -995,10 +1024,14 @@ def resolve_local_action_outputs(
 
 
 def step_place(step: StepDef, scope: ScopeSpec, repo_root: pathlib.Path) -> Place:
-    """Return where a step runs; its own `working-directory` goes before the default."""
+    """Return where a step runs; its own `working-directory` goes before the default.
+
+    No path of this repository has a character that cannot be printed.
+    """
     directory = scope.directory if step.directory is None else step.directory
     text = directory or ""
-    fixed = "${{" not in text and not text.startswith(("/", "~", "$"))
+    named = text.isprintable() and "${{" not in text
+    fixed = named and not text.startswith(("/", "~", "$"))
     return Place(repo_root, text if fixed else None)
 
 
@@ -1637,9 +1670,22 @@ DIRECTORY_CASES: tuple[tuple[str, str, str, str, str, bool], ...] = (
     ("workflow_comma", '"a,b"', "", "", "writes.py", True),
     ("job_comma", "", "'a,b'", "", "writes.py", True),
     ("job_comma_misses", "", '"a,b"', "", "scripts/writes.py", False),
+    ("workflow_plain_comma", "a,b", "", "", "writes.py", True),
+    ("workflow_plain_brace", "a}b", "", "", "writes.py", True),
+    ("job_plain_comma", "", "a,b", "", "writes.py", False),
+    ("step_escape_x", "", "", r'"\x73cripts"', "writes.py", True),
+    ("step_escape_u", "", "", r'"\u0073cripts"', "writes.py", True),
+    ("step_escape_long", "", "", r'"\U00000073cripts"', "writes.py", True),
+    ("step_escape_single", "", "", r"'\x73cripts'", "writes.py", False),
+    ("step_escape_none", "", "", r'"scripts\0"', "writes.py", False),
+    ("step_escape_half", "", "", r'"\ud800"', "writes.py", False),
+    ("job_escape", "", r'"\x73cripts"', "", "writes.py", True),
 )
 WRITE_CASE_SCRIPTS = {
     "scripts/writes.py": (
+        'import os\nopen(os.environ["GITHUB_OUTPUT"], "a").write("v=1\\n")\n'
+    ),
+    "a}b/writes.py": (
         'import os\nopen(os.environ["GITHUB_OUTPUT"], "a").write("v=1\\n")\n'
     ),
     "a,b/writes.py": (
@@ -1871,6 +1917,7 @@ NOT_READ = "whose working directory it does not know"
 NOT_READ_CASES = frozenset(
     {"script_after_cd", "script_after_pushd", "step_expression"}
     | {"step_expression_up", "step_absolute"}
+    | {"step_escape_none", "step_escape_half"}
 )
 NO_STEP = "step 'no' is not defined in job 'b'"
 # YAML below `runs-on:`, and the finding it must give (None: no finding).
@@ -2142,6 +2189,19 @@ def directory_cases() -> list[tuple[str, dict[str, str], str, str | None]]:
     )
     tree = {**WRITE_CASE_SCRIPTS, target: text}
     found.append(("directory_of_other_step", tree, target, None))
+    flows = {
+        "flow_lines": "      run: {\n        shell: bash,\n        working-directory: scripts}\n",
+        "flow_before_block": "      x: {y: z}\n      run:\n        working-directory: a,b\n",
+        "flow_next_line": "      run:\n        {shell: bash, working-directory: scripts}\n",
+    }
+    for name, block in flows.items():
+        text = (
+            f"defaults:\n{block}{JOB_HEAD}    steps:\n"
+            + "      - id: s\n        run: python3 writes.py\n"
+            + "      - run: echo ${{ steps.s.outputs.v }}\n"
+        )
+        tree = {**WRITE_CASE_SCRIPTS, target: text}
+        found.append((f"directory_{name}", tree, target, None))
     return found
 
 
@@ -2287,6 +2347,20 @@ def scanned_file_failures() -> list[str]:
     ]
 
 
+def flow_directory_failures() -> list[str]:
+    """Check values that no portable folder name can plant."""
+    wanted = {
+        r'run: {working-directory: "a\"b, c"}': 'a"b, c',
+        "run: {working-directory: 'a''b, c'}": "a'b, c",
+        r'run: {working-directory: "a\\", shell: bash}': "a\\",
+    }
+    return [
+        f"flow directory {line}: got {default_directory([line], 0, 0)!r}"
+        for line, value in wanted.items()
+        if default_directory([line], 0, 0) != value
+    ]
+
+
 def shown_path_failures() -> list[str]:
     """Check that a finding names a file the same way on Windows and elsewhere."""
     windows, posix = pathlib.PureWindowsPath, pathlib.PurePosixPath
@@ -2309,6 +2383,7 @@ def run_self_test() -> int:
     failures = [
         *scanned_file_failures(),
         *shown_path_failures(),
+        *flow_directory_failures(),
         *many_variable_failures(),
         *key_failures(),
         *open_expression_failures(),
@@ -2336,7 +2411,7 @@ def run_self_test() -> int:
         print(f"FAIL self-test {failure}", file=sys.stderr)
     if failures:
         return 1
-    count = len(cases) + 7 + len(KEY_CASES) + len(PYTHON_CASES)
+    count = len(cases) + 10 + len(KEY_CASES) + len(PYTHON_CASES)
     count += step_output_cases.count()
     print(f"step-outputs self-test: {count} cases ok")
     return 0

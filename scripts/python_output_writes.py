@@ -625,18 +625,41 @@ def written_text(program: Program, node: ast.AST, *, redirected: bool) -> list[I
     return [(text, () if name == "write" else (EACH,))] if reaches else []
 
 
-def has_line_end(node: ast.AST) -> bool:
-    """True when a text is known to hold a line end."""
-    joins = call_name(node) == "join" and isinstance(node, ast.Call)
-    between = text_of(getattr(node.func, "value", None)) if joins else ""
-    return "\n" in line_text(node)[0] + (between or "")
+def one_line_parts(program: Program, node: ast.AST, path: Path) -> list[Item] | None:
+    """Return what the text of NODE is made from; None: unknown, or with a line end."""
+    if call_name(node) == "format":
+        return None
+    if path or not (is_joined(node) or text_of(node) is not None):
+        return follow(program, node, path) or None
+    text, parts, _ = line_text(node)
+    if "\n" in text or "\r" in text:
+        return None
+    return [(part, ()) for part in parts]
+
+
+def holds_one_line(program: Program, node: ast.AST) -> bool:
+    """True when every value that NODE can have is known and has no line end."""
+    todo: list[Item] = [(node, ())]
+    seen: set[tuple[int, Path]] = set()
+    for _ in range(STEPS_MAX):
+        if not todo:
+            return True
+        item, path = todo.pop()
+        if (id(item), path) in seen:
+            continue
+        seen.add((id(item), path))
+        parts = one_line_parts(program, item, path)
+        if parts is None or len(path) > PATH_MAX:
+            return False
+        todo += parts
+    return False
 
 
 def change_text(text: str, changes: Changes, *, whole: bool) -> str:
     """Return TEXT after CHANGES.
 
-    Without WHOLE a part of it holds more lines, whose indent `dedent()` would
-    compare too. They are not in TEXT, so nothing is taken off then.
+    Without WHOLE a part of it can hold more lines, whose indent `dedent()` would
+    compare too. They are not in TEXT, so `dedent()` takes nothing off then.
     """
     for name, characters in changes:
         if name == "lstrip":
@@ -658,7 +681,7 @@ def text_has_key(
     if "=" not in text and "<<" not in text:
         return False
     values = [sources(program, [(part, ())]) for part in parts]
-    whole = not any(has_line_end(item) for items in values for item in items)
+    whole = all(holds_one_line(program, part) for part in parts)
     text = change_text(text, changes, whole=whole)
     if later:
         text = text.partition("\n")[2]

@@ -82,6 +82,8 @@ PRINTED_KEYS: tuple[str, ...] = (
     'x = ["w=1"]\nprint("\\n".join([*x, "v=1"]))',
     'a = ["  v=1"]\nb = ["w=1"]\nprint((a + b)[0].strip())',
     'x = ["w=1", "v=1"]\nprint("\\n".join(x).strip())',
+    'from textwrap import dedent\nx = ["a", "b"]\nfor y in x:\n    print(dedent(f"  v=1\\n  {y}\\n"))\n',
+    'from textwrap import dedent\ny = "a"\nx = f"{y}b"\nprint(dedent(f"  v=1\\n  {x}\\n"))\n',
 )
 # Python source that prints no key `v`.
 PRINTED_OTHER: tuple[str, ...] = (
@@ -150,6 +152,12 @@ PRINTED_OTHER: tuple[str, ...] = (
     'print("".join(["a\\n", "w=1", "v=1"]))\n',
     'x = ["w=1", "v=1"]\nprint(", ".join(x))',
     'x = ["w=1", "  v=1"]\nprint("\\n".join(x).strip())',
+    'import sys\nfrom textwrap import dedent\nx = sys.argv[1]\nprint(dedent(f"  v=1\\n  {x}\\n"))\n',
+    'import sys\nfrom textwrap import dedent\nprint(dedent(f"  v=1\\n  {sys.argv[1]}\\n"))\n',
+    'from textwrap import dedent\ndef f(x):\n    print(dedent(f"  v=1\\n  {x}\\n"))\nf(open("t").read())\n',
+    'from textwrap import dedent\nx = "a{}".format("\\nb")\nprint(dedent(f"  v=1\\n  {x}\\n"))\n',
+    'from textwrap import dedent\nx = "a%s" % "\\nb"\nprint(dedent(f"  v=1\\n  {x}\\n"))\n',
+    'from textwrap import dedent\ny = "a\\nb"\nx = f"{y}c"\nprint(dedent(f"  v=1\\n  {x}\\n"))\n',
 )
 # Python source that writes the key `v` to the open output file `out`.
 FILE_KEYS: tuple[str, ...] = (
@@ -249,6 +257,9 @@ SHELL_KEYS: tuple[str, ...] = (
     'cat <<E >> "$GITHUB_OUTPUT"\na \\\\\nv=1\nE',
     'cat <<E >> "$GITHUB_OUTPUT"\nw=1\\\nE\nv=1\nE',
     'mkdir -p sub\necho v=1 > t.out\ncd sub\ncat ../t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\necho v=1 > alias/../t.out\ncat ./alias/../t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\necho v=1 > r/t.out\ncat r//./t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
     'mkdir -p sub\ncd sub\necho v=1 > t.out\ncat t.out >> "$GITHUB_OUTPUT"',
     'mkdir -p sub\necho v=1 > t.out\n(cd sub; true)\ncat t.out >> "$GITHUB_OUTPUT"',
     'mkdir -p sub\necho v=1 > t.out\n(cd sub; (cd ..; true); true)\ncat t.out >> "$GITHUB_OUTPUT"',
@@ -368,6 +379,10 @@ SHELL_OTHER: tuple[str, ...] = (
     'mkdir -p sub\necho v=1 > "$PWD/t.out"\ncd sub\ncat "$PWD/t.out" >> "$GITHUB_OUTPUT"',
     'mkdir -p sub\necho v=1 > t.out\ncd sub; true & wait\ncat t.out >> "$GITHUB_OUTPUT"',
     'mkdir -p sub\necho v=1 > t.out\ncd sub && true\ntrue & wait\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\necho v=1 > alias/../t.out\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\necho v=1 > t.out\ncd alias\ncat ../t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\necho v=1 > t.out\ncd -P alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\ncommand ln -s r/s alias\necho v=1 > "$PWD/alias/../t.out"\ncat t.out >> "$GITHUB_OUTPUT"',
 )
 
 

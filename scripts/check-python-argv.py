@@ -1014,7 +1014,7 @@ def check_file(path: pathlib.Path, repo_root: pathlib.Path | None = None) -> lis
         return [f"{path}:1: cannot read file: {exc}"]
     try:
         if repo_root and path.is_relative_to(repo_root):
-            display_path = str(path.relative_to(repo_root))
+            display_path = path.relative_to(repo_root).as_posix()
         else:
             display_path = str(path)
     except (ValueError, AttributeError):
