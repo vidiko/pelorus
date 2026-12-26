@@ -7,14 +7,14 @@
 
 **Scope:** a survey of known methods with their licences, and a check of six methods on synthetic grain with known values. No Pelorus filter, GPU, encoder or real film grain was measured.
 
-Script and output (local, not committed): `.workingdir/evidence/regrain-20261226/` (`sim.py`, `out.txt`).
+Script and output (local, not committed): `.workingdir/evidence/regrain-20261226/` (`sim2.py`, `out2.txt`).
 
 ## Verdict
 
-- **Method:** take the new grain from the plate itself, in overlapping cells, and scale it by a strength curve per channel. On synthetic grain this came within 0.42 dB of the known spectrum and within 1.8 % of the known strength.
+- **Method:** take the new grain from the plate itself, in overlapping cells, and scale it by a strength curve per channel. On synthetic grain and with a perfect clean plate, cells of 64 pixels came within 0.20 dB of the known spectrum and within 1.4 % of the known strength.
 - **Place:** a separate filter in the Pelorus patch set, not an addition to `pelorus_grain_estimate_vulkan`.
-- **Limits for the test:** 1 dB for the spectrum, 5 % for the strength, 0.05 for the correlation between channels. They separate the methods that work from those that do not.
-- **The clean plate sets the bound.** With 30 % of the low frequencies of the grain left in the clean plate, every method missed the limits. That is why the preset belongs to the same issue.
+- **Limits for the test:** 1 dB for the spectrum, 5 % for the strength, 0.05 for the correlation between channels and between neighbouring frames. They separate the methods that work from those that do not.
+- **The clean plate sets the bound.** With 5 % of the low frequencies of the grain left in it, overlapping cells meet the limits at both grain sizes. With 10 % they meet them for fine grain only, with 30 % never. That is why the preset belongs to the same issue.
 
 ## The task
 
@@ -48,14 +48,14 @@ DasGrain works in these steps. It splits the brightness range into slices and me
 
 1. **Clip.** 12 frames of 768×512, three channels, 10 bit, with a brightness ramp.
 2. **Known grain.** Gaussian grain with a Gaussian spatial kernel of 0.8 or 1.5 pixels, channel correlations of 0.6, 0.4 and 0.5, and a strength that depends on brightness.
-3. **Clean plate.** Either perfect, or with 10 % or 30 % of the low frequencies of the grain left in it.
+3. **Clean plate.** Either perfect, or with 5 %, 10 % or 30 % of the low frequencies of the grain left in it.
 4. **Edit.** A region of 320×320 gets another ramp.
 5. **Score in the region.** The worst value over all channels and bands is taken: radial spectrum in dB (bands above −20 dB of the peak), strength in eight brightness steps, and the correlation between two channels.
 
 The methods:
 
 - **Grain left in place:** the grain that was there before the edit, unscaled.
-- **Cells:** squares from random places of the same frame, 32 or 64 pixels wide, with hard edges or an overlap of 8 pixels. The overlap uses weights whose squares add up to one, so the strength stays the same.
+- **Cells:** squares from random places of the same frame, 32 or 64 pixels wide, with hard edges or an overlap of 8 pixels. The overlap uses weights whose squares add up to one, so the strength stays the same. The cell offsets are drawn once and used for all 12 frames, as in the design below.
 - **Spectrum model:** a Gaussian field with the measured spectrum of all channels.
 - **Lag-1 model:** independent channels with a first-order model fitted to luma, the kind of model that `pelorus_grain_estimate_vulkan` writes.
 
@@ -63,25 +63,41 @@ The methods:
 
 Each cell holds spectrum error in dB / strength error in % / channel correlation error. Smaller is better. The first row is the same known grain with another seed, so it shows how exact the score is.
 
-| Method | Kernel 0.8 | Kernel 1.5 | 0.8, 10 % left | 0.8, 30 % left |
-| --- | --- | --- | --- | --- |
-| known grain, other seed | 0.05 / 0.6 / 0.001 | 0.06 / 1.4 / 0.001 | 0.05 / 0.6 / 0.001 | 0.05 / 0.6 / 0.001 |
-| grain left in place | 0.56 / 25.7 / 0.002 | 0.57 / 25.9 / 0.005 | 0.55 / 23.3 / 0.002 | 1.98 / 18.5 / 0.002 |
-| cells 32, hard edges | 1.36 / 1.2 / 0.003 | 1.08 / 1.8 / 0.006 | 1.33 / 3.0 / 0.003 | 2.44 / 6.8 / 0.003 |
-| cells 32, overlap 8 | 0.24 / 1.0 / 0.001 | 0.42 / 1.8 / 0.003 | 0.76 / 2.4 / 0.001 | 2.33 / 6.1 / 0.001 |
-| **cells 64, overlap 8** | **0.15 / 0.7 / 0.005** | **0.16 / 1.5 / 0.007** | **0.68 / 2.5 / 0.005** | **2.30 / 6.3 / 0.005** |
-| spectrum model | 0.57 / 0.9 / 0.003 | 0.41 / 1.6 / 0.003 | 0.73 / 2.6 / 0.003 | 2.31 / 6.3 / 0.003 |
-| lag-1 model | 4.01 / 1.2 / 0.601 | 6.56 / 9.3 / 0.577 | 3.90 / 3.0 / 0.601 | 4.01 / 6.7 / 0.602 |
+Fine grain, kernel of 0.8 pixels:
 
-In all four runs, no pixel outside the region differed from the plate, and a run without an edit gave the plate back.
-Neighbouring frames of the new grain were not correlated (at most 0.008), like the known grain.
+| Method | perfect clean plate | 5 % left | 10 % left | 30 % left |
+| --- | --- | --- | --- | --- |
+| known grain, other seed | 0.05 / 0.6 / 0.001 | 0.05 / 0.6 / 0.001 | 0.05 / 0.6 / 0.001 | 0.05 / 0.6 / 0.001 |
+| grain left in place | 0.56 / 25.7 / 0.002 | 0.55 / 25.4 / 0.002 | 0.55 / 23.3 / 0.002 | 1.98 / 18.5 / 0.002 |
+| cells 32, hard edges | 1.34 / 0.7 / 0.003 | 1.33 / 1.0 / 0.003 | 1.30 / 2.5 / 0.003 | 2.45 / 6.3 / 0.003 |
+| cells 32, overlap 8 | 0.25 / 0.8 / 0.002 | 0.25 / 0.7 / 0.002 | 0.73 / 2.2 / 0.002 | 2.29 / 6.0 / 0.002 |
+| **cells 64, overlap 8** | 0.14 / 1.0 / 0.002 | 0.18 / 0.9 / 0.002 | 0.69 / 2.5 / 0.003 | 2.32 / 6.4 / 0.003 |
+| spectrum model | 0.59 / 0.8 / 0.003 | 0.59 / 0.9 / 0.003 | 0.79 / 2.5 / 0.003 | 2.37 / 6.3 / 0.003 |
+| lag-1 model | 4.14 / 1.1 / 0.598 | 4.12 / 1.3 / 0.598 | 3.86 / 2.9 / 0.598 | 3.96 / 6.6 / 0.598 |
+
+Coarse grain, kernel of 1.5 pixels:
+
+| Method | perfect clean plate | 5 % left | 10 % left | 30 % left |
+| --- | --- | --- | --- | --- |
+| known grain, other seed | 0.06 / 1.4 / 0.001 | 0.06 / 1.4 / 0.001 | 0.06 / 1.4 / 0.001 | 0.06 / 1.4 / 0.001 |
+| grain left in place | 0.57 / 25.9 / 0.005 | 0.51 / 23.4 / 0.005 | 0.49 / 20.0 / 0.005 | 2.02 / 16.7 / 0.005 |
+| cells 32, hard edges | 1.08 / 1.6 / 0.006 | 1.01 / 3.0 / 0.006 | 1.34 / 5.8 / 0.006 | 2.85 / 14.6 / 0.006 |
+| cells 32, overlap 8 | 0.43 / 1.6 / 0.004 | 0.50 / 3.3 / 0.004 | 0.93 / 5.9 / 0.004 | 2.47 / 14.6 / 0.003 |
+| **cells 64, overlap 8** | 0.20 / 1.4 / 0.003 | 0.42 / 2.9 / 0.003 | 0.87 / 5.6 / 0.003 | 2.43 / 14.4 / 0.003 |
+| spectrum model | 0.40 / 1.9 / 0.004 | 0.55 / 3.6 / 0.004 | 0.98 / 6.3 / 0.005 | 2.54 / 14.9 / 0.004 |
+| lag-1 model | 6.59 / 6.6 / 0.586 | 6.67 / 5.6 / 0.586 | 6.77 / 8.0 / 0.586 | 7.16 / 16.2 / 0.587 |
+
+Neighbouring frames of the new grain were not correlated (at most 0.001 for the cells), although the cell offsets stay the same.
+
+The check says nothing about unchanged pixels. The script puts the same difference back that it took away, so that part cannot fail there. The test of the filter has to prove it.
 
 What the table shows:
 
 - **Cells need an overlap.** Hard edges fail the 1 dB limit in every run.
+- **Coarse grain needs the cleaner plate.** With 10 % left, the strength error of the cells is up to 2.5 % for fine grain and 5.9 % for coarse grain, where 5 % is the limit. With 5 % left, it is at most 3.3 %.
 - **Strength has to follow brightness.** Grain left in place is up to 25.9 % off.
 - **Luma alone is not enough.** The lag-1 model loses the relation between the channels.
-- **The spectrum model is as good on this grain.** That is expected, because the test grain is Gaussian. Real grain need not be, and cells keep its shape. This is a reason, not a measurement.
+- **The spectrum model meets the limits in the same runs as the cells.** That is expected, because the test grain is Gaussian. Real grain need not be, and cells keep its shape. This is a reason, not a measurement.
 
 ## Why a separate filter
 
@@ -118,7 +134,8 @@ The defaults of `pelorus_denoise_vulkan` are made for encoding ([options](../met
 - **Measure:** noise strength per brightness step for all channels, from flat areas, once per shot. Shot borders come from the scene-cut detection.
 - **Set:** `sigma`, `sigmac`, `sigmat` and `tcut` as multiples of that noise. One sweep on known grain finds the multiples.
 - **Motion:** `pelorus_mc_vulkan` in front and `mc=1`, so that more frames can be averaged.
-- **Target:** at most 10 % of the low frequencies left. The table shows that this share still meets the limits and 30 % does not.
+- **Texture protection:** `protect=0`. It is on by default and lowers the strength where neighbouring pixels differ by more than `sigma`, so grain that looks like texture would stay in the clean plate.
+- **Target:** at most 5 % of the low frequencies left. This share meets the limits at both grain sizes, 10 % does not for coarse grain.
 - **Loss:** detail removed from the clean plate is reported with every result. It is not lost where nothing was edited, since the plate is copied there.
 
 Whether denoise can reach the target is unknown. It has never been measured as a clean-plate tool.
