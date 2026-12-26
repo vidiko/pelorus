@@ -20,7 +20,8 @@ reads them; this hook stands before site_hook.py turns the formulas into MathML.
 
 The forge draws more that CommonMark does not know. Both renderings here keep its source as text, so
 the comparison does not see it: bare web addresses, boxes of task items, footnotes (`[^1]`), text
-struck with a single tilde, and code blocks in the languages math and mermaid.
+struck with a single tilde, emoji codes (`:warning:`), and code blocks in the languages math and
+mermaid.
 
 Usage:
     listed under `hooks:` in mkdocs.yml, before scripts/docs/site_hook.py
@@ -31,18 +32,20 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import functools
 import html
 import logging
 import re
 import sys
 from html.parser import HTMLParser
-from types import SimpleNamespace
+from importlib import util
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from typing import Any, Callable
 from urllib.parse import unquote
 
 LOG = logging.getLogger("mkdocs.hooks.page_shape")
 FRONT_MATTER = re.compile(r"\A---\n.*?\n---\n", re.DOTALL)
-FIGURE = re.compile(r"^```figure\n.*?^```$\n?", re.MULTILINE | re.DOTALL)
 FORMULA = re.compile(
     r"\$\$(?:\\.|[^\\])+?\$\$|\$(?![\s$])(?:\\.|[^\\$])*(?<!\s)\$", re.DOTALL
 )
@@ -66,6 +69,7 @@ OWN_LINE = r"\displaystyle{}"
 MARKS = frozenset("b code del em i kbd s strong sub sup".split())
 # The two renderers name struck text differently.
 SAME_MARK = {"s": "del"}
+FIGURE_HOOK = Path(__file__).parents[2] / "tools" / "figures" / "mkdocs_hook.py"
 
 
 def mark(name: str) -> str:
@@ -119,7 +123,8 @@ class Shape(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Record a block, or add the mark of an inline element to the text."""
-        values = {name: value or "" for name, value in attrs}
+        # A browser keeps the first of two attributes with one name.
+        values = {name: value or "" for name, value in reversed(attrs)}
         names = values.get("class", "").split()
         if self.skipped or self.code is not None:
             return
@@ -192,7 +197,7 @@ class Shape(HTMLParser):
             self.skipped = "" if tag == self.skipped else self.skipped
         elif self.code is not None:
             if tag == "pre":
-                code = "".join(self.code).strip("\n")
+                code = "".join(self.code).removesuffix("\n")
                 self.found.append(f"{'/'.join([*self.places, 'code'])} {code}")
                 self.code = None
         elif tag in BLOCKS:
@@ -242,11 +247,32 @@ def difference(forge: list[str], site: list[str]) -> str:
     return ""
 
 
+@functools.cache
+def figure_hook() -> ModuleType:
+    """Load the hook that draws the figures; it alone knows which fences are figures."""
+    spec = util.spec_from_file_location("pelorus_figure_hook", FIGURE_HOOK)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {FIGURE_HOOK}")
+    module = util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def without_figures(text: str, fence_blocks: Callable[[str], list[Any]]) -> str:
+    """Return a page without the fences the figure hook draws; the site shows a figure there."""
+    lines = text.split("\n")
+    for block in reversed(fence_blocks(text)):
+        if block.info == "figure":
+            del lines[block.start : block.end]
+    return "\n".join(lines)
+
+
 def compare(
     page: Any, page_html: str, repo_url: str, render: Callable[[str], str]
 ) -> None:
     """Warn when a built page reads differently from its source rendered as CommonMark."""
-    text = FIGURE.sub("", FRONT_MATTER.sub("", page.file.content_string))
+    source = FRONT_MATTER.sub("", page.file.content_string)
+    text = without_figures(source, figure_hook().fence_blocks)
     found = difference(shape(render(text), repo_url, True), shape(page_html, repo_url))
     if found:
         LOG.warning(
@@ -312,6 +338,16 @@ SAME = (
         "sign with text behind it is no alert",
         "<blockquote><p>[!NOTE] a</p></blockquote>",
         "<blockquote><p>[!NOTE] a</p></blockquote>",
+    ),
+    (
+        "sign outside a quote is no alert",
+        "<p>[!NOTE]\na</p>",
+        "<p>[!NOTE]\na</p>",
+    ),
+    (
+        "address with coded letters",
+        '<p><a href="https://a.example/%C3%A4">b</a></p>',
+        '<p><a href="https://a.example/\u00e4">b</a></p>',
     ),
     (
         "unknown sign is no alert",
@@ -410,6 +446,13 @@ OTHER = (
     ("picture text", '<p><img src="a" alt="b"></p>', '<p><img src="a" alt=""></p>'),
     ("code indentation", "<pre>a\n  b</pre>", "<pre>a\nb</pre>"),
     ("code lost", "<pre>a</pre>", "<p>a</p>"),
+    ("empty line above code lost", "<pre>\n\na</pre>", "<pre>a</pre>"),
+    ("empty line under code lost", "<pre>a\n\n</pre>", "<pre>a\n</pre>"),
+    (
+        "second of two addresses",
+        '<p><a href="//a">b</a></p>',
+        '<p><a href="//c" href="//a">b</a></p>',
+    ),
     (
         "code left its item",
         "<ul><li><pre>a</pre></li></ul>",
@@ -535,9 +578,35 @@ def message_failures() -> list[str]:
     return [] if "ab'" in message and "ac'" in message else [f"message: {message}"]
 
 
+# What is left of a page once the figures that the site draws are taken out.
+FIGURES = (
+    ("figure", "```figure\na\n```\nx", "x"),
+    ("last lines", "x\n```figure\na\n```", "x"),
+    ("large letters", "```FIGURE\na\n```\nx", "x"),
+    ("tilde signs", "~~~figure\na\n~~~\nx", "x"),
+    ("indented", "- b\n\n  ```figure\n  a\n  ```\nx", "- b\n\nx"),
+    ("longer closing sign", "```figure\na\n````\nx", "x"),
+    ("shown as code", "````md\n```figure\na\n```\n````", None),
+    ("other language", "```figures\na\n```", None),
+)
+
+
+def figure_failures() -> list[str]:
+    """Return the planted pages whose figures are not taken out, or whose code is."""
+    fence_blocks = figure_hook().fence_blocks
+    failures = []
+    for name, page, rest in FIGURES:
+        wanted = page if rest is None else rest
+        found = without_figures(page, fence_blocks)
+        if found != wanted:
+            failures.append(f"figure, {name}: got {found!r}, wanted {wanted!r}")
+    return failures
+
+
 def self_test() -> int:
     """Run the planted cases; return 0 when all hold."""
     failures = [*event_failures(), *formula_failures(), *message_failures()]
+    failures += figure_failures()
     for cases, wanted in ((SAME, 0), (OTHER, 1)):
         for name, forge, site in cases:
             if warned("x", site, lambda _, forge=forge: forge) != wanted:
@@ -547,7 +616,7 @@ def self_test() -> int:
     for failure in failures:
         print(f"page-shape self-test: {failure}", file=sys.stderr)
     if not failures:
-        count = len(SAME) + len(OTHER) + len(FORMULAS) + 3
+        count = len(SAME) + len(OTHER) + len(FORMULAS) + len(FIGURES) + 3
         print(f"page-shape self-test: {count} cases ok")
     return 1 if failures else 0
 

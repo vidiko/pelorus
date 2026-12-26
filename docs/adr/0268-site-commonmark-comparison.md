@@ -1,10 +1,11 @@
 <!-- markdownlint-disable MD013 -->
 # ADR-0268: The site build compares every page with a CommonMark rendering
 
-- **Status**: Accepted
+- **Status**: Proposed
 - **Date**: 2026-12-26
 - **Deciders**: Lusoris
 - **Tags**: docs, ci
+- **Implementation**: pending (#719)
 
 ## Context
 
@@ -22,7 +23,7 @@ The forge renders the Markdown files as CommonMark; the site renders them with P
    - where a link into the repository leads; the link check and the self-test of `site_hook.py` cover that
    - formulas after their change to MathML
    - drawn figures and comments
-   - what the forge adds to CommonMark by itself: a link for a bare web address, a box for a task item, footnotes, text struck with a single tilde, and drawings from `math` and `mermaid` code blocks. Both renderings keep the source of these as text
+   - what the forge adds to CommonMark by itself: a link for a bare web address, a box for a task item, footnotes, text struck with a single tilde, emoji codes such as `:warning:`, and drawings from `math` and `mermaid` code blocks. Both renderings keep the source of these as text
 
 ## Alternatives considered
 

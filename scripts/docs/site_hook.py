@@ -185,25 +185,42 @@ def rewrite_text(text: str, change: Callable[[str], str]) -> str:
     return re.sub(r"\0(\d+)\0", lambda match: held[int(match.group(1))], text)
 
 
+class Fences:
+    """Tells, line by line, which lines of a page belong to fenced code."""
+
+    def __init__(self) -> None:
+        """Start outside every fence."""
+        self.sign = ""
+        self.quoted = False
+        self.opens = False
+
+    def holds(self, line: str) -> bool:
+        """Return whether a line opens, fills or closes a fence; read every line once, in order."""
+        quoted = line.lstrip(" ").startswith(">")
+        if self.quoted and not quoted:
+            self.sign = ""  # a fence in a quote ends with the quote
+        match = FENCE.match(line)
+        self.opens = bool(match) and not self.sign
+        if match and self.opens:
+            self.sign, self.quoted = match.group(1), quoted
+            return True
+        if not self.sign:
+            return False
+        if match and quoted == self.quoted and not match.group(2).strip():
+            self.sign = "" if match.group(1).startswith(self.sign) else self.sign
+        return True
+
+
 def rewrite(markdown: str, change: Callable[[str], str]) -> str:
     """Apply change to every link target outside fenced code, and mark the `$$` formulas there."""
     out: list[str] = []
     prose: list[str] = []
-    fence = ""
+    fences = Fences()
     for line in markdown.split("\n"):
-        match = FENCE.match(line)
-        if fence:
-            out.append(line)
-            closes = (
-                match
-                and match.group(1).startswith(fence)
-                and not match.group(2).strip()
-            )
-            fence = "" if closes else fence
-        elif match:
+        if fences.holds(line):
             out.extend([rewrite_text("\n".join(prose), change)] if prose else [])
             out.append(line)
-            prose, fence = [], match.group(1)
+            prose = []
         else:
             prose.append(line)
     out.extend([rewrite_text("\n".join(prose), change)] if prose else [])
@@ -284,21 +301,13 @@ def indent_lists(markdown: str) -> str:
     """Fit lists, and lines that only look like a heading, to Python-Markdown."""
     levels = ListLevels()
     out: list[str] = []
-    fence, opening = "", 0
+    fences, opening = Fences(), 0
     for line in markdown.split("\n"):
-        match = FENCE.match(line)
-        if fence:
+        if fences.holds(line) and not fences.opens:
             out.append(levels.inside_fence(line, opening))
-            if (
-                match
-                and match.group(1).startswith(fence)
-                and not match.group(2).strip()
-            ):
-                fence = ""
             continue
         out.append(levels.place(line))
-        if match:
-            fence = match.group(1)
+        if fences.opens:
             opening = len(line) - len(line.lstrip(" "))
     return "\n".join(out)
 
@@ -306,14 +315,9 @@ def indent_lists(markdown: str) -> str:
 def alerts(markdown: str) -> str:
     """Turn each alert of the forge outside fenced code into an admonition."""
     out: list[str] = []
-    fence, inside = "", False
+    fences, inside = Fences(), False
     for line in markdown.split("\n"):
-        match = FENCE.match(line) if not line.startswith(">") else None
-        if match and not fence:
-            fence = match.group(1)
-        elif match and match.group(1).startswith(fence) and not match.group(2).strip():
-            fence = ""
-        found = None if fence else ALERT.match(line)
+        found = None if fences.holds(line) else ALERT.match(line)
         if found:
             name = found.group(1).upper()
             kind = ALERT_KINDS.get(name, name.lower())
@@ -403,7 +407,8 @@ class Loads(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Read the attributes of one tag that make a browser fetch something."""
         self.style = tag == "style"
-        values = {name: value or "" for name, value in attrs}
+        # A browser keeps the first of two attributes with one name.
+        values = {name: value or "" for name, value in reversed(attrs)}
         relation = set(values.get("rel", "").lower().split())
         for name, value in values.items():
             if name == "style":
@@ -522,6 +527,12 @@ LINK_CASES = (
         '[x](R/blob/master/README.md "t")',
     ),
     ("code span kept", "index.md", "`[x](../README.md)`", "`[x](../README.md)`"),
+    (
+        "fence sign in a quote closes no other fence",
+        "index.md",
+        "```\n> ```\n[x](../README.md)\n```",
+        "```\n> ```\n[x](../README.md)\n```",
+    ),
     (
         "fence kept",
         "index.md",
@@ -678,6 +689,21 @@ ALERT_CASES = (
         "```\n> ```\n> [!NOTE]\n```",
         "```\n> ```\n> [!NOTE]\n```",
     ),
+    (
+        "fence in a quote kept",
+        "> ```\n> [!NOTE]\n> a\n> ```",
+        "> ```\n> [!NOTE]\n> a\n> ```",
+    ),
+    (
+        "fence in a quote ends with the quote",
+        "> ```\n> a\n\n> [!TIP]\n> b",
+        '> ```\n> a\n\n!!! tip "Tip"\n\n    b',
+    ),
+    (
+        "fence in an alert",
+        "> [!TIP]\n> ```\n> [!NOTE]\n> ```",
+        '!!! tip "Tip"\n\n    ```\n    [!NOTE]\n    ```',
+    ),
 )
 
 LOAD_CASES = (
@@ -692,6 +718,12 @@ LOAD_CASES = (
         ["//e.org/a.css"],
     ),
     ("own script", '<script src="../assets/a.js"></script>', []),
+    (
+        "first of two addresses",
+        '<script src="https://e.org/a.js" src="b.js"></script>',
+        ["https://e.org/a.js"],
+    ),
+    ("second of two addresses", '<img src="b.png" src="https://e.org/a.png">', []),
     ("canonical address", '<link rel="canonical" href="https://e.org/">', []),
     ("link in the text", '<a href="https://e.org/a.js">x</a>', []),
     ("frame", '<iframe src="https://e.org/f"></iframe>', ["https://e.org/f"]),

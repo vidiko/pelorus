@@ -38,10 +38,17 @@ commit in a separate worktree, links FFmpeg and tests the result. `KEEP_DIR`
 must not exist yet; it receives the finished `ffmpeg` and its library.
 
 Some tests need a certain device or program. A test that cannot run prints
-`SKIP:` and its reason, and the script then stops. To accept that skip, set the
-test's variable to the printed reason and start the script again. The comment at
-the top of [the script](../ffmpeg-patches/test/build-and-run.sh) lists the
-variable of each test.
+`SKIP:` and its reason, and the script then stops with an error that names a
+variable. To accept that skip, set the variable to a part of the reason and start
+the script again. Leave out paths: they change with every run. Without dav1d, for
+example:
+
+```bash
+export GRAIN_SCORE_AV1_SMOKE_SKIP="no libdav1d decoder"
+```
+
+The comment at the top of
+[the script](../ffmpeg-patches/test/build-and-run.sh) has an example for each test.
 
 Check that the filters are there:
 

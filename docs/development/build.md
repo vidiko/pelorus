@@ -1477,8 +1477,8 @@ button publishes again without a new commit.
   reads them as text too.
 - **Not on the site.** The forge draws these, the site shows their source, and
   nothing warns about it: a bare web address, the box of a task item (`- [x]`),
-  a footnote (`[^1]`), text struck with a single tilde, and code blocks in the
-  languages `math` and `mermaid`. Write a formula as `$...$` or `$$...$$`, and a
+  a footnote (`[^1]`), text struck with a single tilde, an emoji code
+  (`:warning:`), and code blocks in the languages `math` and `mermaid`. Write a formula as `$...$` or `$$...$$`, and a
   diagram as a `figure` block.
 - **New pages.** Add a line to `nav` in `mkdocs.yml`. Decision records and
   research digests need none.
