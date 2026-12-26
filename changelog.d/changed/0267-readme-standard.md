@@ -1,0 +1,1 @@
+- The README starts with what Pelorus is and a build that works, states the experimental status, and explains the name. The build log moved to `docs/development/landed.md` and the governance text to `docs/development/governance.md`.

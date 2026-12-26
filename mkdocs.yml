@@ -155,6 +155,7 @@ nav:
       - Roadmap: roadmap.md
       - Benchmark results: development/bench-results.md
       - Hardware reports: hardware-reports/index.md
+      - Landed so far: development/landed.md
   - Development:
       - Build: development/build.md
       - Principles: principles.md
@@ -166,4 +167,5 @@ nav:
       - Tester images: development/tester-image.md
       - Releases: development/release.md
       - Agent reference: development/agent-reference.md
+      - Governance: development/governance.md
       - Decision records: adr/README.md
