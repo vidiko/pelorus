@@ -29,8 +29,9 @@ git clone https://github.com/vidiko/pelorus && cd pelorus
 meson setup build && ninja -C build && meson test -C build --suite=fast
 ```
 
-The last lines count the tests that passed, and `Fail: 0` means that all is well.
-Tests that need a tool you do not have are counted as skipped.
+The last lines count the tests that passed. `Fail: 0` and no `Timeout` line mean
+that all is well. On a slow or busy machine, add `-t 3` to give each test more
+time. Some tests need extra tools; without them they are counted as skipped.
 
 ## Use the filters
 
@@ -162,8 +163,8 @@ can support it through [GitHub Sponsors](https://github.com/sponsors/lusoris) or
 
 Pre-1.0 (`v0.4.0`). That is the version in the build files on `master`; the
 latest release is v0.4.2. A release holds the signed patch stack, not a prebuilt
-FFmpeg. Options may change before 1.0; the side-data format only ever gains
-fields.
+FFmpeg. Options and the C API may change before 1.0; the side-data format only
+ever gains fields.
 
 - [Roadmap](docs/roadmap.md): the next milestone is 0.5, zero-copy and live
   integration.
