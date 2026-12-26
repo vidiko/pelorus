@@ -95,7 +95,7 @@ Generates `<start>,<end>,b=<mult>` joined by `/`:
 1,30,b=1.0000/31,60,b=2.5198
 ```
 
-where $\text{mult} = 2^{(\text{base\_crf} - \text{crf}) / 6.0}$ formatted to 4 decimal places via integer arithmetic (`%llu.%04llu`). In adherence to [ADR-0142](../adr/0142-no-source-side-qp-maps.md), `q=` (forced QP) is never emitted.
+where $\text{mult} = 2^{(\text{base\_crf} - \text{crf}) / 6.0}$ formatted to 4 decimal places via integer arithmetic (`%llu.%04llu`). In adherence to [ADR-0142](../adr/0142-tune-auto-content-router.md), `q=` (forced QP) is never emitted.
 
 **x265 `--zones` Boundary Semantics and Ordinal Conversion**:
 In upstream x265 master (`source/encoder/ratecontrol.cpp`, `RateControl::getZone()`, read 2026-10-18):
@@ -125,7 +125,7 @@ Inspection of `SvtAv1EncApp --help` and `aomenc --help` confirms that neither SV
 
 ## ADR-0142 constraint and difference
 
-[ADR-0142](../adr/0142-no-source-side-qp-maps.md) prohibited source-side QP maps and source-side macroblock/CU QP steering. Pre-encode filters do not possess knowledge of the downstream encoder's internal lookahead buffers, B-frame pyramids, temporal dependencies, or rate-distortion trellis optimization. Overriding encoder QP decisions at the block level creates blocking artifacts and degrades rate-distortion performance.
+[ADR-0142](../adr/0142-tune-auto-content-router.md) prohibited source-side QP maps and source-side macroblock/CU QP steering. Pre-encode filters do not possess knowledge of the downstream encoder's internal lookahead buffers, B-frame pyramids, temporal dependencies, or rate-distortion trellis optimization. Overriding encoder QP decisions at the block level creates blocking artifacts and degrades rate-distortion performance.
 
 The quality window section and zone emitters respect this boundary:
 

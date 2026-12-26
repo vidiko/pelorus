@@ -6,7 +6,7 @@ include .config/praetor/engine.mk
 BUILD_DIR ?= build
 
 .PHONY: all verify-all verify-native verify-offline configure build test format-check tidy \
-	docs-check compile-context compile-context-verify audit hooks-install python-lint changed-lint patches
+	docs-check compile-context compile-context-verify audit hooks-install python-lint changed-lint docs-site patches
 
 all: build
 
@@ -14,10 +14,11 @@ verify-all: compile-context-verify audit verify-native
 
 # verify-offline runs the native verification steps that require no network access
 # (build, test, format-check, tidy, docs-check). python-lint is left out because
-# it downloads and installs Ruff and zizmor from PyPI into a virtualenv.
+# it downloads and installs Ruff and zizmor from PyPI into a virtualenv, and
+# docs-site because it does the same with the site generator.
 verify-offline: build test format-check tidy docs-check
 
-verify-native: verify-offline python-lint changed-lint
+verify-native: verify-offline python-lint changed-lint docs-site
 
 configure:
 	@if test -f "$(BUILD_DIR)/meson-private/coredata.dat"; then \
@@ -60,6 +61,7 @@ docs-check:
 	bash scripts/release/extract-release-notes.sh --self-test
 	python3 -I scripts/docs/render-counts.py --self-test
 	python3 -I scripts/docs/render-counts.py
+	python3 -I scripts/docs/site_hook.py --self-test
 	bash scripts/release/write-patch-notice.sh --self-test
 	python3 -I scripts/adr/check-status.py --self-test
 	python3 -I scripts/adr/check-status.py
@@ -96,6 +98,13 @@ docs-check:
 PYTHON_LINT_ENV ?= .cache/python-lint
 # cppcheck program for changed-lint: a name on PATH or a path.
 CPPCHECK ?= cppcheck
+
+# The documentation site (ADR-0267); a warning, so a dead link or anchor, fails.
+DOCS_VENV ?= .cache/docs-venv
+docs-site:
+	python3 -m venv --clear "$(DOCS_VENV)"
+	"$(DOCS_VENV)/bin/pip" install --quiet --disable-pip-version-check --require-hashes -r .config/docs/requirements.txt
+	"$(DOCS_VENV)/bin/mkdocs" build --strict
 
 python-lint:
 	@bash scripts/check-python-lint.sh --ensure "$(PYTHON_LINT_ENV)" >/dev/null

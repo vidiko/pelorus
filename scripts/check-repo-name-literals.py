@@ -51,6 +51,7 @@ ALLOWLIST: dict[str, str] = {
     ".devcontainer/base/licensing.json": "licence provenance of shipped files names the upstream source",
     ".devcontainer/devcontainer.json": "baseImage digest pin consumes upstream image until fork publishes its own",
     ".github/ISSUE_TEMPLATE/config.yml": "static issue template configuration linking upstream documentation",
+    "mkdocs.yml": "address and repository link of the published site; a fork sets its own",
     "scripts/bench/record.schema.json": "schema $id URL is a stable identifier",
     "scripts/check-repo-name-literals.py": "repo name guard script defining the checked literals",
     "scripts/release/fixtures/expected-release-notes.txt": "release notes fixture strings",

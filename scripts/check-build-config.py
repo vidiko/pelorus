@@ -10196,8 +10196,9 @@ DEV_IMAGE_BUILD_GATE_IF = "if: github.event.pull_request.draft != true"
 DEV_IMAGE_MAKEFILE = ROOT / "Makefile"
 DEV_IMAGE_OFFLINE_STEPS = ("build", "test", "format-check", "tidy", "docs-check")
 # Native gate steps that need the network (python-lint installs Ruff and zizmor;
-# changed-lint runs that Ruff), so the dev image gate leaves them out.
-DEV_IMAGE_NETWORK_STEPS = ("python-lint", "changed-lint")
+# changed-lint runs that Ruff; docs-site installs the site generator), so the
+# dev image gate leaves them out.
+DEV_IMAGE_NETWORK_STEPS = ("python-lint", "changed-lint", "docs-site")
 DEV_IMAGE_WORKFLOW_TOKENS = (
     "PELORUS_COMMIT=${{ github.sha }}",
     "file: .devcontainer/base/Containerfile",
