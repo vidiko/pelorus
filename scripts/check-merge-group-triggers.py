@@ -11,12 +11,15 @@ Remove this script once the engine audit reports the other workflows as well.
 
 Every line from the top of the file to the end of the triggers must match LINE, a
 form that is complete on its own line. No quote, bracket or block text can then
-stay open and hide a trigger; any other YAML form fails.
+stay open and hide a trigger; any other YAML form fails. Below the triggers, only
+the lines at column 0 are read, so that no second trigger key can follow.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import re
 import sys
 import tempfile
@@ -43,11 +46,15 @@ LINE = re.compile(
     re.ASCII,
 )
 PATH_ITEM = re.compile(r"""-[ ]+(?:'([^']+)'|"([^"\\]+)")[ ]*(?:#.*)?""")
+# Patterns that match every path; a single * does not match a slash.
+EVERY_PATH = re.compile(r"(?:\*\*/)*\*\*(?:/\*)?")
 MERGE_GROUP_BODIES = ([], ["types: [checks_requested]"])
 
 PULL_REQUEST = "  pull_request:\n    types: [opened]\n"
 PATHS = "    paths:\n      - 'src/**'\n"
 MERGE_GROUP = "  merge_group:\n    types: [checks_requested]\n"
+PATHS_OF = "    paths:\n      - '{}'\n"
+PUSH_ONLY = "on:\n  push:\nenv: {}\n"
 OPEN_TEXT = (
     "on:\n  workflow_dispatch:\n    inputs:\n      x:\n        description: {}\n"
     + PULL_REQUEST
@@ -101,6 +108,33 @@ CASES: tuple[tuple[str, str, str | None], ...] = (
         "on:\n" + PULL_REQUEST + "    paths:\n      - '**/**'\n",
         "no merge_group",
     ),
+    ("every file", "on:\n" + PULL_REQUEST + PATHS_OF.format("**/*"), "no merge_group"),
+    ("root files only", "on:\n" + PULL_REQUEST + PATHS_OF.format("*"), None),
+    (
+        "every path but one directory",
+        "on:\n" + PULL_REQUEST + PATHS_OF.format("**") + "      - '!docs/**'\n",
+        None,
+    ),
+    (
+        "every path after an exclusion",
+        "on:\n" + PULL_REQUEST + PATHS_OF.format("!docs/**") + "      - '**'\n",
+        "no merge_group",
+    ),
+    (
+        "exclusion taken back",
+        "on:\n"
+        + PULL_REQUEST
+        + PATHS_OF.format("**")
+        + "      - '!docs/**'\n      - 'docs/**'\n",
+        "no merge_group",
+    ),
+    ("second on: below", PUSH_ONLY + "on: pull_request\n", "below the triggers"),
+    ("second quoted on: below", PUSH_ONLY + "'on': push\n", "below the triggers"),
+    ("second spaced on: below", PUSH_ONLY + "on : push\n", "below the triggers"),
+    ("explicit key below", PUSH_ONLY + "? on\n: push\n", "below the triggers"),
+    ("merge key below", PUSH_ONLY + "<<: *a\n", "below the triggers"),
+    ("second document below", PUSH_ONLY + "---\n", "below the triggers"),
+    ("document marker above", "---\non:\n" + PULL_REQUEST, "unsupported line"),
     ("inline triggers", "on: [pull_request]\n", "no block-style"),
     ("list at column 0", "on:\n- pull_request\n- push\n", "unsupported line"),
     ("indented list", "on:\n  - pull_request\n", "unsupported trigger line"),
@@ -260,6 +294,13 @@ def split_at_on(text: str) -> tuple[list[str], list[str]]:
     return lines[: starts[0]], lines[starts[0] + 1 :]
 
 
+def check_rest(lines: list[str]) -> None:
+    """Refuse a line at column 0 that could change the triggers again."""
+    for line in lines:
+        if line[0] != " " and (not TOP_KEY.fullmatch(line) or line.startswith("on:")):
+            raise ValueError(f"unsupported line '{line}' below the triggers")
+
+
 def trigger_lines(text: str) -> list[str]:
     """Return the lines of the triggers; refuse every line LINE does not know."""
     above, below = split_at_on(text)
@@ -267,8 +308,9 @@ def trigger_lines(text: str) -> list[str]:
         if not LINE.fullmatch(line) and (number, line) != (0, "---"):
             raise ValueError(f"unsupported line '{line}' before the triggers")
     block: list[str] = []
-    for line in below:
+    for index, line in enumerate(below):
         if TOP_KEY.fullmatch(line):
+            check_rest(below[index:])
             break
         if line[0] != " " or not LINE.fullmatch(line):
             raise ValueError(f"unsupported line '{line}' in the triggers")
@@ -302,6 +344,21 @@ def read_events(block: list[str]) -> dict[str, list[str]]:
     return events
 
 
+def leaves_paths_out(patterns: list[str]) -> bool:
+    """Tell whether the patterns, read in order as GitHub does, skip some path."""
+    every = False
+    excluded: set[str] = set()
+    for pattern in patterns:
+        if EVERY_PATH.fullmatch(pattern):
+            every = True
+            excluded.clear()
+        elif pattern.startswith("!"):
+            excluded.add(pattern[1:])
+        else:
+            excluded.discard(pattern)
+    return not every or bool(excluded)
+
+
 def filters_paths(body: list[str]) -> bool:
     """Tell whether pull_request runs only for some paths."""
     level = indentation(body[0]) if body else 0
@@ -322,8 +379,7 @@ def filters_paths(body: list[str]) -> bool:
         items.append(item.group(1) or item.group(2))
     if len(starts) != 1 or body[starts[0]].strip() != "paths:" or not items:
         raise ValueError("unsupported paths form; use one block list")
-    # A pattern of wildcards only, such as **/*, filters nothing.
-    return all(item.strip("*/") for item in items)
+    return leaves_paths_out(items)
 
 
 def workflow_error(text: str) -> str | None:
@@ -354,17 +410,40 @@ def scan(directory: Path) -> tuple[int, list[str]]:
     return len(paths), errors
 
 
+def report(directory: Path) -> int:
+    """Print the result for a workflow directory; return the exit code."""
+    count, errors = scan(directory)
+    for error in errors:
+        print(f"merge-group-triggers: {error}", file=sys.stderr)
+    if not errors:
+        print(f"merge-group-triggers: {count} workflows ok")
+    return 1 if errors else 0
+
+
+def exit_codes(directory: Path) -> tuple[int, int]:
+    """Return the exit codes for a bad directory and for the same one repaired."""
+    with contextlib.redirect_stderr(io.StringIO()) as errors:
+        bad = report(directory)
+    for path in directory.iterdir():
+        path.write_text("on:\n" + PULL_REQUEST + MERGE_GROUP, encoding="utf-8")
+    with contextlib.redirect_stdout(io.StringIO()):
+        good = report(directory)
+    return (bad if "a.yml: runs on every" in errors.getvalue() else -1), good
+
+
 def scan_failures() -> int:
-    """Check that scan reads both file suffixes and refuses an empty directory."""
+    """Check the suffixes scan reads, an empty directory and the exit codes."""
     with tempfile.TemporaryDirectory() as name:
         directory = Path(name)
         empty = scan(directory)
         for file in ("a.yml", "b.yaml", "c.txt"):
             (directory / file).write_text("on:\n" + PULL_REQUEST, encoding="utf-8")
         count, errors = scan(directory)
-    if empty[0] == 0 and len(empty[1]) == 1 and (count, len(errors)) == (2, 2):
+        codes = exit_codes(directory)
+    found = (empty[0], len(empty[1]), count, len(errors), codes)
+    if found == (0, 1, 2, 2, (1, 0)):
         return 0
-    print(f"FAIL scan: got {empty!r}, {count}, {errors!r}", file=sys.stderr)
+    print(f"FAIL scan: got {found!r}, {errors!r}", file=sys.stderr)
     return 1
 
 
@@ -388,12 +467,7 @@ def main() -> int:
     parser.add_argument("--self-test", action="store_true", help="run planted cases")
     if parser.parse_args().self_test:
         return 1 if self_test() else 0
-    count, errors = scan(WORKFLOWS)
-    for error in errors:
-        print(f"merge-group-triggers: {error}", file=sys.stderr)
-    if not errors:
-        print(f"merge-group-triggers: {count} workflows ok")
-    return 1 if errors else 0
+    return report(WORKFLOWS)
 
 
 if __name__ == "__main__":

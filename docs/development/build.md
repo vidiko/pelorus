@@ -911,9 +911,12 @@ Praetor asset.
 The audit does not report a new workflow that lacks the trigger and is missing from
 `main.json`. `scripts/check-merge-group-triggers.py`, part of the fast test suite,
 does: it fails for every workflow that has the `pull_request` trigger without a
-`paths:` filter and no `merge_group` trigger. From the top of the file to the end of
-the triggers it accepts only YAML forms that are complete on one line, and fails for
-any other. `pull_request_target` is not covered; no workflow here uses it.
+`paths:` filter and no `merge_group` trigger. A filter that lets every path through,
+such as `'**'`, does not count as one; `'*'` does, because it matches files in the
+root directory only, and so does `'**'` followed by an exclusion such as
+`'!docs/**'`. From the top of the file to the end of the triggers the script accepts
+only YAML forms that are complete on one line, and fails for any other.
+`pull_request_target` is not covered; no workflow here uses it.
 
 The live branch protection is not compared at present. The engine does that only
 when `owner` in `.standards.yaml` names the organisation in the `origin` address;
@@ -937,8 +940,22 @@ carries one:
   does not check this either).
 
 After the queue rule is switched on, look at one merge group and compare its check
-names with the ruleset. To undo the triggers, remove the queue rule first;
-otherwise the queue waits for checks that never report.
+names with the ruleset.
+
+To go back to merging without a queue, remove the queue rule on GitHub first;
+otherwise the queue waits for checks that never report. Pull requests then merge
+directly, and the triggers do no harm. Next, in one pull request:
+
+1. delete `merge_queue: true` from `.standards.yaml`. With it, an audit that compares
+   the live rules reports the missing queue, and the audit fails for each required
+   check whose workflow loses the trigger;
+2. to remove the triggers too, first delete `scripts/check-merge-group-triggers.py`
+   and its two tests in `meson.build`, which otherwise fail for each workflow without
+   a path filter;
+3. remove the `merge_group` triggers, except the one in `praetor-docs.yml`: that file
+   must stay equal to the locked Praetor asset;
+4. run `make audit`. It compares the required checks with
+   `.github/rulesets/main.json` again; that file needs no change.
 
 A changelog render pull request can pass on its own and fail in the queue, when a
 pull request ahead of it brings a new fragment. The rendered `CHANGELOG.md` then
