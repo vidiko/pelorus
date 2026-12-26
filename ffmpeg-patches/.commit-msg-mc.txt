@@ -29,8 +29,11 @@ consumer is patch 0008 (ADR-0114 Tier 3).
 Codec-agnostic producer: the MV field is on the source, encoder-independent.
 
 AVOptions: bsize (block edge, default 16), search (radius, default 24),
-meta (attach PEL_SEC_MOTION, default on). No interop ABI bump — PEL_SEC_MOTION
-(bit 1<<4, 32-byte PelorusMotionSection) was reserved at ABI 1.0. The
+meta (attach PEL_SEC_MOTION, default on) and async_depth (1 to 4, default
+2). With meta enabled, submit up to async_depth searches before waiting
+on the oldest exec fence. Attach motion before forwarding each frame.
+PEL_SEC_MOTION (bit 1<<4, 32-byte PelorusMotionSection) was reserved at
+ABI 1.0, so the interop ABI stays unchanged. The
 shipped shader is the canonical libavfilter/vulkan/pelorus_mc.comp.glsl,
 compiled to SPIR-V at FFmpeg build time; Pelorus also compile-checks a
 standalone reference shader.

@@ -323,12 +323,21 @@ VK_DRIVER_FILES=$PWD/lvp.json VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
 # root-cause comparison, one ICD per run (evidence table rows 1, 3, 4, 5)
 for icd in $PWD/lvp.json /usr/share/vulkan/icd.d/{intel,radeon,nvidia}_icd.json; do
   echo "$icd queue families: $(VK_DRIVER_FILES=$icd vulkaninfo 2>/dev/null | grep -c 'queueProperties\[')"
-  for f in pelorus_grain_estimate_vulkan pelorus_analyze_vulkan gblur_vulkan; do
-    VK_DRIVER_FILES=$icd VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
-      ffmpeg -hide_banner -loglevel warning -init_hw_device vulkan=v -filter_hw_device v \
-      -f lavfi -i testsrc2=size=320x180 -frames:v 5 \
-      -vf "format=yuv420p,hwupload,$f,hwdownload,format=yuv420p" -f null - 2>&1 |
-      grep '^Validation Error' | grep -oE 'VUID-[[:alnum:]_.-]+' | sort | uniq -c
-  done
+  # one run per filter: pelorus_grain_estimate_vulkan, pelorus_analyze_vulkan, gblur_vulkan
+  VK_DRIVER_FILES=$icd VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
+    ffmpeg -hide_banner -loglevel warning -init_hw_device vulkan=v -filter_hw_device v \
+    -f lavfi -i testsrc2=size=320x180 -frames:v 5 \
+    -vf "format=yuv420p,hwupload,pelorus_grain_estimate_vulkan,hwdownload,format=yuv420p" -f null - 2>&1 |
+    grep '^Validation Error' | grep -oE 'VUID-[[:alnum:]_.-]+' | sort | uniq -c
+  VK_DRIVER_FILES=$icd VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
+    ffmpeg -hide_banner -loglevel warning -init_hw_device vulkan=v -filter_hw_device v \
+    -f lavfi -i testsrc2=size=320x180 -frames:v 5 \
+    -vf "format=yuv420p,hwupload,pelorus_analyze_vulkan,hwdownload,format=yuv420p" -f null - 2>&1 |
+    grep '^Validation Error' | grep -oE 'VUID-[[:alnum:]_.-]+' | sort | uniq -c
+  VK_DRIVER_FILES=$icd VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
+    ffmpeg -hide_banner -loglevel warning -init_hw_device vulkan=v -filter_hw_device v \
+    -f lavfi -i testsrc2=size=320x180 -frames:v 5 \
+    -vf "format=yuv420p,hwupload,gblur_vulkan,hwdownload,format=yuv420p" -f null - 2>&1 |
+    grep '^Validation Error' | grep -oE 'VUID-[[:alnum:]_.-]+' | sort | uniq -c
 done
 ```

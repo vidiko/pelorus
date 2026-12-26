@@ -113,6 +113,22 @@ def compare(base: list[bytes], cand: list[bytes], frames: int) -> str | None:
     return None
 
 
+def frame_blobs(log: str, frames: int) -> list[bytes]:
+    """The Pelorus blobs of `log` in frame order; ValueError unless showinfo
+    printed exactly one after each of the frame lines 0 to `frames` - 1, or when
+    the log reader refused a Pelorus payload."""
+    owners: list[int | None] = []
+    refused: list[int] = []
+    blobs = blobs_from_log(log, refused=refused, owners=owners)
+    if refused:
+        raise ValueError(f"Pelorus payload refused at log lines {refused}")
+    if owners != list(range(frames)):
+        raise ValueError(
+            f"Pelorus blobs on frames {owners}, expected one on each of {frames}"
+        )
+    return blobs
+
+
 def run_case(
     binaries: tuple[Path, Path], device: int, case: tuple[str, str, str], frames: int
 ) -> str | None:
@@ -127,31 +143,59 @@ def run_case(
         )
         if res.returncode != 0:
             return f"{label} run failed (exit {res.returncode}): {res.stdout[-400:]}"
-        blobs.append(blobs_from_log(res.stdout))
+        try:
+            blobs.append(frame_blobs(res.stdout, frames))
+        except ValueError as exc:
+            return f"{label} run: {exc}"
     return compare(blobs[0], blobs[1], frames)
 
 
+def toy_blob(head: bytes) -> bytes:
+    """`head` (at most 12 bytes) padded to a 16-byte image whose total_size
+    field (bytes 12-15) holds 16, so the log reader's length check accepts it."""
+    return head.ljust(12, b"\0") + (16).to_bytes(4, "little")
+
+
+def frame_line(number: int) -> str:
+    """The line showinfo prints for a frame before that frame's side data."""
+    return f"[Parsed_showinfo_3 @ 0x1] n:{number:4} pts:{number:7} pts_time:{number}"
+
+
 def canned_log(blobs: list[bytes], foreign: bool = False, orphan: bool = False) -> str:
-    """A showinfo-shaped log holding `blobs`, optionally with noise lines."""
+    """A showinfo-shaped log holding one of `blobs` per frame, optionally with
+    noise lines; each payload ends with the empty line showinfo prints after
+    side data."""
     lines = []
     if orphan:
         lines.append("[Parsed_showinfo_3 @ 0x1] User Data=00ff")
-    for blob in blobs:
+    for number, blob in enumerate(blobs):
+        lines.append(frame_line(number))
         if foreign:
             lines.append(
                 "[Parsed_showinfo_3 @ 0x1] UUID=00000000-0000-0000-0000-000000000000"
             )
             lines.append("[Parsed_showinfo_3 @ 0x1] User Data=ffff")
+            lines.append("[Parsed_showinfo_3 @ 0x1] ")
         lines.append(f"[Parsed_showinfo_3 @ 0x1] UUID={PELORUS_UUID}")
         lines.append(f"[Parsed_showinfo_3 @ 0x1] User Data={blob.hex()}")
+        lines.append("[Parsed_showinfo_3 @ 0x1] ")
     return "\n".join(lines) + "\n"
+
+
+def refusal_of(log: str, frames: int) -> str:
+    """Why frame_blobs() rejects `log`, or an empty string."""
+    try:
+        frame_blobs(log, frames)
+    except ValueError as exc:
+        return str(exc).split(" at log")[0]
+    return ""
 
 
 def self_test() -> int:
     """Canned logs only: no GPU, no FFmpeg."""
-    frames = [bytes([i, 1, 2, 3, 4, 5]) for i in range(3)]
+    frames = [toy_blob(bytes([i, 1, 2, 3, 4, 5])) for i in range(3)]
     changed = list(frames)
-    changed[1] = bytes([1, 1, 2, 3, 9, 5])
+    changed[1] = toy_blob(bytes([1, 1, 2, 3, 9, 5]))
     expect = [
         ("equal pair", compare(frames, list(frames), 3), None),
         (
@@ -173,6 +217,15 @@ def self_test() -> int:
             "orphan user data ignored",
             blobs_from_log(canned_log(frames, orphan=True)),
             frames,
+        ),
+        ("clean log accepted", refusal_of(canned_log(frames), 3), ""),
+        (
+            "uuid without payload",
+            refusal_of(
+                canned_log(frames) + f"[Parsed_showinfo_3 @ 0x1] UUID={PELORUS_UUID}\n",
+                3,
+            ),
+            "Pelorus payload refused",
         ),
         ("six cases", len(CASES), 6),
         (

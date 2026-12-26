@@ -40,7 +40,7 @@ cd ffmpeg-patches
 FFMPEG_REPO=/absolute/path/to/ffmpeg ./generate.sh
 FFMPEG_REPO=/absolute/path/to/ffmpeg ./test/build-and-run.sh
 
-# zero-copy: Vulkan decode -> smart deband -> Vulkan Video encode
+# zero-copy: Vulkan decode, then smart deband, then Vulkan Video encode
 ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk \
        -hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan \
        -i input.mkv \

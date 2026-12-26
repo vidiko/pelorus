@@ -1216,6 +1216,14 @@ test('mc-denoise-handoff-ab-self-test',
      workdir: meson.project_source_root(),
      suite: 'fast')
 
+# Deferred motion readback (ADR-0262). Only the canned logs run here.
+test('mc-readback-ab-self-test',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'ffmpeg-patches' / 'test' / 'mc-readback-ab.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     suite: 'fast')
+
 # GPU motion handoff on the host (#691): 42 harness builds x 150 s deadline + margin.
 test('mc-handoff-fallback',
      python_prog,

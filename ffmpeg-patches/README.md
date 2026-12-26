@@ -144,7 +144,7 @@ stays unused); the `[PATCH n/22]` subject of a patch counts its position.
 ## Use
 
 ```bash
-# zero-copy: decode -> deband (VRAM) -> hardware AV1 encode
+# zero-copy: decode, then deband (VRAM), then hardware AV1 encode
 ffmpeg -init_hw_device vulkan -hwaccel vulkan -hwaccel_output_format vulkan \
        -i input.mkv \
        -vf "pelorus_deband_vulkan=range=15:thry=0.012:dither=bluenoise:dynamic=1,hwdownload,format=p010le" \
