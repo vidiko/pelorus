@@ -715,14 +715,17 @@ body {
 
 /* -------------------------------------------------------------- buttons */
 
-.md-typeset .md-button {
+.md-typeset .md-button,
+.md-typeset .vx-hero__links a {
   /* Explicit: Zensical's classic variant gives buttons a background. */
   background-color: transparent;
   border: 0.1rem solid var(--vx-link);
   border-radius: var(--vx-radius-m);
   color: var(--vx-link);
+  display: inline-block;
   font-weight: 600;
   padding: 0.55em 1.25em;
+  text-decoration: none;
   transition: background-color 125ms, color 125ms, border-color 125ms;
 }
 
@@ -811,19 +814,20 @@ body {
   color: #ffffff;
 }
 
-.md-typeset .vx-hero .md-button {
+/* The first link is the filled button; the page needs no class for it. */
+.md-typeset .vx-hero .vx-hero__links a {
   border-color: var(--vx-hero-accent);
   color: var(--vx-hero-accent);
   margin: var(--vx-space-2) var(--vx-space-2) 0 0;
 }
 
-.md-typeset .vx-hero .md-button--primary {
+.md-typeset .vx-hero .vx-hero__links a:first-child {
   background-color: var(--vx-hero-accent);
   color: #0b1020;
 }
 
-.md-typeset .vx-hero .md-button:focus,
-.md-typeset .vx-hero .md-button:hover {
+.md-typeset .vx-hero .vx-hero__links a:focus,
+.md-typeset .vx-hero .vx-hero__links a:hover {
   background-color: #ffffff;
   border-color: #ffffff;
   color: #0b1020;

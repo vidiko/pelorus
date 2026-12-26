@@ -1094,7 +1094,7 @@ controls below, and no workflow implements them; they are declared only
 | `native-gpu-systems` | `semgrep`, `cppcheck`, `clippy` | `semgrep` runs in CI (`semgrep` job) and via the fast suite (`scripts/test-semgrep-float-identity.py`, ADR-0239); `cppcheck` compares finding deltas in declared C units through `make changed-lint` ([ADR-0258](../adr/0258-changed-code-lint-gate.md)); Pelorus has no Rust for `clippy` |
 | `security:high` | `gitleaks`, `trivy` | Not run; `.gitleaks.toml` only configures a manual `gitleaks` run |
 | `api:public-contract` | `buf`, `spectral`, OpenAPI drift, `Migration:` footer check | Not run; Pelorus has no protobuf or OpenAPI surface. The append-only C ABI is guarded by the interop conformance fixture and review |
-| `docs:seo-portal` | Schema.org JSON-LD, sitemap, `robots.txt`, Core Web Vitals | Not applicable; Pelorus builds no documentation site. The facet's locked Markdown and figure gate does run |
+| `docs:seo-portal` | Schema.org JSON-LD, sitemap, `robots.txt`, Core Web Vitals | The [documentation site](#documentation-site) has a sitemap; it has no JSON-LD and no `robots.txt`, and nothing measures its Web Vitals. The facet's locked Markdown and figure gate does run |
 | `native-gpu-systems` | No per-frame dynamic allocation | HISS-03, by C review only |
 
 The declared linters that do run are `semgrep` (the `semgrep` CI job and
@@ -1456,13 +1456,26 @@ make docs-site
 
 `make docs-site` installs the locked generator into `.cache/docs-venv`
 (`DOCS_VENV`) and builds into `build-docs/site`. The lock is made for Python 3.12
-and later. Each dead link, each missing anchor and each script or style from
-another host fails the build. `make verify-native` and the docs job of `ci.yml`
-run the same target; `docs-site.yml` publishes `master`.
+and later. Each dead link, each missing anchor, each font that differs from its
+`vendor.json` and each script, style, font or picture that the HTML or CSS of a
+page loads from another host fails the build. `make verify-native` and the docs job of `ci.yml`
+run the same target; `docs-site.yml` publishes `master`, and its "Run workflow"
+button publishes again without a new commit.
 
 - **Links.** Write them as the forge needs them, relative to the page. A link to
   a file outside `docs/` goes to the default branch of the repository on the
-  site; `scripts/docs/site_hook.py` does that while the site builds.
+  site; `scripts/docs/site_hook.py` does that while the site builds. The build
+  does not check a link written as an HTML tag. Write a web address as
+  `<https://...>`; a bare one is a link on the forge only.
+- **Lists and alerts.** Write them as the forge needs them; the same script
+  fits them to the generator while the site builds. `scripts/docs/page_shape_hook.py`
+  then renders the source of each page as CommonMark too and compares the whole
+  text, headings, lists with their numbers, table cells, code, emphasis, alerts,
+  links and pictures. The first difference on a page fails the build and is quoted in
+  the message. A link into this repository is compared by its text and anchor
+  only. A bare web address and the box of a task item (`- [x]`) stay plain text
+  on the site, and nothing warns about them. Attributes in braces (`{ .class }`) are text on the forge, so the site
+  reads them as text too.
 - **New pages.** Add a line to `nav` in `mkdocs.yml`. Decision records and
   research digests need none.
 - **Fonts and colours.** `docs/stylesheets/site.css`; the fonts lie in

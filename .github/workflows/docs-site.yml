@@ -6,9 +6,15 @@ name: Docs site
 'on':
   push:
     branches: ['master']
+  # Publishes again without a new commit, for example after Pages was turned on.
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -30,6 +36,7 @@ jobs:
   deploy:
     name: Docs site deploy
     needs: build
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -38,9 +45,6 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    concurrency:
-      group: pages
-      cancel-in-progress: false
     steps:
       - name: Publish to GitHub Pages
         id: deployment

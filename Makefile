@@ -62,6 +62,7 @@ docs-check:
 	python3 -I scripts/docs/render-counts.py --self-test
 	python3 -I scripts/docs/render-counts.py
 	python3 -I scripts/docs/site_hook.py --self-test
+	python3 -I scripts/docs/page_shape_hook.py --self-test
 	bash scripts/release/write-patch-notice.sh --self-test
 	python3 -I scripts/adr/check-status.py --self-test
 	python3 -I scripts/adr/check-status.py

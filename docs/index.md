@@ -12,13 +12,17 @@ hide:
 
 # Pelorus documentation
 
-Pelorus is a set of GPU video filters for FFmpeg that clean up a picture before
-a hardware encoder sees it: banding, noise, halos, jagged lines, block edges and
-dirty borders. It is for people who encode with NVENC, QSV, VAAPI or Vulkan
-Video and want the frames to stay in GPU memory from decode to encode.
+Pelorus is a set of FFmpeg filters that clean up video on the graphics card
+before a hardware encoder compresses it. You may want it if you encode with
+NVENC, QSV, VAAPI or Vulkan Video and your picture shows bands, noise, halos,
+jagged lines, block edges or dirty borders. All filters are still experimental.
 
-[Get started](getting-started.md){ .md-button .md-button--primary }
-[See where it stands](status.md){ .md-button }
+<div class="vx-hero__links" markdown>
+
+[Get started](getting-started.md)
+[See where it stands](status.md)
+
+</div>
 
 </div>
 
@@ -30,7 +34,7 @@ Deband on the GPU, encode on the GPU
 ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk \
   -hwaccel vulkan -hwaccel_device vk \
   -hwaccel_output_format vulkan -i input.mkv \
-  -vf "pelorus_deband_vulkan=range=15:dither=bluenoise:dynamic=1" \
+  -vf "pelorus_deband_vulkan=range=15:thry=0.012" \
   -c:v hevc_vulkan -pix_fmt vulkan -qp 28 out.mkv
 ```
 
@@ -64,7 +68,7 @@ the hardware encoder takes them without a trip through system memory. What the
 filters measured travels with each frame: patched encoders use it to place bits,
 and [vmafx](https://github.com/vidiko/vmafx) uses it when it scores the result.
 
-![Decoder, Pelorus filters and encoder share GPU memory; side data goes to the encoder and vmafx.](assets/pelorus-pipeline.svg){ width="640" height="286" }
+![Decoder, Pelorus filters and encoder share GPU memory; side data goes to the encoder and vmafx.](assets/pelorus-pipeline.svg)
 
 ## Filters
 

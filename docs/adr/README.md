@@ -175,3 +175,4 @@ sibling keep vmafx's number (e.g. 0100, 0108) for an easy cross-walk.
 | [0263](0263-zero-copy-device-input-legs.md) | Check hardware decode at the input to the zero-copy chain | Accepted |
 | [0266](0266-release-tag-identity.md) | A release tag names the declared tagger and the forge reads it as verified | Accepted |
 | [0267](0267-docs-site.md) | The documentation is served as a website from the repository | Accepted |
+| [0268](0268-site-commonmark-comparison.md) | The site build compares every page with a CommonMark rendering | Accepted |
