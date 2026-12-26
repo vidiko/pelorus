@@ -14,6 +14,16 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "matcher": "^request_user_input$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "praetorctl hook codex pre-tool",
+            "timeout": 15
+          }
+        ]
       }
     ],
     "PostToolUse": [

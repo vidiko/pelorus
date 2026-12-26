@@ -3,7 +3,7 @@
 """Provide self-test helpers used only by scripts/check-suppression-markers.py.
 
 These helpers verify suppression marker checks and self-test wiring for
-ADR-0241 and ADR-0256.
+ADR-0241, ADR-0256 and ADR-0265.
 """
 
 from __future__ import annotations
@@ -82,6 +82,45 @@ def nonpython_self_test(findings: Callable[[str, str], list[str]]) -> list[str]:
             failures.append(f"planted '{label}' not refused")
         else:
             print(f"refused as expected ({label})")
+    return failures
+
+
+def javascript_self_test(findings: Callable[[str, str], list[str]]) -> list[str]:
+    """Accept bound JavaScript markers and refuse each planted defect."""
+    rule = "nosemgrep: javascript.lang.a.b"
+    valid = (
+        ("before code", f"// {rule} -- why\ncall();\n"),
+        ("behind code", f"call(); // {rule} - why\n"),
+        ("CRLF", f"// {rule} -- why\r\ncall();\r\n"),
+        ("before a generator method", f"class C {{\n// {rule} - why\n*g() {{}}\n}}\n"),
+        ("after a block comment", f"/* text */\n// {rule} - why\ncall();\n"),
+        ("GitLab id", "// nosemgrep: javascript_a_rule-b -- why\ncall();\n"),
+    )
+    plants = (
+        ("bare marker", "call(); // nosemgrep\n", "must open"),
+        ("no reason", f"call(); // {rule}\n", "nosemgrep needs"),
+        ("short id", "call(); // nosemgrep: rule -- why\n", "no full rule id"),
+        ("prose first", f"call(); // see {rule} -- why\n", "must open"),
+        ("block comment", f"/* {rule} -- why */ call();\n", "must open"),
+        ("in a block comment", f"/*\n// {rule} - why\ncall();\n*/\n", "is inside"),
+        ("after a bare opener", f"/*/\n// {rule} - why\ncall();\n*/\n", "is inside"),
+        ("nosem alias", "call(); // nosem: javascript.lang.a.b -- why\n", "must open"),
+        ("second marker", f"call(); // {rule} - why nosemgrep\n", "more than one"),
+        ("before a blank line", f"// {rule} -- why\n\ncall();\n", "code line"),
+        ("before a comment", f"// {rule} -- why\n// text\ncall();\n", "code line"),
+        ("at the end of the file", f"call();\n// {rule} -- why", "code line"),
+    )
+    failures = [
+        f"valid JavaScript marker '{label}' refused"
+        for label, source in valid
+        if findings("valid.mjs", source)
+    ]
+    for label, source, expect in plants:
+        got = findings("planted.ts", source)
+        if not got or not all(expect in finding for finding in got):
+            failures.append(f"JavaScript '{label}' not refused as '{expect}': {got}")
+        else:
+            print(f"refused as expected (JavaScript {label}): {got[0]}")
     return failures
 
 

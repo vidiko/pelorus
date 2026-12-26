@@ -301,7 +301,7 @@ rules:
       - pattern-not-inside: _partial_text($E.$ATTR)
 
   - id: pelorus-py-io-unpack-deadline
-    # The praetor HISS-02 Python scan (engine 4e6c6d9cbf9c,
+    # The praetor HISS-02 Python scan (engine a2a57b59385b,
     # docs/standards/hiss-rule-matching.md) passes a subprocess, urlopen or
     # requests call with a top-level ** unpack as undecidable. The bench
     # runner ran every FFmpeg step through run(cmd, **kw) with no deadline

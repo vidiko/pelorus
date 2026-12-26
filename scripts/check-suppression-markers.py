@@ -18,8 +18,10 @@ alias or a marker word in the middle of a comment is refused as well.
 Formatter comments for fmt (skip/off/on), yapf (disable/enable), and
 autopep8 (off/on) are refused (ADR-0256), including case and spacing variants.
 Markers inside string literals are text, not comments, and do not count.
-A marker in a tracked non-Python, non-Markdown file is refused, since this
-check reads Python only. UTF-16 non-Python files are decoded before scanning.
+In a JavaScript or TypeScript file a ``nosemgrep`` marker passes when it opens
+a ``//`` comment, names its rules, gives a reason after `` - `` or `` -- `` and
+sits behind code or on the line before code (ADR-0265). A marker in any other tracked
+non-Markdown file is refused, since this check does not read it. UTF-16 non-Python files are decoded before scanning.
 
 ``--self-test`` plants each refused shape and requires every one to fail,
 then scans the tree; ``--self-test-only`` stops after the planted cases, for
@@ -47,6 +49,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from standards_exceptions import filter_excused, load_entries
 from suppression_selftests import (
     formatter_self_test,
+    javascript_self_test,
     nonpython_self_test,
     wiring_self_test,
 )
@@ -71,6 +74,11 @@ NON_PYTHON_MARKER = re.compile(
     r"|nosec\s+B\d{3}))",
     re.IGNORECASE,
 )
+JS_SUFFIXES = frozenset({".js", ".cjs", ".mjs", ".jsx", ".ts", ".cts", ".mts", ".tsx"})
+JS_MARKER = re.compile(r"//[ \t]*(nosemgrep:[^\r\n]*)")
+# The reason separator of the engine-owned JavaScript files is a double hyphen.
+JS_REASON = re.compile(r"([ \t])--([ \t]+\S)")
+JS_COMMENT_START = ("//", "/*")
 LOCAL_RULE_ID = re.compile(r"^\s*-\s*id:\s*([A-Za-z0-9_.-]+)\s*$", re.MULTILINE)
 # A registry id has the form <language>.<category>...<rule>: at least two dots.
 REGISTRY_MIN_DOTS = 2
@@ -215,21 +223,57 @@ def file_findings(root: Path, path: Path, local_ids: frozenset[str]) -> tuple[li
     findings: list[str] = []
     seen: set[str] = set()
     for text in readings(raw):
-        for item in other_findings(name, text):
+        for item in other_findings(name, text, local_ids):
             if item not in seen:
                 seen.add(item)
                 findings.append(item)
     return [], findings
 
 
-def other_findings(name: str, text: str) -> list[str]:
-    """Refuse every marker comment in a non-Python file."""
-    return [
-        f"{name}:{text.count(chr(10), 0, m.start()) + 1}: marker outside Python; "
-        "this check binds Python only"
-        for m in NON_PYTHON_MARKER.finditer(text)
-    ]
+def js_marker_findings(text: str, start: int, local_ids: frozenset[str]) -> list[str]:
+    """Check one JavaScript marker comment, which starts at offset start.
 
+    Semgrep honours a marker behind the code and on the line before it. A
+    marker before a blank line, a comment or the end of the file binds nothing.
+    """
+    # Inside a block comment no "*/" follows its opener. Text such as "/*" in a
+    # string can cause a false refusal here, never a false pass.
+    opener = text.rfind("/*", 0, start)
+    if opener >= 0 and text.rfind("*/", 0, start) < opener + 2:
+        return ["JavaScript marker is inside a block comment"]
+    match = JS_MARKER.match(text, start)
+    if match is None:
+        return ["JavaScript marker must open a // comment as 'nosemgrep: <rule id>'"]
+    segment = match.group(1).rstrip()
+    if len(MARKER_WORD.findall(segment)) != 1:
+        return ["more than one marker word in a JavaScript comment"]
+    problems = segment_findings(JS_REASON.sub(r"\1-\2", segment, count=1), local_ids)
+    before = text[text.rfind("\n", 0, start) + 1 : start].strip()
+    if not before:
+        following = text[match.end() :].split("\n", 2)[1:2]
+        code = following[0].strip() if following else ""
+        if not code or code.startswith(JS_COMMENT_START):
+            problems.append(
+                "JavaScript marker is not on or directly before a code line"
+            )
+    return problems
+
+
+def other_findings(
+    name: str, text: str, local_ids: frozenset[str] = frozenset()
+) -> list[str]:
+    """Check markers in JavaScript; refuse every marker in other non-Python files."""
+    javascript = Path(name).suffix in JS_SUFFIXES
+    found: list[str] = []
+    for match in NON_PYTHON_MARKER.finditer(text):
+        problems = (
+            js_marker_findings(text, match.start(), local_ids)
+            if javascript
+            else ["marker outside Python; this check binds Python and JavaScript only"]
+        )
+        line = text.count("\n", 0, match.start()) + 1
+        found.extend(f"{name}:{line}: {problem}" for problem in problems)
+    return found
 
 
 def scan(
@@ -539,6 +583,7 @@ def self_test() -> int:
         else:
             print(f"refused as expected ({label}): {got[0]}")
     failures.extend(nonpython_self_test(other_findings))
+    failures.extend(javascript_self_test(other_findings))
     failures.extend(formatter_self_test(python_findings, local_ids))
     failures.extend(encoding_self_test(local_ids))
     failures.extend(exceptions_self_test())

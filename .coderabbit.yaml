@@ -5,3 +5,15 @@ reviews:
     drafts: true
     base_branches:
       - .*
+  path_instructions:
+    - path: "**"
+      instructions: |-
+        No workflow step runs `make verify-all`, so no CI job proves that
+        this target ran. The pre-push hook runs it on the machine of the
+        author. In CI, .github/workflows/standards-gate.yml covers the
+        engine audit and gates, .github/workflows/ci.yml covers build, tests,
+        format and patch replay, and .github/workflows/praetor-docs.yml
+        covers the Markdown and figure checks. Count a green job on the pull
+        request head as evidence for its own steps only; a skipped step is
+        no evidence. AGENTS.md and CLAUDE.md turn-end rules bind coding
+        agents working in this repository, not the CodeRabbit reviewer.

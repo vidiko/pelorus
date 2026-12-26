@@ -605,7 +605,11 @@ which refuses a misplaced, bare or reasonless marker, plus formatter comments
 tree; `suppression-markers-self-test` runs the planted cases alone
 (`--self-test-only`) on every platform, Windows included. Each Python file is
 read in its declared encoding (PEP 263), and one that does not decode is a
-finding.
+finding. In JavaScript and TypeScript a marker reads
+`// nosemgrep: <full rule id> - <reason>` (` -- ` also separates the reason) and
+sits behind the code or on the line directly before it
+([ADR-0265](../adr/0265-js-suppression-marker-binding.md)). Markers in other
+languages are refused.
 
 Every Python `except` clause with a bare `pass` body must carry an explanatory
 comment documenting why ignoring the exception is safe. The fast-suite test

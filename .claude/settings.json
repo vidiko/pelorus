@@ -12,7 +12,6 @@
       "Bash(make:*)",
       "Bash(nasm:*)",
       "Bash(yasm:*)",
-
       "Bash(gcc:*)",
       "Bash(g++:*)",
       "Bash(clang:*)",
@@ -20,21 +19,17 @@
       "Bash(clang-format:*)",
       "Bash(clang-tidy:*)",
       "Bash(cppcheck:*)",
-
       "Bash(glslangValidator:*)",
       "Bash(glslang:*)",
       "Bash(spirv-val:*)",
       "Bash(spirv-opt:*)",
       "Bash(vulkaninfo:*)",
-
       "Bash(python:*)",
       "Bash(python3:*)",
-
       "Bash(scripts/adr/next-free.sh:*)",
       "Bash(scripts/release/concat-changelog-fragments.sh:*)",
       "Bash(ffmpeg-patches/generate.sh:*)",
       "Bash(ffmpeg-patches/test/build-and-run.sh:*)",
-
       "Bash(git status:*)",
       "Bash(git diff:*)",
       "Bash(git log:*)",
@@ -48,7 +43,6 @@
       "Bash(git am:*)",
       "Bash(git format-patch:*)",
       "Bash(git apply:*)",
-
       "Bash(gh pr:*)",
       "Bash(gh repo view:*)",
       "Bash(gh run:*)",
@@ -65,8 +59,25 @@
       {
         "matcher": "Bash",
         "hooks": [
-          { "type": "command", "command": ".claude/hooks/block-unsafe-bash.sh" },
-          { "type": "command", "command": "praetorctl hook claude pre-tool", "timeout": 15 }
+          {
+            "type": "command",
+            "command": ".claude/hooks/block-unsafe-bash.sh"
+          },
+          {
+            "type": "command",
+            "command": "praetorctl hook claude pre-tool",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "^AskUserQuestion$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "praetorctl hook claude pre-tool",
+            "timeout": 15
+          }
         ]
       }
     ],
@@ -74,23 +85,38 @@
       {
         "matcher": "Edit|Write",
         "hooks": [
-          { "type": "command", "command": ".claude/hooks/auto-format-on-edit.sh" },
-          { "type": "command", "command": ".claude/hooks/shader-lockstep-warn.sh" },
-          { "type": "command", "command": ".claude/hooks/docs-drift-warn.sh" }
+          {
+            "type": "command",
+            "command": ".claude/hooks/auto-format-on-edit.sh"
+          },
+          {
+            "type": "command",
+            "command": ".claude/hooks/shader-lockstep-warn.sh"
+          },
+          {
+            "type": "command",
+            "command": ".claude/hooks/docs-drift-warn.sh"
+          }
         ]
       }
     ],
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": ".claude/hooks/session-start.sh" }
+          {
+            "type": "command",
+            "command": ".claude/hooks/session-start.sh"
+          }
         ]
       }
     ],
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": ".claude/hooks/stop.sh" }
+          {
+            "type": "command",
+            "command": ".claude/hooks/stop.sh"
+          }
         ]
       }
     ]
