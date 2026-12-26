@@ -152,6 +152,11 @@ class ScopeSpec:
     directory: str | None = None
 
 
+def shown_path(path: pathlib.PurePath, root: pathlib.PurePath) -> str:
+    """Return PATH below ROOT as findings name it: with `/` on every platform."""
+    return (path.relative_to(root) if path.is_relative_to(root) else path).as_posix()
+
+
 def is_scanned_file(path: pathlib.Path, root: pathlib.Path) -> bool:
     """Return True for `.github/workflows/*.{yml,yaml}` and any `action.{yml,yaml}`."""
     rel = path.relative_to(root) if path.is_relative_to(root) else path
@@ -978,11 +983,7 @@ def resolve_local_action_outputs(
         result = (None, f"cannot read local action '{uses_target}': {exc}")
         cache[uses_target] = result
         return result
-    display = str(
-        action_file.relative_to(repo_root)
-        if action_file.is_relative_to(repo_root)
-        else action_file
-    )
+    display = shown_path(action_file, repo_root)
     _, declared, errors = parse_action_file(raw, display)
     result = (
         (None, f"local action '{uses_target}' failed parse: {errors[0]}")
@@ -1112,12 +1113,9 @@ def check_files(
     for path in files:
         resolved = path.resolve()
         root_resolved = repo_root.resolve()
-        display = str(
-            resolved.relative_to(root_resolved)
-            if resolved.is_relative_to(root_resolved)
-            else path
-        )
-        if tracked and not resolved.is_relative_to(root_resolved):
+        inside = resolved.is_relative_to(root_resolved)
+        display = shown_path(resolved if inside else path, root_resolved)
+        if tracked and not inside:
             findings.append(f"{display}:1: links outside the repository")
             continue
         try:
@@ -2289,10 +2287,28 @@ def scanned_file_failures() -> list[str]:
     ]
 
 
+def shown_path_failures() -> list[str]:
+    """Check that a finding names a file the same way on Windows and elsewhere."""
+    windows, posix = pathlib.PureWindowsPath, pathlib.PurePosixPath
+    wanted = [
+        (windows("D:/a/r/.github/workflows/w.yml"), windows("D:/a/r")),
+        (posix("/a/r/.github/workflows/w.yml"), posix("/a/r")),
+    ]
+    failures = [
+        f"shown path {path}: got {shown_path(path, root)}"
+        for path, root in wanted
+        if shown_path(path, root) != ".github/workflows/w.yml"
+    ]
+    if shown_path(windows("C:\\x\\w.yml"), windows("D:/a/r")) != "C:/x/w.yml":
+        failures.append("shown path outside the repository")
+    return failures
+
+
 def run_self_test() -> int:
     """Run planted bad and clean cases in temporary directories."""
     failures = [
         *scanned_file_failures(),
+        *shown_path_failures(),
         *many_variable_failures(),
         *key_failures(),
         *open_expression_failures(),
