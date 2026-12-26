@@ -668,7 +668,8 @@ as Python does, with the characters they are given, before the check looks for t
 name. `dedent()` of a text with an inserted value is worked out only when the script
 shows every value it can have and none has a line end; otherwise the indented name is
 reported as missing. It is also reported as missing when `%` or `format()` fills the text
-before `dedent()` gets it. A text put together from parts keeps the blanks of each part, so
+before `dedent()` gets it, unless the filled text goes back into the same variable: that
+indented name still counts as written. A text put together from parts keeps the blanks of each part, so
 `f"{x}\n".strip()` is reported as missing when `x` starts with a blank. A line end that
 such a call takes off one part is not worked out. A `strip()` that can take a letter,
 digit or `=` off is not followed.
@@ -688,7 +689,7 @@ A `name=` line inside a longer value (`body<<EOF`) counts as a write. The `\n` o
 plain `echo` or of a `%s` argument is no line break, as in bash.
 Script paths start in the step's `working-directory`, or in the one from
 `defaults.run`. From the first `cd` or `pushd` on, or when that directory is an
-expression, an absolute path or a value on the next line, a script the step runs is not
+expression, an absolute path or a value that goes on in the next line, a script the step runs is not
 read. The finding then
 names the script and says that its working directory is not known. A script that runs
 before the first `cd` is read. A file that the step writes and then copies must be the
@@ -696,7 +697,9 @@ same file at both places: after `cd sub`, `t.out` is another file and `../t.out`
 same one. `name/../t.out` is never taken for `t.out`, since `name` can be a symbolic link.
 When a statement of the script holds the word `ln`, `../t.out` after `cd name` is not
 taken for it either; there, a link that is checked in, or that another script makes, is
-not seen. A `cd` in a pipeline or a background job moves only that job. A `cd` that
+not seen. After `set -P` or `set -o physical` anywhere in the script, `sub/..` is never
+taken for the folder that holds `sub`; the same option given to the shell itself, as in
+`shell: bash -P {0}`, is not seen. A `cd` in a pipeline or a background job moves only that job. A `cd` that
 never runs, as in `true || cd sub`, is followed all the same. A path that starts with a
 variable counts as absolute unless the script gives the variable a relative path;
 `$PWD/t.out` is `t.out` in the current directory.

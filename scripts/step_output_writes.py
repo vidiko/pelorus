@@ -56,6 +56,8 @@ WORD_RE = re.compile(r"(?:\"[^\"]*\"|'[^']*'|\\.|[^\s;|&<>()\"'\\])+")
 WORD_OR_BRACE_RE = re.compile(r"\(|" + WORD_RE.pattern)
 COUNT_RE = re.compile(r"\+?[0-9]+")  # as in `head -n 3` and `tail -n +2`
 LINK_RE = re.compile(r"(?<![\w.$-])ln(?![\w.=-])")
+# `cd -P`, or with `set` the options `-P`, `-eP` and `-o physical`.
+PHYSICAL_RE = re.compile(r"-[A-Za-z]*P[A-Za-z]*")
 # A name with `..` behind it: `alias/../t.out`, not `../t.out` or `./../t.out`.
 NAME_PARENT_RE = re.compile(r"(?:\A|/)(?!\.{1,2}/)[^/]+/+(?:\./+)*\.\.(?:/|\Z)")
 PIPE_RE = re.compile(r"(?<!>)\|&?")
@@ -663,13 +665,29 @@ def makes_links(commands: list[Command]) -> bool:
     return any(LINK_RE.search(command.flat) for command in commands)
 
 
+def sets_physical(commands: list[Command]) -> bool:
+    """True when a statement makes `cd` leave the target of a link, as `set -P` does."""
+    for stage in [stage for command in commands for stage in stage_parts(command)]:
+        words = [normal_word(word) for word in stage_words(stage)]
+        options = words[words.index("set") + 1 :] if "set" in words else []
+        if "physical" in options or any(map(PHYSICAL_RE.fullmatch, options)):
+            return True
+    return False
+
+
 def next_folders(
-    stage: Command, stack: list[str], index: int, bindings: dict[str, list[str]]
+    stage: Command,
+    stack: list[str],
+    index: int,
+    bindings: dict[str, list[str]],
+    *,
+    physical: bool = False,
 ) -> list[str]:
     """Return the directory stack after one stage of statement INDEX.
 
     The last entry is the current directory. For `cd ..` the shell takes the last
-    name off that directory, also when the name is a symbolic link; not with `-P`.
+    name off that directory, also when the name is a symbolic link; not with `-P`,
+    nor when the script is PHYSICAL: then `..` stays in the path.
     """
     word, *arguments = stage_words(stage) or [""]
     if word not in ("cd", "pushd", "popd"):
@@ -677,13 +695,13 @@ def next_folders(
     if word == "popd" and len(stack) > 1 and not arguments:
         return stack[:-1]
     path = from_here(normal_word(arguments[-1])) if arguments else ""
-    physical = any(re.fullmatch(r"-[A-Za-z]*P[A-Za-z]*", item) for item in arguments)
-    if path.startswith(("-", "+")) or not path or physical:
+    follows = any(map(PHYSICAL_RE.fullmatch, arguments))
+    if path.startswith(("-", "+")) or not path or follows:
         folder = f"$ {index}"  # Not known: a name that no script can use.
     elif is_fixed(path, bindings):
-        folder = tidy_path(path)
+        folder = tidy_path(path, links=physical)
     else:
-        folder = tidy_path(posixpath.join(stack[-1], path))
+        folder = tidy_path(posixpath.join(stack[-1], path), links=physical)
     return [*(stack if word == "pushd" else stack[:-1]), folder]
 
 
@@ -708,7 +726,8 @@ class Folders:
         "" is the directory of the step.
         """
         self.bindings = path_bindings(commands)
-        self.links = makes_links(commands)
+        physical = sets_physical(commands)
+        self.links = physical or makes_links(commands)
         self.stacks: list[list[str]] = []
         # For each statement: where a subshell ends in it, and its first statement.
         self.ends: dict[int, list[tuple[int, int]]] = {}
@@ -724,7 +743,9 @@ class Folders:
             else:
                 stages = stage_parts(command)
                 if moves_shell(command, stages):
-                    stack = next_folders(stages[-1], stack, index, self.bindings)
+                    stack = next_folders(
+                        stages[-1], stack, index, self.bindings, physical=physical
+                    )
 
     def full(self, path: str, index: int, offset: int = 0) -> str:
         """Return the file that PATH names at character OFFSET of statement INDEX."""

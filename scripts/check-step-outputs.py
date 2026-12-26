@@ -36,10 +36,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
 from dataclasses import dataclass, field
-import functools
-import importlib.util
 import pathlib
 import re
 import sys
@@ -69,14 +66,25 @@ YAML_ESCAPES = dict(
 YAML_ESCAPE_RE = re.compile(
     r"\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U(000[0-9A-Fa-f]{5}|0010[0-9A-Fa-f]{4})|(.))"
 )
+YAML_STRING = r"""(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^']|'')*(?:'|$))"""
+YAML_STRING_RE = re.compile(YAML_STRING)
+YAML_COMMENT_RE = re.compile(r"(?<!\S)#")
+# What stands before the value of a line: blanks, list dashes and a key.
+YAML_VALUE_RE = re.compile(
+    rf"""\s*(?:-\s+)*(?:(?:{YAML_STRING}\s*|[^\s"'#\[{{](?:(?!\s\#|:\s).)*):\s+)?"""
+)
+# Each string of a flow mapping, or the `#` that starts a comment.
+YAML_FLOW_RE = re.compile(
+    rf"""(?:[\[{{,]|:(?=\s)|(?<=["']):|^)\s*{YAML_STRING}|(?<!\S)#"""
+)
 BLOCK_HEADER_RE = re.compile(r"^[|>][+-]?$")
 # A `}}` inside a string does not end the expression.
 EXPR_BODY_RE = re.compile(r"((?:'[^']*'|(?!\}\})[^'])*)\}\}")
 FLOW_START_RE = re.compile(r"\s*(?:[\w\"'-]+:\s+)?\{")
 # The key in a flow mapping, `{shell: bash, working-directory: x}`.
 DIRECTORY_RE = re.compile(
-    r"(?:^|[\s{,])[\"']?working-directory[\"']?:"
-    r"(?:\s+(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^,}]+)|\s*$)"
+    r"(?:^|[\s{,])(?:[\"']working-directory[\"']\s*:\s*|working-directory\s*:(?:\s+|$))"
+    r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^,}]+)?"
 )
 # The value of a key with nothing behind it: it stands on the next line or is null.
 UNKNOWN_DIRECTORY = "$"
@@ -100,21 +108,19 @@ UNREAD_STEPS_RE = re.compile(
 )
 
 
-@functools.cache
-def _strip_hash_fn() -> Callable[[str, bool], str]:
-    """Load `_strip_line_hash` from check-ci-test-wiring.py (HISS-19 single reader)."""
-    sibling = _SCRIPTS_DIR / "check-ci-test-wiring.py"
-    spec = importlib.util.spec_from_file_location("check_ci_test_wiring", sibling)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load {sibling}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module._strip_line_hash
+def strip_yaml_comment(line: str, *, flow: bool = False) -> str:
+    """Remove a trailing `#` comment from a line; FLOW when it starts inside `{` or `[`.
 
-
-def strip_yaml_comment(line: str) -> str:
-    """Remove a trailing `#` comment outside quotes using the shared helper."""
-    return _strip_hash_fn()(line, False)
+    A quote opens a string only where a value starts: in `a,b's  # x` it is text.
+    """
+    start = YAML_VALUE_RE.match(line).end()
+    if flow or line[start : start + 1] in {"{", "["}:
+        hits = YAML_FLOW_RE.finditer(line, 0 if flow else start)
+        end = next((hit.start() for hit in hits if hit.group() == "#"), len(line))
+        return line[:end]
+    string = YAML_STRING_RE.match(line, start)
+    comment = YAML_COMMENT_RE.search(line, string.end() if string else start)
+    return line[: comment.start()] if comment else line
 
 
 def yaml_escape(match: re.Match[str]) -> str:
@@ -370,6 +376,15 @@ def split_key_value(stripped: str) -> tuple[str, str] | None:
     return unquote_scalar(key_raw.strip()), rest.strip()
 
 
+def goes_on(lines: list[str], idx: int, key_indent: int) -> bool:
+    """True when the value of the key at line IDX goes on in the next line."""
+    following = next(
+        (line for line in lines[idx + 1 :] if line.strip() and line.lstrip()[0] != "#"),
+        "",
+    )
+    return len(following) - len(following.lstrip(" ")) > key_indent
+
+
 def consume_value_lines(
     lines: list[str],
     idx: int,
@@ -401,11 +416,7 @@ def consume_value_lines(
         return joiner.join(t for _, t in block), next_idx, refs, errors
     text = unquote_scalar(val)
     refs, errors = line_output_refs(text, lineno, display, step_index, bare_expr=is_if)
-    following = next(
-        (line for line in lines[idx + 1 :] if line.strip() and line.lstrip()[0] != "#"),
-        "",
-    )
-    if (is_if or is_run) and len(following) - len(following.lstrip(" ")) > key_indent:
+    if (is_if or is_run) and goes_on(lines, idx, key_indent):
         key = "if" if is_if else "run"
         errors.append(f"{display}:{lineno}: multi-line plain '{key}:' is not supported")
     return text, idx + 1, refs, errors
@@ -459,7 +470,8 @@ def apply_step_entry(
         else:
             step.run_text = text
     elif key == "working-directory":
-        step.directory = text if val else UNKNOWN_DIRECTORY
+        open_end = val[:1] not in {"|", ">"} and goes_on(lines, idx, entry_indent)
+        step.directory = text if val and not open_end else UNKNOWN_DIRECTORY
     return next_idx, refs, errors
 
 
@@ -650,13 +662,15 @@ def default_directory(lines: list[str], idx: int, indent: int) -> str | None:
     """
     flow = False
     for number, raw in enumerate(lines[idx:]):
-        line = strip_yaml_comment(raw)
-        if number and line.strip() and len(line) - len(line.lstrip(" ")) <= indent:
+        line = strip_yaml_comment(raw, flow=flow)
+        depth = len(line) - len(line.lstrip(" "))
+        if number and line.strip() and depth <= indent:
             break
         flow = flow or FLOW_START_RE.match(line) is not None
         found = directory_on(line, flow)
         if found is not None:
-            return found
+            open_end = not flow and goes_on(lines, idx + number, depth)
+            return UNKNOWN_DIRECTORY if open_end else found
         flow = flow and not line.rstrip().endswith("}")
     return None
 
@@ -1689,6 +1703,16 @@ DIRECTORY_CASES: tuple[tuple[str, str, str, str, str, bool], ...] = (
     ("job_escape", "", r'"\x73cripts"', "", "writes.py", True),
     ("step_next_line", "", "", "\n          other", "scripts/writes.py", False),
     ("workflow_next_line", "\n      other", "", "", "scripts/writes.py", False),
+    ("workflow_quote", "a,b's  # note", "", "", "writes.py", True),
+    ("workflow_comment", "scripts  # it's here", "", "", "writes.py", True),
+    ("workflow_string_hash", '"a #b"  # note', "", "", "writes.py", True),
+    ("workflow_goes_on", "scripts\n      other", "", "", "writes.py", False),
+    ("step_quote", "", "", "a,b's  # note", "writes.py", True),
+    ("step_quote_misses", "", "", "scripts's  # note", "writes.py", False),
+    ("step_goes_on", "", "", "scripts\n          other", "writes.py", False),
+    ("step_comment_below", "", "", "scripts\n          # note", "writes.py", True),
+    ("step_block", "", "", ">-\n          scripts", "writes.py", True),
+    ("job_string_hash", "", "'a #b'", "", "writes.py", True),
     ("job_next_line", "", "\n        other", "", "scripts/writes.py", False),
 )
 WRITE_CASE_SCRIPTS = {
@@ -1696,6 +1720,12 @@ WRITE_CASE_SCRIPTS = {
         'import os\nopen(os.environ["GITHUB_OUTPUT"], "a").write("v=1\\n")\n'
     ),
     "a}b/writes.py": (
+        'import os\nopen(os.environ["GITHUB_OUTPUT"], "a").write("v=1\\n")\n'
+    ),
+    "a,b's/writes.py": (
+        'import os\nopen(os.environ["GITHUB_OUTPUT"], "a").write("v=1\\n")\n'
+    ),
+    "a #b/writes.py": (
         'import os\nopen(os.environ["GITHUB_OUTPUT"], "a").write("v=1\\n")\n'
     ),
     "a,b/writes.py": (
@@ -1929,6 +1959,7 @@ NOT_READ_CASES = frozenset(
     | {"step_expression_up", "step_absolute"}
     | {"step_escape_none", "step_escape_half"}
     | {"step_next_line", "workflow_next_line", "job_next_line"}
+    | {"workflow_goes_on", "step_goes_on"}
 )
 NO_STEP = "step 'no' is not defined in job 'b'"
 # YAML below `runs-on:`, and the finding it must give (None: no finding).
@@ -2203,6 +2234,11 @@ def directory_cases() -> list[tuple[str, dict[str, str], str, str | None]]:
     flows = {
         "flow_lines": "      run: {\n        shell: bash,\n        working-directory: scripts}\n",
         "flow_before_block": "      x: {y: z}\n      run:\n        working-directory: a,b\n",
+        "flow_json": '      run: {"shell":"bash","working-directory":"scripts"}\n',
+        "flow_comment": (
+            "      run: {shell: bash,  # it's, {\n"
+            "        name: 'x #, y', working-directory: scripts}\n"
+        ),
         "flow_next_line": "      run:\n        {shell: bash, working-directory: scripts}\n",
     }
     for name, block in flows.items():

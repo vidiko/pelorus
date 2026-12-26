@@ -304,6 +304,10 @@ SHELL_KEYS: tuple[str, ...] = (
     'mkdir -p sub\necho v=1 > "$PWD/t.out"\ncd sub\ncat ../t.out >> "$GITHUB_OUTPUT"',
     'mkdir -p sub\ncd sub; true & wait\necho v=1 > t.out\ncat "../sub/t.out" >> "$GITHUB_OUTPUT"',
     'mkdir -p sub\ncd sub && true\necho v=1 > t.out\ncat ../sub/t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nset -P\necho v=1 > t.out\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nset -eP\ncd r/s\ncd ..\necho v=1 > t.out\ncat ./t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\nset -e\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\nset -u\necho P\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
 )
 # Shell text that does not write the key `v`.
 SHELL_OTHER: tuple[str, ...] = (
@@ -395,6 +399,14 @@ SHELL_OTHER: tuple[str, ...] = (
     'mkdir -p r/s\nln -s r/s alias\necho v=1 > t.out\ncd alias\ncat ../t.out >> "$GITHUB_OUTPUT"',
     'mkdir -p r/s\nln -s r/s alias\necho v=1 > t.out\ncd -P alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
     'mkdir -p r/s\ncommand ln -s r/s alias\necho v=1 > "$PWD/alias/../t.out"\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\nset -P\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\nset -eP\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\nset -euo physical\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\nset -o physical\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\nset -e -P\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\nset "-P"\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
+    "mkdir -p r/s\npython3 -c \"import os; os.symlink('r/s', 'alias')\"\nset -P\necho v=1 > t.out\ncd alias\ncat ../t.out >> \"$GITHUB_OUTPUT\"",
+    'mkdir -p r/s\nln -s r/s alias\nset -P\necho v=1 > t.out\ncd "$PWD/alias/.."\ncat t.out >> "$GITHUB_OUTPUT"',
 )
 
 
