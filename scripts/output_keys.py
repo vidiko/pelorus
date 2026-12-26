@@ -14,8 +14,8 @@ import re
 # A key that repeats many variables with many values can be spelled in very many
 # ways. Above this count it is reported as missing.
 KEY_STATES_MAX = 4096
-# The start of a line.
-LINE_START = r"^[ \t]*"
+# The start of a line. The runner keeps blanks: `  v=1` sets the output `  v`.
+LINE_START = r"^"
 KEY_END = r"(?:=|<<(?!<))"
 KEY_TEMPLATE = r"((?:[\w.-]|\$\{\w+\}|\$(?=\w))+)"
 KEY_TOKEN_RE = re.compile(r"\$\{(\w+)\}|\$(\w+)|([\w.-]+)")

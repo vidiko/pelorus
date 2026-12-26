@@ -59,7 +59,8 @@ OUTPUT_ALIAS_RE = re.compile(
     r"^\s*(?:(?:export|local|readonly|declare)\s+)?([A-Za-z_]\w*)="
     r"[\"']?\$\{?GITHUB_OUTPUT\}?[\"']?\s*$"
 )
-LITERAL_ASSIGN_RE = re.compile(r"\b([A-Za-z_]\w*)=([A-Za-z0-9_.-]+)\b")
+ESCAPED_RE = re.compile(r"\\[\\\n]")
+LITERAL_ASSIGN_RE = re.compile(r"([A-Za-z_]\w*)=([\w.-]+)")
 INTERPRETER_RE = re.compile(r"(?:.*/)?(?:python(?:3(?:\.\d+)?)?|bash|sh)")
 PYTHON_RE = re.compile(r"(?:.*/)?python(?:3(?:\.\d+)?)?")
 REPO_SCRIPT_RE = re.compile(r"[A-Za-z0-9_.-][A-Za-z0-9_./-]*\.(?:py|sh|bash)")
@@ -113,13 +114,22 @@ class Place:
 
 
 @dataclass
+class Body:
+    """A here-document: its closing word, `<<-` or not, quoted word or not, its text."""
+
+    word: str
+    dashed: bool
+    literal: bool
+    text: str = ""
+
+
+@dataclass
 class Command:
     """One shell statement: raw text, same-length text with quotes masked, bodies."""
 
     text: str
     flat: str
-    heredocs: list[tuple[str, bool]] = field(default_factory=list)
-    bodies: list[str] = field(default_factory=list)
+    bodies: list[Body] = field(default_factory=list)
     # Where the text after the last `case` pattern starts.
     pattern_end: int = 0
 
@@ -176,23 +186,134 @@ def _quote_step(text: str, i: int, stack: list[str]) -> int:
     return 1
 
 
-def _read_bodies(text: str, i: int, owners: list[Command]) -> int:
-    """Read the here-document bodies that start at text[i]; return the next index."""
-    for command in owners:
-        for word, dashed in command.heredocs:
-            lines: list[str] = []
-            for _ in range(text.count("\n", i) + 1):
-                if i >= len(text):
-                    break
-                end = text.find("\n", i)
-                end = len(text) if end < 0 else end
-                line = text[i:end]
-                i = end + 1
-                if (line.lstrip("\t") if dashed else line).rstrip() == word:
-                    break
-                lines.append(line)
-            command.bodies.append("\n".join(lines) + "\n")
+def _goes_on(body: Body, lines: list[str]) -> bool:
+    """True when the last of LINES ends in a backslash that joins the next line to it."""
+    last = lines[-1] if lines and not body.literal else ""
+    return (len(last) - len(last.rstrip("\\"))) % 2 == 1
+
+
+def _join_lines(match: re.Match[str]) -> str:
+    """Return a backslash pair as it is, nothing for a backslash and a line end."""
+    return "" if match.group(0) == "\\\n" else match.group(0)
+
+
+def _read_bodies(text: str, i: int, bodies: list[Body]) -> int:
+    """Fill the here-documents whose text starts at text[i]; return the next index."""
+    for body in bodies:
+        lines: list[str] = []
+        for _ in range(text.count("\n", i) + 1):
+            if i >= len(text):
+                break
+            end = text.find("\n", i)
+            end = len(text) if end < 0 else end
+            line = text[i:end].lstrip("\t") if body.dashed else text[i:end]
+            i = end + 1
+            if line.rstrip() == body.word and not _goes_on(body, lines):
+                break
+            lines.append(line)
+        body.text = "\n".join(lines) + "\n"
+        if not body.literal:
+            body.text = ESCAPED_RE.sub(_join_lines, body.text)
     return i
+
+
+def _is_shift(text: str, i: int) -> bool:
+    """True when `<<` at text[i] is the operator of `(( ))`."""
+    line = text[text.rfind("\n", 0, i) + 1 : i]
+    return line.rfind("((") > line.rfind("))")
+
+
+class Splitter:
+    """The state of `split_script`: where it reads, and what it has read."""
+
+    def __init__(self, text: str) -> None:
+        """Start at the first character of TEXT."""
+        self.text = text
+        self.at = 0
+        self.stack: list[str] = []
+        self.current = Command("", "")
+        self.commands: list[Command] = []
+        # The here-documents that start after the current line.
+        self.waiting: list[Body] = []
+
+    def step(self) -> None:
+        """Read the next part of the text."""
+        text, i = self.text, self.at
+        if text.startswith("\\\n", i) and self.stack[-1:] not in (["'"], ["$'"]):
+            self.at += 2  # the shell joins the two lines
+            return
+        # In `$( )` a comment or here-document can hold a quote that opens nothing.
+        code = not self.stack or self.stack[-1] == ")"
+        if code and (self._comment() or self._heredoc() or self._line_end()):
+            return
+        if not self.stack and self._separator():
+            return
+        quoted = bool(self.stack)
+        size = _quote_step(text, i, self.stack)
+        masked = quoted or bool(self.stack) or size > 1
+        self._add(text[i : i + size], masked=masked)
+
+    def _add(self, piece: str, *, masked: bool) -> None:
+        """Give the current statement PIECE, the next characters of the text."""
+        self.current.text += piece
+        self.current.flat += MASK * len(piece) if masked else piece
+        self.at += len(piece)
+
+    def _end_statement(self) -> None:
+        """Close the current statement and start the next one."""
+        self.commands.append(self.current)
+        self.current = Command("", "")
+
+    def _comment(self) -> bool:
+        """Skip a comment."""
+        before = self.current.text[-1:]
+        if self.text[self.at] != "#" or (before and not before.isspace()):
+            return False
+        end = self.text.find("\n", self.at)
+        self.at = len(self.text) if end < 0 else end
+        return True
+
+    def _heredoc(self) -> bool:
+        """Read `<<WORD`; the text of one inside `$( )` belongs to no statement."""
+        match = HEREDOC_RE.match(self.text, self.at)
+        if (
+            not match
+            or self.current.text.endswith("<")
+            or _is_shift(self.text, self.at)
+        ):
+            return False
+        dash, single, double, plain = match.groups()
+        literal = plain is None or match.group(0)[-len(plain) - 1] == "\\"
+        body = Body(single or double or plain, bool(dash), literal)
+        self.waiting.append(body)
+        if not self.stack:
+            self.current.bodies.append(body)
+        self.current.text += " "
+        self.current.flat += MASK if self.stack else BODY_MARK
+        self.at = match.end()
+        return True
+
+    def _line_end(self) -> bool:
+        """Read a line end and the here-documents after it; `|` continues a pipeline."""
+        if self.text[self.at] != "\n":
+            return False
+        self.at = _read_bodies(self.text, self.at + 1, self.waiting)
+        self.waiting = []
+        if self.stack or self.current.flat.rstrip().endswith(("|", "|&")):
+            self.current.text += "\n"
+            self.current.flat += MASK if self.stack else " "
+        else:
+            self._end_statement()
+        return True
+
+    def _separator(self) -> bool:
+        """Read `;`, `&&`, `||` or `&`."""
+        match = SEPARATOR_RE.match(self.text, self.at)
+        if match is None:
+            return False
+        self._end_statement()
+        self.at = match.end()
+        return True
 
 
 def split_script(text: str) -> list[Command]:
@@ -200,46 +321,14 @@ def split_script(text: str) -> list[Command]:
 
     Pipelines stay in one statement. Comments are dropped.
     """
-    text = text.replace("\\\n", "  ")
-    commands: list[Command] = []
-    current = Command("", "")
-    line_start = 0
-    stack: list[str] = []
-    i = 0
+    reader = Splitter(text)
     for _ in range(len(text) + 1):
-        if i >= len(text):
+        if reader.at >= len(text):
             break
-        if not stack:
-            separator = SEPARATOR_RE.match(text, i)
-            heredoc = HEREDOC_RE.match(text, i)
-            if text[i] == "\n" or separator:
-                commands.append(current)
-                current = Command("", "")
-                i = separator.end() if separator else i + 1
-                if separator is None:
-                    i = _read_bodies(text, i, commands[line_start:])
-                    line_start = len(commands)
-                continue
-            if text[i] == "#" and (not current.text or current.text[-1].isspace()):
-                end = text.find("\n", i)
-                i = len(text) if end < 0 else end
-                continue
-            if heredoc and not current.text.endswith("<"):
-                word = heredoc.group(2) or heredoc.group(3) or heredoc.group(4)
-                current.heredocs.append((word, bool(heredoc.group(1))))
-                current.text += " "
-                current.flat += BODY_MARK
-                i = heredoc.end()
-                continue
-        quoted = bool(stack)
-        size = _quote_step(text, i, stack)
-        piece = text[i : i + size]
-        masked = quoted or bool(stack) or size > 1
-        current.text += piece
-        current.flat += MASK * len(piece) if masked else piece
-        i += size
-    commands.append(current)
-    commands = [item for item in commands if item.text.strip()]
+        reader.step()
+    commands = [
+        item for item in [*reader.commands, reader.current] if item.text.strip()
+    ]
     find_blocks(commands)
     return commands
 
@@ -274,6 +363,15 @@ def stage_parts(command: Command) -> list[Command]:
 
 def command_text(stage: Command) -> str:
     """Return a stage from its command word on; "" for a bare assignment."""
+    return split_assignments(stage)[1]
+
+
+def split_assignments(stage: Command) -> tuple[list[str], str]:
+    """Return the assignments at the start of a stage, and its text after them.
+
+    `export a=1 b=2` holds nothing else, so the text is "".
+    """
+    found: list[str] = []
     rest = stage.text.strip()
     for _ in range(len(rest) + 1):
         match = WORD_OR_BRACE_RE.match(rest)
@@ -283,10 +381,14 @@ def command_text(stage: Command) -> str:
         if word in LEAD_WORDS:
             rest = rest[match.end() :].lstrip()
             continue
+        if word in DECLARE_WORDS:
+            return [*found, *split_arguments(rest)[1:]], ""
         if not ASSIGN_WORD_RE.match(word):
-            return "" if word in DECLARE_WORDS else rest
-        rest = after_assignment(rest)
-    return rest
+            break
+        after = after_assignment(rest)
+        found.append(rest[: len(rest) - len(after)].rstrip())
+        rest = after
+    return found, rest
 
 
 def after_assignment(text: str) -> str:
@@ -519,13 +621,13 @@ def output_writers(commands: list[Command]) -> list[Writer]:
 
 
 def literal_bindings(commands: list[Command]) -> dict[str, list[str]]:
-    """Collect `NAME=literal` shell variables, each with its distinct values."""
+    """Collect `NAME=literal` shell variables, each with its values."""
     bindings: dict[str, list[str]] = {}
-    for command in commands:
-        for name, value in LITERAL_ASSIGN_RE.findall(command.text):
-            values = bindings.setdefault(name, [])
-            if value not in values:
-                values.append(value)
+    for stage in [stage for command in commands for stage in stage_parts(command)]:
+        for word in split_assignments(stage)[0]:
+            match = LITERAL_ASSIGN_RE.fullmatch(normal_word(word))
+            if match:
+                bindings.setdefault(match.group(1), []).append(match.group(2))
     return bindings
 
 
@@ -583,6 +685,23 @@ def field_lines(layout: str, arguments: list[str]) -> list[str]:
     return lines
 
 
+def hide_literal_dollars(text: str) -> str:
+    """Mask each `$` inside single quotes: the shell puts no value there."""
+    stack: list[str] = []
+    found = ""
+    i = 0
+    for _ in range(len(text)):
+        if i >= len(text):
+            break
+        size = _quote_step(text, i, stack)
+        piece = text[i : i + size]
+        opens = piece == "$'"
+        hidden = stack[-1:] in (["'"], ["$'"]) and not opens
+        found += piece.replace("$", MASK) if hidden else piece
+        i += size
+    return found
+
+
 def prints_key(stage: Command, name: str, bindings: dict[str, list[str]]) -> bool:
     """True when the arguments of `echo` or `printf` start a line with the key NAME.
 
@@ -592,7 +711,7 @@ def prints_key(stage: Command, name: str, bindings: dict[str, list[str]]) -> boo
     word = command_word(stage)
     if word not in PRINTERS:
         return False
-    shown = without_redirects(stage)[len(word) :]
+    shown = hide_literal_dollars(without_redirects(stage)[len(word) :])
     if word == "echo":
         lines = [shown if ECHO_ESCAPES_RE.match(shown) else printed_word(shown)]
     else:
@@ -612,7 +731,9 @@ def commands_write(
         if prints_key(stage, name, bindings):
             return True
         if reads_body(stage) and passes_input(stage):
-            if has_key(stage.bodies[-1], name, LINE_START, bindings):
+            body = stage.bodies[-1]
+            text = body.text.replace("$", MASK) if body.literal else body.text
+            if has_key(text, name, LINE_START, bindings):
                 return True
     return False
 
@@ -654,41 +775,47 @@ def body_writes(stages: list[Command], name: str, *, redirected: bool) -> bool:
         if script or not reads_body(stage) or not INTERPRETER_RE.fullmatch(runner):
             continue
         reader = python_writes if PYTHON_RE.fullmatch(runner) else shell_script_writes
-        if reader(stage.bodies[-1], name, redirected=redirected):
+        if reader(stage.bodies[-1].text, name, redirected=redirected):
             return True
     return False
 
 
-def changes_directory(commands: list[Command]) -> bool:
-    """True when a script changes its directory, so that relative paths move."""
-    return any(
-        command_word(stage) in ("cd", "pushd")
-        for command in commands
+def first_move(commands: list[Command]) -> int:
+    """Return the number of the first statement that changes the directory."""
+    for index, command in enumerate(commands):
+        if any(command_word(s) in ("cd", "pushd") for s in stage_parts(command)):
+            return index
+    return len(commands)
+
+
+def scripts_not_read(run_text: str, place: Place) -> list[str]:
+    """Return the repository scripts of a step that run in an unknown directory."""
+    commands = split_script(run_text)
+    known = 0 if place.directory is None else first_move(commands)
+    scripts = [
+        run_target(stage)[1]
+        for command in commands[known:]
         for stage in stage_parts(command)
-    )
+    ]
+    return [script for script in scripts if REPO_SCRIPT_RE.fullmatch(script)]
 
 
 def step_writes_output(run_text: str, name: str, place: Place) -> bool:
     """True when the `run:` text of a step that starts in PLACE writes the output NAME."""
     commands = split_script(run_text)
-    if changes_directory(commands):
-        place = Place(place.root, None)
     writers = output_writers(commands)
     if commands_write(writers, literal_bindings(commands), name):
         return True
-    for writer in writers:
-        if body_writes(writer.stages, name, redirected=True):
-            return True
-        if any(
-            script_writes(stage, name, place, redirected=True)
+    known = first_move(commands)
+    moved = Place(place.root, None)
+    everything = [Writer(i, stage_parts(item)) for i, item in enumerate(commands)]
+    runs = [(writer, True) for writer in writers]
+    runs += [(writer, False) for writer in everything]
+    for writer, redirected in runs:
+        here = place if writer.index < known else moved
+        if body_writes(writer.stages, name, redirected=redirected) or any(
+            script_writes(stage, name, here, redirected=redirected)
             for stage in writer.stages
         ):
             return True
-    return any(
-        body_writes(stage_parts(command), name, redirected=False)
-        or any(
-            script_writes(stage, name, place, redirected=False)
-            for stage in stage_parts(command)
-        )
-        for command in commands
-    )
+    return False

@@ -648,11 +648,13 @@ produces no output (pull request 513). The fast-suite test `step-outputs`
   Names compare without regard to letter case,
   as in the Actions runner;
 - a referenced local `uses: ./path` action must declare `<name>` in its
-  `outputs:`. Remote `uses:` actions are skipped because their metadata lives
-  outside the repository.
+  `outputs:`. The path starts at the repository root. A path with no `action.yml`
+  in this checkout, such as one in a second checkout, is reported as not verified.
+  Remote `uses:` actions are skipped because their metadata lives outside the
+  repository.
 
 Only `echo` and `printf` count as printing their arguments, and the name must start
-a line. Only `cat`, `tee`, `sort`, `uniq`, `head`, `tail`, `tr`, `sed`, `grep` and
+a line with no blank before it. Only `cat`, `tee`, `sort`, `uniq`, `head`, `tail`, `tr`, `sed`, `grep` and
 `awk` count as passing on what they read, and only when they name no other input
 (`echo v=1 | cat < file` does not count). What these filters change or drop is not
 worked out. In Python (`scripts/python_output_writes.py`) the check starts at each
@@ -663,18 +665,25 @@ call does not count.
 The check reads text and runs nothing: a write that can never execute still counts.
 So does text in a file that a later `>` overwrites before the step copies the file.
 So does a `name=` text whose line an earlier write already began without ending it.
+A variable in a key can have any value that the script gives it, before or after the use.
 Any other form, such as `jq`, `python3 -c`, a key built from the arguments of a shell
-function, a here-document inside `$( )` or a PowerShell string, is reported as missing.
+function or by a command (`$(name)=1`), a here-document inside `$( )` or a PowerShell
+string, is reported as missing.
+Also reported as missing are an `exec >>` for the rest of the script, a redirect at the
+call of a shell function, `${GITHUB_OUTPUT:?}`, and a script named through a variable
+(`"$PWD/w.py"`) or after an interpreter option with its own value (`-X utf8`).
 A `name=` line inside a longer value (`body<<EOF`) counts as a write. The `\n` of a
 plain `echo` or of a `%s` argument is no line break, as in bash.
 Script paths start in the step's `working-directory`, or in the one from
-`defaults.run`. After `cd` or `pushd`, or when that directory is an expression or an
-absolute path, a script the step runs is not read and its output is reported as missing.
+`defaults.run`. From the first `cd` or `pushd` on, or when that directory is an
+expression or an absolute path, a script the step runs is not read. The finding then
+names the script and says that its working directory is not known. A script that runs
+before the first `cd` is read.
 Unrecognised YAML, an `if:` or `run:` over several lines without `|` or `>`, an
 expression over several lines, dynamic `steps[...]` forms and `steps` passed as
 a whole fail closed with `file:line`. So does a workflow, an action or a local
-`uses:` path that leads out of the repository through a link or `..`; a file named on
-the command line may be anywhere. `step-outputs-self-test` runs the planted
+`uses:` path that leads out of the repository through a link or `..`, whether or not a
+step reads an output of that action; a file named on the command line may be anywhere. `step-outputs-self-test` runs the planted
 cases on every platform.
 
 No call may name a keyword argument and also forward its function's `**kw`
@@ -748,7 +757,7 @@ and refuses:
   together with a positional `nargs` shape that refuses mixed positional and
   option arguments (`FILE --opt FILE`, pull request 507): `*`, `+`, an integer
   `>= 2`, or `?` when the parser defines two or more positionals (refused by
-  Python 3.10 and 3.11 only; the other shapes by 3.10 to 3.15). Such parsers
+  Python 3.10 to 3.12.3, not by 3.12.14; the other shapes by 3.10 to 3.15). Such parsers
   must go through `parse_mixed_args()` in `scripts/cli_args.py`. A direct
   `parse_intermixed_args()` is refused too: Python 3.10 to 3.12.3 read an
   option after `--` as an option, so `-- --self-test` did not check a file

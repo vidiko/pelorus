@@ -19,7 +19,8 @@ Rules:
    parse_intermixed_args(): Python 3.10 to 3.12.3 read an option after '--' as
    an option in the latter. Measured failing shapes of parse_args():
    nargs '*', '+' and an int >= 2 on Python 3.10 to 3.15; '?' when the parser has
-   two or more positionals on 3.10 and 3.11 only. Parsers using add_subparsers(), argparse.REMAINDER,
+   two or more positionals on 3.10 to 3.12.3, no longer on 3.12.14. Parsers using
+   add_subparsers(), argparse.REMAINDER,
    argparse.PARSER, or a positional in add_mutually_exclusive_group() are exempt
    because parse_intermixed_args() raises TypeError on them.
    Limits (Rule 3): follows parser variables (module-level ones into functions),
@@ -1089,9 +1090,10 @@ def mixed_args_failures() -> list[str]:
     plus = argparse.ArgumentParser(prefix_chars="+")
     plus.add_argument("+opt", action="store_true")
     plus.add_argument("files", nargs="*")
-    got = parse_mixed_args(plus, ["--", "+opt"])
-    if (got.opt, got.files) != (False, ["+opt"]):
-        failures.append(f"parse_mixed_args with prefix '+': got {got}")
+    for word in ("+opt", "--"):
+        got = parse_mixed_args(plus, ["--", word])
+        if (got.opt, got.files) != (False, [word]):
+            failures.append(f"parse_mixed_args with prefix '+', {word}: got {got}")
     # Python 3.12 and newer read that line right either way, so check the method too.
     with mock.patch.object(plus, "parse_intermixed_args") as intermixed:
         parse_mixed_args(plus, ["--", "+opt"])

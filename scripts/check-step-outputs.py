@@ -53,7 +53,7 @@ sys.dont_write_bytecode = True
 from cli_args import parse_mixed_args  # noqa: E402
 from shell_scan import WORKFLOW_SUFFIXES  # noqa: E402
 from python_output_writes import python_writes  # noqa: E402
-from step_output_writes import Place, step_writes_output  # noqa: E402
+from step_output_writes import Place, scripts_not_read, step_writes_output  # noqa: E402
 import step_output_cases  # noqa: E402
 import tracked_python  # noqa: E402
 
@@ -949,11 +949,7 @@ def resolve_local_action_outputs(
     """Return `(declared_outputs, error)` for a local `./...` action target."""
     if uses_target in cache:
         return cache[uses_target]
-    rel_dir = uses_target.removeprefix("./").strip("/")
-    action_dir = repo_root / rel_dir
-    if not action_dir.is_dir() and ".github/actions/" in rel_dir:
-        suffix = rel_dir[rel_dir.index(".github/actions/") :]
-        action_dir = repo_root / suffix
+    action_dir = repo_root / uses_target
     action_file = next(
         (
             action_dir / candidate
@@ -963,7 +959,11 @@ def resolve_local_action_outputs(
         None,
     )
     if action_file is None:
-        result = (None, f"local action '{uses_target}' has no action.yml")
+        result = (
+            None,
+            f"local action '{uses_target}' has no action.yml in this checkout, "
+            "so its outputs are not verified",
+        )
         cache[uses_target] = result
         return result
     if not action_file.resolve().is_relative_to(repo_root.resolve()):
@@ -995,7 +995,38 @@ def step_place(step: StepDef, scope: ScopeSpec, repo_root: pathlib.Path) -> Plac
     """Return where a step runs; its own `working-directory` goes before the default."""
     directory = scope.directory if step.directory is None else step.directory
     text = directory or ""
-    return Place(repo_root, None if "${{" in text else text)
+    fixed = "${{" not in text and not text.startswith(("/", "~", "$"))
+    return Place(repo_root, text if fixed else None)
+
+
+def missing_write(
+    step: StepDef, output: str, scope: ScopeSpec, repo_root: pathlib.Path
+) -> str | None:
+    """Return why a `run:` step gives no OUTPUT, None when it writes it."""
+    text = step.run_text or ""
+    place = step_place(step, scope, repo_root)
+    if step_writes_output(text, output, place):
+        return None
+    scripts = scripts_not_read(text, place)
+    if not scripts:
+        return f"is a run: step that never writes '{output}' to GITHUB_OUTPUT"
+    return (
+        f"is a run: step with no write of '{output}' that this check can see: it did "
+        f"not read {', '.join(scripts)}, whose working directory it does not know"
+    )
+
+
+def outside_action_findings(
+    scope: ScopeSpec, display: str, repo_root: pathlib.Path
+) -> list[str]:
+    """Report each local `uses:` path that leads out of the repository."""
+    root = repo_root.resolve()
+    return [
+        f"{display}:{step.lineno}: local action '{step.uses}' is outside the repository"
+        for step in scope.steps
+        if (step.uses or "").startswith("./")
+        and not (root / (step.uses or "")).resolve().is_relative_to(root)
+    ]
 
 
 def verify_scope_refs(
@@ -1006,7 +1037,7 @@ def verify_scope_refs(
 ) -> list[str]:
     """Check every `steps.ID.outputs.NAME` reference in one job or action scope."""
     by_id = {s.step_id.lower(): s for s in scope.steps if s.step_id is not None}
-    findings: list[str] = []
+    findings = outside_action_findings(scope, display, repo_root)
     for ref in scope.refs:
         target = by_id.get(ref.step_id.lower())
         if target is None:
@@ -1024,11 +1055,11 @@ def verify_scope_refs(
             )
             continue
         if target.run_text is not None:
-            place = step_place(target, scope, repo_root)
-            if not step_writes_output(target.run_text, ref.output, place):
+            reason = missing_write(target, ref.output, scope, repo_root)
+            if reason is not None:
                 findings.append(
-                    f"{display}:{ref.lineno}: step '{ref.step_id}' (line {target.lineno}) "
-                    f"is a run: step that never writes '{ref.output}' to GITHUB_OUTPUT"
+                    f"{display}:{ref.lineno}: step '{ref.step_id}' "
+                    f"(line {target.lineno}) {reason}"
                 )
             continue
         if target.uses is not None and target.uses.startswith("./"):
@@ -1557,6 +1588,8 @@ WRITE_CASES: tuple[tuple[str, str, bool], ...] = (
     ("shell_body_runs", "bash <<'E'" + OUT + "echo v=1\nE\n", True),
     ("script_after_cd", "cd scripts\npython3 scripts/writes.py\n", False),
     ("script_after_pushd", "pushd scripts\npython3 scripts/writes.py\n", False),
+    ("script_before_cd", "python3 scripts/writes.py\ncd scripts\n", True),
+    ("printer_before_cd", "python3 scripts/prints.py" + OUT + "cd x\n", True),
     ("script_absolute", "python3 /scripts/writes.py\n", False),
     ("stderr_pipe_other_file", "echo v=1 > x |& cat" + OUT, False),
     ("python_pair_letter_case", "python3 scripts/upper_pairs.py" + OUT, True),
@@ -1817,6 +1850,12 @@ PYTHON_CASES: tuple[tuple[str, str, bool, bool], ...] = (
     ("syntax_error", 'print("v=1"\n', True, False),
 )
 READS_V = "is a run: step that never writes 'v' to GITHUB_OUTPUT"
+NOT_READ = "whose working directory it does not know"
+# The cases whose script the check cannot read, so that it says so.
+NOT_READ_CASES = frozenset(
+    {"script_after_cd", "script_after_pushd", "step_expression"}
+    | {"step_expression_up", "step_absolute"}
+)
 NO_STEP = "step 'no' is not defined in job 'b'"
 # YAML below `runs-on:`, and the finding it must give (None: no finding).
 YAML_CASES: tuple[tuple[str, str, str | None], ...] = (
@@ -1909,7 +1948,28 @@ YAML_CASES: tuple[tuple[str, str, str | None], ...] = (
         "missing_local_action",
         "    steps:\n      - id: s\n        uses: ./gone\n"
         "      - run: a ${{ steps.s.outputs.v }}\n",
-        "local action './gone' has no action.yml",
+        "local action './gone' has no action.yml in this checkout",
+    ),
+    (
+        "local_action_of_other_checkout",
+        "    steps:\n      - id: s\n        uses: ./other/.github/actions/a\n"
+        "      - run: a ${{ steps.s.outputs.v }}\n",
+        "local action './other/.github/actions/a' has no action.yml in this checkout",
+    ),
+    (
+        "outside_action_not_read",
+        "    steps:\n      - uses: ./../out\n",
+        ":7: local action './../out' is outside the repository",
+    ),
+    (
+        "outside_action_through_directory",
+        "    steps:\n      - uses: ./a/../../out\n",
+        ":7: local action './a/../../out' is outside the repository",
+    ),
+    (
+        "inside_action_through_directory",
+        "    steps:\n      - uses: ./a/../b\n",
+        None,
     ),
     ("alias_list_item", "    needs:\n      - *x\n", ":7: YAML anchors"),
     ("anchor", "    steps:\n      - run: &x a\n", ":7: YAML anchors"),
@@ -2011,6 +2071,13 @@ ACTION_CASES: tuple[tuple[str, str, str], ...] = (
 )
 
 
+def write_finding(name: str, writes: bool) -> str | None:
+    """Return the finding that the case NAME must give, None when it WRITES."""
+    if writes:
+        return None
+    return NOT_READ if name in NOT_READ_CASES else READS_V
+
+
 def table_cases() -> list[tuple[str, dict[str, str], str, str | None]]:
     """Return the write, YAML, workflow and action tables in the form of SELF_TEST_CASES."""
     target = ".github/workflows/w.yml"
@@ -2022,7 +2089,7 @@ def table_cases() -> list[tuple[str, dict[str, str], str, str | None]]:
             "      - run: echo ${{ steps.s.outputs.v }}\n"
         )
         tree = {**WRITE_CASE_SCRIPTS, target: text}
-        found.append((f"write_{name}", tree, target, None if writes else READS_V))
+        found.append((f"write_{name}", tree, target, write_finding(name, writes)))
     for name, body, expected in YAML_CASES:
         found.append((f"yaml_{name}", {target: JOB_HEAD + body}, target, expected))
     for name, text, expected in WORKFLOW_CASES:
@@ -2048,7 +2115,8 @@ def directory_cases() -> list[tuple[str, dict[str, str], str, str | None]]:
             + "      - run: echo ${{ steps.s.outputs.v }}\n"
         )
         tree = {**WRITE_CASE_SCRIPTS, target: text}
-        found.append((f"directory_{name}", tree, target, None if writes else READS_V))
+        expected = write_finding(name, writes)
+        found.append((f"directory_{name}", tree, target, expected))
     text = (
         JOB_HEAD
         + "    defaults:\n      run:\n        shell: bash\n    steps:\n"

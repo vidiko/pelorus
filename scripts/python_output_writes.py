@@ -32,12 +32,12 @@ from dataclasses import dataclass
 
 from output_keys import LINE_START, has_key
 
-# The part of a value that is wanted, outermost first: an element by its index,
-# any element or key (EACH), or any value of a dictionary (VALUE).
+# The part of a value that is wanted, outermost first: an element by its index or
+# key, any element or key (EACH), or any value of a dictionary (VALUE).
 Path = tuple[object, ...]
 Item = tuple[ast.AST, Path]
-EACH = "each"
-VALUE = "value"
+EACH = ("each",)
+VALUE = ("value",)
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
 SCOPES = (*FUNCTIONS, *COMPREHENSIONS, ast.Module)
@@ -107,8 +107,31 @@ def parameter_values(function: ast.AST, call: ast.Call) -> dict[str, ast.expr]:
         if isinstance(value, ast.Starred):
             break
         found[place.arg] = value
-    found.update({k.arg: k.value for k in call.keywords if k.arg})
+    named = {k.arg: k.value for k in call.keywords if k.arg}
+    found.update(named)
+    if args.vararg:
+        found[args.vararg.arg] = ast.List(elts=rest_of(call, places), ctx=ast.Load())
+    if args.kwarg:
+        taken = {place.arg for place in [*args.args, *args.kwonlyargs]}
+        extra = {k: value for k, value in named.items() if k not in taken}
+        keys: list[ast.expr | None] = [ast.Constant(key) for key in extra]
+        found[args.kwarg.arg] = ast.Dict(keys=keys, values=[*extra.values()])
     return found
+
+
+def rest_of(call: ast.Call, places: list[ast.arg]) -> list[ast.expr]:
+    """Return the arguments of a call that its named PLACES do not take."""
+    stars = [i for i, arg in enumerate(call.args) if isinstance(arg, ast.Starred)]
+    return call.args[min([len(places), *stars]) :]
+
+
+def outer_parts(node: ast.AST) -> list[ast.AST]:
+    """Return the children of NODE that Python runs outside the scope NODE opens."""
+    if isinstance(node, ast.arguments):
+        return [*node.defaults, *(value for value in node.kw_defaults if value)]
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return [*node.decorator_list]
+    return []
 
 
 class Program:
@@ -126,11 +149,14 @@ class Program:
         self.nodes: list[ast.AST] = [tree]
         for node in self.nodes:  # grows: parents come before their children
             inner = node if isinstance(node, SCOPES) else self.scopes[node]
+            outer = outer_parts(node)
+            if isinstance(node, ast.comprehension) and self._is_first_loop(node):
+                outer = [node.iter]
             for child in ast.iter_child_nodes(node):
                 if isinstance(child, ast.expr_context):
                     continue  # one shared object for every name
                 self.parents[child] = node
-                self.scopes[child] = inner
+                self.scopes[child] = self.scopes[inner] if child in outer else inner
                 self.nodes.append(child)
         for node in self.nodes:
             self._declare(node)
@@ -138,6 +164,10 @@ class Program:
             self._bind_statement(node)
             if isinstance(node, ast.Call):
                 self._bind_call(node)
+
+    def _is_first_loop(self, node: ast.comprehension) -> bool:
+        """True for the first `for` of a comprehension: its list is read outside."""
+        return getattr(self.parents[node], "generators")[0] is node
 
     def _declare(self, node: ast.AST) -> None:
         """Record functions with their parameters and results, and shared names."""
@@ -249,14 +279,26 @@ class Program:
         return found
 
 
+def dictionary_part(node: ast.Dict, step: object, rest: Path) -> list[Item]:
+    """Return the keys (EACH) of a dictionary, or the values that STEP can name."""
+    found: list[Item] = []
+    for key, value in zip(node.keys, node.values):
+        if key is None:  # `**value`
+            found.append((value, (step, *rest)))
+        elif step == EACH:
+            found.append((key, rest))
+        elif step == VALUE or not isinstance(key, ast.Constant) or key.value == step:
+            found.append((value, rest))
+    return found
+
+
 def element(node: ast.AST, path: Path) -> list[Item]:
     """Return the parts of a list, tuple, set or dictionary that PATH names."""
     if not path:
         return []
     first, rest = path[0], path[1:]
     if isinstance(node, ast.Dict):
-        wanted = node.keys if first == EACH else node.values
-        return [(value, rest) for value in wanted if value is not None]
+        return dictionary_part(node, first, rest)
     if isinstance(node, ast.DictComp):
         return [(node.key if first == EACH else node.value, rest)]
     if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
@@ -314,7 +356,7 @@ def follow(program: Program, node: ast.AST, path: Path) -> list[Item]:
         return [(node.value, path)]
     if isinstance(node, ast.Subscript):
         index = node.slice.value if isinstance(node.slice, ast.Constant) else None
-        step = index if type(index) is int else VALUE
+        step = index if type(index) in (int, str) else VALUE
         return [(node.value, (step, *path))]
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) and path:
         return [(node.left, path), (node.right, path)]
@@ -384,6 +426,15 @@ def follow_text(program: Program, node: ast.AST, path: Path) -> list[Item]:
             return [(node.args[0], (EACH,))]
         return []
     return follow(program, node, path)
+
+
+def follow_later_lines(program: Program, node: ast.AST, path: Path) -> list[Item]:
+    """Like `follow_text`, for text that can stand anywhere in a line."""
+    if not path and is_joined(node):
+        return [(part, ()) for part in line_text(node)[1]]
+    if not path and call_name(node) == "join" and isinstance(node, ast.Call):
+        return [(arg, (EACH,)) for arg in node.args[:1]]
+    return follow_text(program, node, path)
 
 
 def sources(
@@ -459,16 +510,34 @@ def is_output_file(program: Program, node: ast.AST, *, redirected: bool) -> bool
 
 
 def printed_text(node: ast.Call) -> list[Item]:
-    """Return the text that a `print` call makes from its arguments."""
+    """Return the text that a `print` call makes from its arguments.
+
+    `print(*x)` gives two texts: the line that the first element starts, and one in
+    which each element stands after other text.
+    """
     between = text_of(keyword(node, "sep"))
     between = " " if between is None else between
     parts: list[ast.expr] = []
+    found: list[Item] = []
     for arg in node.args:
         if isinstance(arg, ast.Starred) and not between.endswith("\n"):
-            # Only the first element can stand at the start of a line.
+            found.append((ast.JoinedStr(values=[ast.Constant(" "), arg]), ()))
             arg = ast.Subscript(arg.value, ast.Constant(0), ast.Load())
         parts += [arg, ast.Constant(between)]
-    return [(ast.JoinedStr(values=parts[:-1]), ())] if parts else []
+    return [(ast.JoinedStr(values=parts[:-1]), ()), *found] if parts else []
+
+
+def prints_to_output(program: Program, node: ast.Call, *, redirected: bool) -> bool:
+    """True when a `print` call writes to the output file; `file=None` is stdout."""
+    file = keyword(node, "file")
+    if file is None:
+        return redirected
+    default = any(
+        isinstance(item, ast.Constant) and item.value is None
+        for item in sources(program, [(file, ())])
+    )
+    reaches = is_output_file(program, file, redirected=redirected)
+    return reaches or (redirected and default)
 
 
 def written_text(program: Program, node: ast.AST, *, redirected: bool) -> list[Item]:
@@ -477,10 +546,7 @@ def written_text(program: Program, node: ast.AST, *, redirected: bool) -> list[I
         return []
     name = call_name(node)
     if name == "print" and isinstance(node.func, ast.Name):
-        file = keyword(node, "file")
-        if file is None:
-            return printed_text(node) if redirected else []
-        reaches = is_output_file(program, file, redirected=redirected)
+        reaches = prints_to_output(program, node, redirected=redirected)
         return printed_text(node) if reaches else []
     if not isinstance(node.func, ast.Attribute) or not node.args:
         return []
@@ -493,9 +559,14 @@ def written_text(program: Program, node: ast.AST, *, redirected: bool) -> list[I
     return [(text, () if name == "write" else (EACH,))] if reaches else []
 
 
-def text_has_key(program: Program, node: ast.AST, name: str) -> bool:
-    """True when a line of one written text starts with the key NAME."""
+def text_has_key(program: Program, node: ast.AST, name: str, *, later: bool) -> bool:
+    """True when a line of one written text starts with the key NAME.
+
+    With LATER the first line does not count: it can stand after other text.
+    """
     text, parts, _ = line_text(node)
+    if later:
+        text = text.partition("\n")[2]
     if "=" not in text and "<<" not in text:
         return False
     known: dict[str, list[str]] = {}
@@ -519,9 +590,9 @@ def python_writes(source: str, name: str, *, redirected: bool) -> bool:
         for node in program.nodes
         for item in written_text(program, node, redirected=redirected)
     ]
-    texts = sources(program, start, follow_text)
     return any(
-        text_has_key(program, node, name)
-        for node in texts
+        text_has_key(program, node, name, later=later)
+        for later, step in ((False, follow_text), (True, follow_later_lines))
+        for node in sources(program, start, step)
         if is_joined(node) or text_of(node) is not None
     )
