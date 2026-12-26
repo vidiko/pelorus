@@ -1,0 +1,1 @@
+- Research on putting film grain back after an edit ([research 0714](docs/research/0714-regrain-clean-plate.md)): prior art with licences, a check of six methods on synthetic grain, the test limits, and the decision for a separate filter `pelorus_regrain_vulkan` with a `cleanplate` preset for denoise and mc. No code yet.
