@@ -22,7 +22,7 @@ The forge renders the Markdown files as CommonMark; the site renders them with P
    - where a link into the repository leads; the link check and the self-test of `site_hook.py` cover that
    - formulas after their change to MathML
    - drawn figures and comments
-   - what the forge adds to CommonMark by itself: a link for a bare web address, a box for a task item
+   - what the forge adds to CommonMark by itself: a link for a bare web address, a box for a task item, footnotes, text struck with a single tilde, and drawings from `math` and `mermaid` code blocks. Both renderings keep the source of these as text
 
 ## Alternatives considered
 
@@ -35,7 +35,7 @@ The forge renders the Markdown files as CommonMark; the site renders them with P
 
 ## Consequences
 
-- Positive: a page that reads differently on the site cannot land unseen, except in the four listed points.
+- Positive: a page that reads differently on the site cannot land unseen, except in the listed points.
 - Negative: one more pinned package, markdown-it-py, in the documentation build.
 - Negative: an author who uses markup that only the generator knows gets a failed build. The message quotes the first difference.
 

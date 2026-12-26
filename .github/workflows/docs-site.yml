@@ -12,10 +12,6 @@ name: Docs site
 permissions:
   contents: read
 
-concurrency:
-  group: pages
-  cancel-in-progress: false
-
 jobs:
   build:
     name: Docs site build
@@ -39,6 +35,11 @@ jobs:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
+    # On this job only: a manual run from another branch skips it and so cannot
+    # push a waiting publication of master out of the queue.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     permissions:
       pages: write
       id-token: write

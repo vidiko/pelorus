@@ -1473,9 +1473,13 @@ button publishes again without a new commit.
   text, headings, lists with their numbers, table cells, code, emphasis, alerts,
   links and pictures. The first difference on a page fails the build and is quoted in
   the message. A link into this repository is compared by its text and anchor
-  only. A bare web address and the box of a task item (`- [x]`) stay plain text
-  on the site, and nothing warns about them. Attributes in braces (`{ .class }`) are text on the forge, so the site
+  only. Attributes in braces (`{ .class }`) are text on the forge, so the site
   reads them as text too.
+- **Not on the site.** The forge draws these, the site shows their source, and
+  nothing warns about it: a bare web address, the box of a task item (`- [x]`),
+  a footnote (`[^1]`), text struck with a single tilde, and code blocks in the
+  languages `math` and `mermaid`. Write a formula as `$...$` or `$$...$$`, and a
+  diagram as a `figure` block.
 - **New pages.** Add a line to `nav` in `mkdocs.yml`. Decision records and
   research digests need none.
 - **Fonts and colours.** `docs/stylesheets/site.css`; the fonts lie in

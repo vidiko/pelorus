@@ -60,6 +60,13 @@ CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", re.DOTALL)
 CODE_OR_FORMULA = re.compile(
     CODE_SPAN.pattern + r"|(\$(?![\s$])(?:\\.|[^\\$])+(?<!\s)\$)"
 )
+DISPLAY = re.compile(
+    r"(?<![\\$])\$\$(?!\$)\s*(?:(?<=\n)[ >]*)?((?:\\.|[^\\$])+?)\s*(?:(?<=\n)[ >]*)?\$\$(?!\$)",
+    re.DOTALL,
+)
+# Marks a formula in a line of text that the forge sets on a line of its own. page_shape_hook.py
+# knows the same mark.
+OWN_LINE = r"\displaystyle{}"
 TABLE_ROW = re.compile(r"^[ >]*\|.*$", re.MULTILINE)
 INLINE_LINK = re.compile(r"(\]\()([^()\s<>]+(?:\([^()\s]*\)[^()\s<>]*)*)")
 DEFINITION = re.compile(r"^( {0,3}\[[^\]\n]+\]:[ \t]+)(\S+)", re.MULTILINE)
@@ -145,6 +152,18 @@ def bare_bars(row: re.Match[str]) -> str:
     return CODE_OR_FORMULA.sub(bar, row.group(0))
 
 
+def display_formula(match: re.Match[str]) -> str:
+    """Mark a `$$` formula that is no block of its own; arithmatex reads only a block with `$$`."""
+    before = match.string[: match.start()].rstrip(" ")
+    after = match.string[match.end() :].lstrip(" ")
+    alone = (not before or before.endswith("\n\n")) and (
+        not after or after.startswith("\n\n") or after == "\n"
+    )
+    if alone or "\n\n" in match.group(0):
+        return match.group(0)
+    return f"${OWN_LINE}{match.group(1)}$"
+
+
 def rewrite_text(text: str, change: Callable[[str], str]) -> str:
     """Apply change to every link target of a text without fences, and write bars in its tables."""
     held: list[str] = []
@@ -161,12 +180,13 @@ def rewrite_text(text: str, change: Callable[[str], str]) -> str:
         return match.group(1) + change(match.group(2))
 
     text = CODE_SPAN.sub(hold, TABLE_ROW.sub(bare_bars, text))
+    text = DISPLAY.sub(display_formula, text)
     text = DEFINITION.sub(link, INLINE_LINK.sub(link, text))
     return re.sub(r"\0(\d+)\0", lambda match: held[int(match.group(1))], text)
 
 
 def rewrite(markdown: str, change: Callable[[str], str]) -> str:
-    """Apply change to every link target outside fenced code."""
+    """Apply change to every link target outside fenced code, and mark the `$$` formulas there."""
     out: list[str] = []
     prose: list[str] = []
     fence = ""
@@ -314,9 +334,13 @@ def plain_tex(tex: str) -> str:
 
 def render_title(title: str, convert: Callable[[str, str], str]) -> str:
     """Replace the formulas in a title of the page's table of contents."""
-    return TITLE_MATH.sub(
-        lambda match: convert(plain_tex(html.unescape(match.group(1))), "inline"), title
-    )
+
+    def formula(match: re.Match[str]) -> str:
+        """Convert one formula; a title has no line of its own for it."""
+        tex = html.unescape(match.group(1)).removeprefix(OWN_LINE)
+        return convert(plain_tex(tex), "inline")
+
+    return TITLE_MATH.sub(formula, title)
 
 
 def render_math(page_html: str, convert: Callable[[str, str], str]) -> str:
@@ -325,8 +349,10 @@ def render_math(page_html: str, convert: Callable[[str, str], str]) -> str:
     def formula(match: re.Match[str]) -> str:
         """Convert one marked formula; its delimiters say whether it is a block."""
         tex = html.unescape(match.group(2)).strip()
-        display = "block" if tex.startswith("\\[") else "inline"
-        return convert(plain_tex(tex[2:-2].strip()), display)
+        inner = tex[2:-2].strip()
+        own_line = tex.startswith("\\[") or inner.startswith(OWN_LINE)
+        display = "block" if own_line else "inline"
+        return convert(plain_tex(inner.removeprefix(OWN_LINE)), display)
 
     return MATH.sub(formula, page_html)
 
@@ -509,6 +535,12 @@ LINK_CASES = (
         "````\n```\n[x](../README.md)\n````\n[x](R/blob/master/README.md)",
     ),
     (
+        "sign with a language closes no fence",
+        "index.md",
+        "```md\n```sh\n[x](../README.md)\n```",
+        "```md\n```sh\n[x](../README.md)\n```",
+    ),
+    (
         "backticks of two paragraphs",
         "index.md",
         "a ` b\n\n[x](../README.md) ` c",
@@ -528,6 +560,24 @@ LINK_CASES = (
         "```\n| `a \\| b` |\n```",
         "```\n| `a \\| b` |\n```",
     ),
+    (
+        "formula with two signs in a line",
+        "index.md",
+        "a $$b$$ c\n$$d$$",
+        r"a $\displaystyle{}b$ c" + "\n" + r"$\displaystyle{}d$",
+    ),
+    (
+        "formula with two signs over lines of a quote",
+        "index.md",
+        "> a\n> $$\n> b\n> $$",
+        "> a\n> " + r"$\displaystyle{}b$",
+    ),
+    ("formula block kept", "index.md", "a\n\n$$b$$ \n\nc", "a\n\n$$b$$ \n\nc"),
+    ("only formula kept", "index.md", "$$\nb\n$$\n", "$$\nb\n$$\n"),
+    ("two signs in code kept", "index.md", "a `$$b$$`", "a `$$b$$`"),
+    ("two signs in a fence kept", "index.md", "```\na $$b$$\n```", "```\na $$b$$\n```"),
+    ("escaped signs kept", "index.md", r"a \$$b$$", r"a \$$b$$"),
+    ("signs of two paragraphs", "index.md", "a $$b\n\nc$$ d", "a $$b\n\nc$$ d"),
     ("definition", "index.md", "[x]: ../README.md", "[x]: R/blob/master/README.md"),
     (
         "code in the label",
@@ -540,6 +590,11 @@ LINK_CASES = (
 MATH_CASES = (
     ("inline", r'<span class="arithmatex">\(a &lt; b\)</span>', "<inline:a < b>"),
     ("block", '<div class="arithmatex">\\[\nx\n\\]</div>', "<block:x>"),
+    (
+        "on its own line in a paragraph",
+        r'<span class="arithmatex">\(\displaystyle{}x\)</span>',
+        "<block:x>",
+    ),
     ("other span", '<span class="n">\\(a\\)</span>', '<span class="n">\\(a\\)</span>'),
     (
         "underscore in text",
@@ -550,6 +605,7 @@ MATH_CASES = (
 
 TITLE_CASES = (
     ("formula in a title", r"Row (\(V_q\))", "Row (<inline:V_q>)"),
+    ("formula with two signs in a title", r"\(\displaystyle{}V\)", "<inline:V>"),
     ("title without a formula", "Row (V)", "Row (V)"),
 )
 
@@ -576,6 +632,13 @@ LIST_CASES = (
     ("list under a line of text", "a\n- b\n- c", "a\n\n- b\n- c"),
     ("bracket after a number", "1) a\n2) - b", "1. a\n2. - b"),
     ("number under a line of text", "a\n2. b", "a\n2. b"),
+    ("first item under a line of text", "a\n1. b", "a\n\n1. b"),
+    ("first item with a bracket under text", "a\n1) b", "a\n\n1. b"),
+    (
+        "fence sign with a language does not close",
+        "```\n```sh\n- a\n  - b\n```",
+        "```\n```sh\n- a\n  - b\n```",
+    ),
     ("next item under a paragraph", "7. a\n\n   b\n8. c", "7. a\n\n    b\n\n8. c"),
     (
         "next item under a nested list",
@@ -610,6 +673,11 @@ ALERT_CASES = (
         '```md\n```sh\n```\n!!! tip "Tip"\n\n    a',
     ),
     ("fence kept", "```\n> [!NOTE]\n> a\n```", "```\n> [!NOTE]\n> a\n```"),
+    (
+        "fence sign behind a quote sign does not close",
+        "```\n> ```\n> [!NOTE]\n```",
+        "```\n> ```\n> [!NOTE]\n```",
+    ),
 )
 
 LOAD_CASES = (

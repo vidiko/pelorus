@@ -15,9 +15,12 @@ reader sees, in order:
 - code blocks, character for character.
 
 A difference is a warning, so it fails `mkdocs build --strict`. Left out are drawn figures, comments
-and the colours of code. A bare web address and the box of a task item are plain text in CommonMark
-and on the site, so the comparison does not see that the forge draws them. Alerts and formulas, which CommonMark does not know, are compared by their
-text, so this hook stands before site_hook.py turns the formulas into MathML.
+and the colours of code. Alerts and formulas, which CommonMark does not know, are read as the forge
+reads them; this hook stands before site_hook.py turns the formulas into MathML.
+
+The forge draws more that CommonMark does not know. Both renderings here keep its source as text, so
+the comparison does not see it: bare web addresses, boxes of task items, footnotes (`[^1]`), text
+struck with a single tilde, and code blocks in the languages math and mermaid.
 
 Usage:
     listed under `hooks:` in mkdocs.yml, before scripts/docs/site_hook.py
@@ -28,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import html
 import logging
 import re
 import sys
@@ -44,7 +48,8 @@ FORMULA = re.compile(
 )
 SCHEME = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*:|//)")
 ALERT = re.compile(
-    r"^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:<br>|\n|$)", re.IGNORECASE
+    r"^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\x02br\x03|\n|$)",
+    re.IGNORECASE,
 )
 BLOCKS = frozenset(
     "blockquote dd details div dl dt h1 h2 h3 h4 h5 h6 hr li ol p summary table tbody td th thead"
@@ -52,9 +57,20 @@ BLOCKS = frozenset(
 )
 # Text is recorded with the elements of this kind it stands in.
 PLACES = frozenset("blockquote h1 h2 h3 h4 h5 h6 ol td th ul".split())
+# Inline elements stand in the text between these two; no page has such characters, so a page that
+# writes about `<em>` does not read like one that uses it.
+OPEN, CLOSE = "\x02", "\x03"
+READABLE = str.maketrans({OPEN: "<", CLOSE: ">"})
+# What site_hook.py puts before a formula in a paragraph that the forge sets on its own line.
+OWN_LINE = r"\displaystyle{}"
 MARKS = frozenset("b code del em i kbd s strong sub sup".split())
 # The two renderers name struck text differently.
 SAME_MARK = {"s": "del"}
+
+
+def mark(name: str) -> str:
+    """Return the mark of an inline element."""
+    return f"{OPEN}{name}{CLOSE}"
 
 
 class Shape(HTMLParser):
@@ -81,7 +97,8 @@ class Shape(HTMLParser):
             else None
         )
         raw = self.text[alert.end() :] if alert else self.text
-        text = re.sub(r" ?<br> ?", "<br>", " ".join(raw.split()))
+        line_break = mark("br")
+        text = re.sub(f" ?{line_break} ?", line_break, " ".join(raw.split()))
         self.text = ""
         if self.title:
             self.found.append(f"alert {text.lower()}")
@@ -94,11 +111,11 @@ class Shape(HTMLParser):
 
     def target(self, address: str) -> str:
         """Return an address both renderings write alike; one into this repository keeps its anchor."""
-        path, mark, anchor = unquote(address).partition("#")
+        path, sign, anchor = unquote(address).partition("#")
         inside = self.repo_url and path.startswith(
             (f"{self.repo_url}/blob/", f"{self.repo_url}/tree/")
         )
-        return ("own" if inside or not SCHEME.match(path) else path) + mark + anchor
+        return ("own" if inside or not SCHEME.match(path) else path) + sign + anchor
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Record a block, or add the mark of an inline element to the text."""
@@ -138,27 +155,36 @@ class Shape(HTMLParser):
         title = f" {values['title']}" if values.get("title") else ""
         if tag == "a":
             link = "href" in values
-            self.closing[tag].append("</a>" if link else "")
-            self.text += f"<a {self.target(values['href'])}{title}>" if link else ""
+            self.closing[tag].append(mark("/a") if link else "")
+            self.text += mark(f"a {self.target(values['href'])}{title}") if link else ""
         elif tag == "img":
-            self.text += f"<img {self.target(values.get('src', ''))}{title}: {values.get('alt', '')}>"
+            source = self.target(values.get("src", ""))
+            self.text += mark(f"img {source}{title}: {values.get('alt', '')}")
         elif tag == "span":
             self.closing[tag].append("formula" if "arithmatex" in names else "")
         elif tag == "br" or tag in MARKS:
-            self.text += f"<{SAME_MARK.get(tag, tag)}>"
+            self.text += mark(SAME_MARK.get(tag, tag))
 
     def handle_data(self, data: str) -> None:
-        """Keep text; a marked formula goes back to the signs the source has."""
+        """Keep text; a formula becomes a mark, so that signs left around it stay visible."""
         if self.skipped:
             return
         if self.code is not None:
             self.code.append(data)
             return
         if "formula" in (self.closing["span"][-1:] + self.closing["div"][-1:]):
-            sign = "$$" if data.strip().startswith("\\[") else "$"
-            # site_hook.py writes the bar of a formula in a table as {\vert}; both mean the same.
-            data = sign + data.strip()[2:-2].replace(r"{\vert}", "|") + sign
+            data = self.formula(data.strip())
         self.text += data
+
+    def formula(self, data: str) -> str:
+        """Return the mark of a formula: its text, and whether it has its own line."""
+        tex = data[2:-2].strip()
+        own_line = data.startswith("\\[")
+        if not self.forge:
+            own_line = own_line or tex.startswith(OWN_LINE)
+            # site_hook.py writes the bar of a formula in a table as {\vert}; both mean the same.
+            tex = tex.removeprefix(OWN_LINE).replace(r"{\vert}", "|")
+        return mark(f"{'formula block' if own_line else 'formula'} {tex}")
 
     def handle_endtag(self, tag: str) -> None:
         """Leave an element, or record a finished code block with its text."""
@@ -178,7 +204,7 @@ class Shape(HTMLParser):
             closing = self.closing[tag].pop()
             self.text += closing if tag == "a" else ""
         elif tag in MARKS:
-            self.text += f"</{SAME_MARK.get(tag, tag)}>"
+            self.text += mark("/" + SAME_MARK.get(tag, tag))
 
 
 def shape(page_html: str, repo_url: str = "", forge: bool = False) -> list[str]:
@@ -207,9 +233,11 @@ def difference(forge: list[str], site: list[str]) -> str:
         if kind != "equal":
             last = forge[a - 1] if a else "the start"
             left, right = "".join(forge[a:b][:1]), "".join(site[c:d][:1])
+            mine = around(left, right).translate(READABLE)
+            other = around(right, left).translate(READABLE)
             return (
-                f"after {last[:60]!r} (part {a}) the forge has "
-                f"{around(left, right)!r}, the site {around(right, left)!r}"
+                f"after {last[:60].translate(READABLE)!r} (part {a}) the forge has "
+                f"{mine!r}, the site {other!r}"
             )
     return ""
 
@@ -227,12 +255,17 @@ def compare(
 
 
 def formula(state: Any, silent: bool) -> bool:
-    """Keep a formula as plain text, as the forge does (markdown-it-py inline rule)."""
+    """Keep the text of a formula and mark it like the site does (markdown-it-py inline rule)."""
     match = FORMULA.match(state.src, state.pos)
     if not match:
         return False
     if not silent:
-        state.push("text", "", 0).content = match.group(0)
+        source = match.group(0)
+        size = 2 if source.startswith("$$") else 1
+        left, right = (r"\[", r"\]") if size == 2 else (r"\(", r"\)")
+        tex = html.escape(source[size:-size], quote=False)
+        marked = f'<span class="arithmatex">{left}{tex}{right}</span>'
+        state.push("html_inline", "", 0).content = marked
     state.pos = match.end()
     return True
 
@@ -292,9 +325,15 @@ SAME = (
     ),
     (
         "formula",
-        "<p>$a|b$ c</p><p>$$d$$</p>",
+        r'<p><span class="arithmatex">\(a|b\)</span> c</p>'
+        r'<p><span class="arithmatex">\[d\]</span></p>',
         r'<p><span class="arithmatex">\(a{\vert}b\)</span> c</p>'
         r'<div class="arithmatex">\[d\]</div>',
+    ),
+    (
+        "formula on its own line in a paragraph",
+        r'<p>a <span class="arithmatex">\[d\]</span></p>',
+        r'<p>a <span class="arithmatex">\(\displaystyle{}d\)</span></p>',
     ),
 )
 # Pairs that read differently: name, forge, site.
@@ -376,21 +415,38 @@ OTHER = (
         "<ul><li><pre>a</pre></li></ul>",
         "<ul><li></li></ul><pre>a</pre>",
     ),
-    ("formula text", "<p>$a$</p>", r'<p><span class="arithmatex">\(b\)</span></p>'),
+    (
+        "formula text",
+        r'<p><span class="arithmatex">\(a\)</span></p>',
+        r'<p><span class="arithmatex">\(b\)</span></p>',
+    ),
+    (
+        "signs left around a formula",
+        r'<p><span class="arithmatex">\[a\]</span></p>',
+        r'<p>$<span class="arithmatex">\(a\)</span>$</p>',
+    ),
+    (
+        "formula left as its source",
+        r'<p><span class="arithmatex">\(a\)</span></p>',
+        "<p>$a$</p>",
+    ),
+    ("text that looks like emphasis", "<p><em>a</em></p>", "<p>&lt;em>a&lt;/em></p>"),
+    ("text that looks like a break", "<p>a<br>b</p>", "<p>a&lt;br>b</p>"),
     (
         "formula not drawn as a block",
-        "<p>$$a$$</p>",
+        r'<p><span class="arithmatex">\[a\]</span></p>',
         r'<p><span class="arithmatex">\(a\)</span></p>',
     ),
 )
-# Source text and the formula that begins there.
+# Source text, the formula that begins there, and its text as the page has it.
 FORMULAS = (
-    ("$a_b$ c", "$a_b$"),
-    (r"$a\$b$", r"$a\$b$"),
-    ("$$a\nb$$ c", "$$a\nb$$"),
-    ("$ a$", ""),
-    ("$a $", ""),
-    ("a $b$", ""),
+    ("$a_b$ c", "$a_b$", r"\(a_b\)"),
+    (r"$a\$b$", r"$a\$b$", r"\(a\$b\)"),
+    ("$a<b$", "$a<b$", r"\(a&lt;b\)"),
+    ("$$a\nb$$ c", "$$a\nb$$", "\\[a\nb\\]"),
+    ("$ a$", "", ""),
+    ("$a $", "", ""),
+    ("a $b$", "", ""),
 )
 
 
@@ -411,7 +467,8 @@ def warned(source: str, page_html: str, render: Callable[[str], str]) -> int:
 def formula_failures() -> list[str]:
     """Return the sources whose formula is read wrongly."""
     failures = []
-    for source, wanted in FORMULAS:
+    for source, taken, text in FORMULAS:
+        wanted = f'<span class="arithmatex">{text}</span>' if text else ""
         kept: list[Any] = []
 
         def push(*_: Any, kept: list[Any] = kept) -> Any:
@@ -422,7 +479,7 @@ def formula_failures() -> list[str]:
         state: Any = SimpleNamespace(src=source, pos=0, push=push)
         took = formula(state, False)
         got = kept[0].content if kept else ""
-        if (took, got, state.pos) != (bool(wanted), wanted, len(wanted)):
+        if (took, got, state.pos) != (bool(wanted), wanted, len(taken)):
             failures.append(f"formula {source!r}: got {got!r}, position {state.pos}")
         kept.clear()
         state.pos = 0
