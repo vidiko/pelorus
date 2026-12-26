@@ -1,0 +1,1 @@
+- The README in the Windows tester zip names the shared FFmpeg fix series repository, tag and commit from `build-config.env`. Before, it named a fixed repository that no longer matched the pin ([ADR-0213](docs/adr/0213-windows-replay-tester-zip.md)).

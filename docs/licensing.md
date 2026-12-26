@@ -88,7 +88,7 @@ code meet there:
 - FFmpeg's own sources, LGPL-2.1-or-later (some parts GPL when FFmpeg is
   configured with `--enable-gpl`), with the shared FFmpeg fix series applied
   first: patches to FFmpeg's own files, LGPL-2.1-or-later, published by
-  [VMAFx/ffmpeg-patches](https://github.com/VMAFx/ffmpeg-patches) and not part
+  [vidiko/ffmpeg-patches](https://github.com/vidiko/ffmpeg-patches) and not part
   of this repository or its release archive
   ([ADR-0185](adr/0185-shared-ffmpeg-fix-series.md));
 - the Pelorus files the stack adds to FFmpeg, LGPL-2.1-or-later like the tree

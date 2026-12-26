@@ -20,6 +20,7 @@
 #include "libavutil/buffer.h"
 #include "libavutil/frame.h"
 #include "libavutil/mem.h"
+#include "libavutil/refstruct.h"
 #include "libavutil/vulkan.h"
 
 #define PEL_MC_HANDOFF_DEPTH 16
@@ -28,8 +29,8 @@ typedef struct PelorusMcEntry {
     uint64_t seq;
     const AVVkFrame *frame;
     int64_t pts;
-    AVBufferRef *mv;
-    AVBufferRef *conf;
+    FFVkBuffer *mv;
+    FFVkBuffer *conf;
     int grid_cols;
     int grid_rows;
     int bsize;
@@ -42,13 +43,13 @@ typedef struct PelorusMcEntry {
  * keeps the sequence with the held frame even if the next frame shares
  * its AVVkFrame and PTS.
  *
- * FFmpeg n9.0.2 libavutil/vulkan.c:859-874 (ff_vk_exec_add_dep_frame)
- * records waits at sem_value and signals at sem_value + 1 for each image.
- * ff_vk_exec_submit (937-940, 956-971) submits both and advances sem_value.
+ * FFmpeg n9.1 libavutil/vulkan.c ff_vk_exec_add_dep_frame records waits at
+ * sem_value and signals at sem_value + 1 for each image.
+ * ff_vk_exec_submit submits both and advances sem_value.
  * mc binds the input before the search and signals after compute, including
  * pack. Denoise binds that same frame as cur and waits before compute, so
  * both SSBOs are visible without a host wait, even across compute queues.
- * The buffers use VK_SHARING_MODE_EXCLUSIVE (vulkan.c:1063). Registration
+ * The buffers use VK_SHARING_MODE_EXCLUSIVE (ff_vk_create_buf). Registration
  * requires the same queue family, so no ownership transfer is needed. */
 typedef struct PelorusMcHandoff {
     uint64_t out_seq;
@@ -57,7 +58,7 @@ typedef struct PelorusMcHandoff {
     int head;
     int count;
     PelorusMcEntry entries[PEL_MC_HANDOFF_DEPTH];
-    AVBufferPool *pool;
+    AVRefStructPool *pool;
     FFVulkanContext *allocator; /* borrowed from pool while mc is alive */
 } PelorusMcHandoff;
 
@@ -67,13 +68,15 @@ typedef struct PelorusMcPrefix {
 } PelorusMcPrefix;
 
 /* The graph may free mc before denoise drops its last exec dependencies
- * (avfiltergraph.c:119-138). The usual pool stores the filter as the free
- * callback's opaque (vulkan.c:1264-1324). Give both outputs one private pool
- * with its own zeroed FFVulkanContext instead. For unmapped DEVICE_LOCAL
+ * (avfiltergraph.c:119-138). The usual pool stores the filter as the entry
+ * free callback's opaque (ff_vk_get_pooled_buffer). Give both outputs one
+ * private AVRefStructPool of FFVkBuffer with its own zeroed FFVulkanContext
+ * instead; entries are refstructs, so exec deps hold them directly. For unmapped DEVICE_LOCAL
  * storage ff_vk_create_buf/ff_vk_alloc_mem need only logging, vkfn, hwctx
  * and mprops. The frames device ref pins hwctx and its allocation callbacks.
- * No frame, property chains or filter pointers are borrowed. buffer.c frees
- * the pool opaque after every buffer, whichever filter drains its execs last. */
+ * No frame, property chains or filter pointers are borrowed. refstruct.c
+ * frees the pool opaque after every entry, whichever filter drains its execs
+ * last. */
 static inline void pel_mc_allocator_free(void *opaque)
 {
     FFVulkanContext *allocator = opaque;
@@ -82,23 +85,14 @@ static inline void pel_mc_allocator_free(void *opaque)
     av_free(allocator);
 }
 
-static inline void pel_mc_buffer_free(void *opaque, uint8_t *data)
+static inline void pel_mc_buffer_free(AVRefStructOpaque opaque, void *obj)
 {
-    ff_vk_free_buf(opaque, (FFVkBuffer *)data);
-    av_free(data);
+    ff_vk_free_buf(opaque.nc, obj);
 }
 
-static inline AVBufferRef *pel_mc_buffer_alloc(void *opaque, size_t size)
+static inline void pel_mc_pool_free(AVRefStructOpaque opaque)
 {
-    uint8_t *data = av_mallocz(size);
-    AVBufferRef *ref;
-
-    if (!data)
-        return NULL;
-    ref = av_buffer_create(data, size, pel_mc_buffer_free, opaque, 0);
-    if (!ref)
-        av_free(data);
-    return ref;
+    pel_mc_allocator_free(opaque.nc);
 }
 
 static inline int pel_mc_pool_init(PelorusMcHandoff *h, const FFVulkanContext *src)
@@ -120,8 +114,8 @@ static inline int pel_mc_pool_init(PelorusMcHandoff *h, const FFVulkanContext *s
     allocator->hwctx = allocator->device->hwctx;
     allocator->vkfn = src->vkfn;
     allocator->mprops = src->mprops;
-    h->pool = av_buffer_pool_init2(sizeof(FFVkBuffer), allocator, pel_mc_buffer_alloc,
-                                   pel_mc_allocator_free);
+    h->pool = av_refstruct_pool_alloc_ext(sizeof(FFVkBuffer), 0, allocator, NULL, NULL,
+                                          pel_mc_buffer_free, pel_mc_pool_free);
     if (!h->pool) {
         pel_mc_allocator_free(allocator);
         return AVERROR(ENOMEM);
@@ -130,7 +124,7 @@ static inline int pel_mc_pool_init(PelorusMcHandoff *h, const FFVulkanContext *s
     return 0;
 }
 
-static inline int pel_mc_get_buffer(PelorusMcHandoff *h, AVBufferRef **buf, size_t bytes)
+static inline int pel_mc_get_buffer(PelorusMcHandoff *h, FFVkBuffer **buf, size_t bytes)
 {
     /* The pre-created pool supplies the wrapper. FFmpeg handles growth and
      * propagates creation failures using the same independent allocator. */
@@ -140,8 +134,8 @@ static inline int pel_mc_get_buffer(PelorusMcHandoff *h, AVBufferRef **buf, size
 
 static inline void pel_mc_entry_release(PelorusMcEntry *entry)
 {
-    av_buffer_unref(&entry->mv);
-    av_buffer_unref(&entry->conf);
+    av_refstruct_unref(&entry->mv);
+    av_refstruct_unref(&entry->conf);
 }
 
 static inline void pel_mc_push(PelorusMcHandoff *h, PelorusMcEntry *entry)
@@ -186,7 +180,7 @@ static inline void pel_mc_handoff_uninit(PelorusMcHandoff *h)
 {
     for (int i = 0; i < PEL_MC_HANDOFF_DEPTH; i++)
         pel_mc_entry_release(&h->entries[i]);
-    av_buffer_pool_uninit(&h->pool);
+    av_refstruct_pool_uninit(&h->pool);
     h->allocator = NULL;
 }
 

@@ -377,7 +377,7 @@ bsize=8/32; the command validates rounded JSON lines and fails if none are emitt
 
 Pelorus's 23 patches do not apply to stock FFmpeg. They apply on top of the
 shared FFmpeg fix series, a separate release of
-[VMAFx/ffmpeg-patches](https://github.com/VMAFx/ffmpeg-patches) that holds the
+[vidiko/ffmpeg-patches](https://github.com/vidiko/ffmpeg-patches) that holds the
 FFmpeg fixes every VMAFx project needs
 ([ADR-0185](../adr/0185-shared-ffmpeg-fix-series.md)). You do not download it
 by hand: `generate.sh`, `test/build-and-run.sh` and
@@ -437,7 +437,7 @@ grep -Ev '^(#|$)' ffmpeg-patches/series.txt | sed "s#^#$PWD/ffmpeg-patches/#" | 
 ```
 
 `build-config.env` holds the pin: `FFMPEG_SERIES_REPO` (the series
-repository, `VMAFx/ffmpeg-patches`), `FFMPEG_SERIES_TAG`, `FFMPEG_SERIES_COMMIT`
+repository, `vidiko/ffmpeg-patches`), `FFMPEG_SERIES_TAG`, `FFMPEG_SERIES_COMMIT`
 (the commit the tag names) and `FFMPEG_SERIES_SHA256` (of the tarball). To
 move to another series release, change the last three together from that
 release's notes, run `scripts/fetch-ffmpeg-series.sh --self-test` (it

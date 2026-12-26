@@ -41,17 +41,17 @@ ADR: docs/adr/0112-temporal-denoise.md
  configure                                    |    3 +
  libavfilter/Makefile                         |    1 +
  libavfilter/allfilters.c                     |    1 +
- libavfilter/pelorus_mc_handoff.h             |  193 +++
- libavfilter/vf_pelorus_denoise_vulkan.c      | 1340 ++++++++++++++++++++
+ libavfilter/pelorus_mc_handoff.h             |  187 +++
+ libavfilter/vf_pelorus_denoise_vulkan.c      | 1337 ++++++++++++++++++++
  libavfilter/vulkan/Makefile                  |    1 +
  libavfilter/vulkan/pelorus_denoise.comp.glsl |  518 ++++++++
- 7 files changed, 2057 insertions(+)
+ 7 files changed, 2048 insertions(+)
 
 diff --git a/configure b/configure
-index 974c5e3e75051a61c81fec15d264b9627a5933ec..d26ae6933549cc65a8a1852f2de02ff2980902a1 100755
+index 9a789cf1f7b1a8d664ae8ea0e0614f90f39afc57..770d7203d282fdd469d149ecb717086650036f22 100755
 --- a/configure
 +++ b/configure
-@@ -4243,6 +4243,7 @@ overlay_vaapi_filter_deps="vaapi VAProcPipelineCaps_blend_flags"
+@@ -4224,6 +4224,7 @@ overlay_vaapi_filter_deps="vaapi VAProcPipelineCaps_blend_flags"
  overlay_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_analyze_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_deband_vulkan_filter_deps="vulkan spirv_compiler"
@@ -59,7 +59,7 @@ index 974c5e3e75051a61c81fec15d264b9627a5933ec..d26ae6933549cc65a8a1852f2de02ff2
  owdenoise_filter_deps="gpl"
  pad_opencl_filter_deps="opencl"
  pan_filter_deps="swresample"
-@@ -7469,6 +7470,8 @@ pelorus_deband_vulkan_filter_extralibs="libpelorus_extralibs"
+@@ -7385,6 +7386,8 @@ pelorus_deband_vulkan_filter_extralibs="libpelorus_extralibs"
  enabled pelorus_deband_vulkan_filter && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/interop.h pel_blob_pack
  pelorus_analyze_vulkan_filter_extralibs="libpelorus_extralibs"
  enabled pelorus_analyze_vulkan_filter && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/interop.h pel_blob_pack
@@ -69,10 +69,10 @@ index 974c5e3e75051a61c81fec15d264b9627a5933ec..d26ae6933549cc65a8a1852f2de02ff2
                                 require libvo_amrwbenc vo-amrwbenc/enc_if.h E_IF_init -lvo-amrwbenc; }
  enabled libvorbis         && require_pkg_config libvorbis vorbis vorbis/codec.h vorbis_info_init &&
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 923f4744f8c78d713d5c7be2c423353010afcdf3..e2a00c966324229d7cb99936f8f8babe8002e6ed 100644
+index 76244b28c47af9f20ab52526ed07b4ebb9a64d68..0068574ee6cee48c1cfc0362f2f35d5ebfeabad2 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
-@@ -443,6 +443,7 @@ OBJS-$(CONFIG_PALETTEGEN_FILTER)             += vf_palettegen.o palette.o
+@@ -447,6 +447,7 @@ OBJS-$(CONFIG_PALETTEGEN_FILTER)             += vf_palettegen.o palette.o
  OBJS-$(CONFIG_PALETTEUSE_FILTER)             += vf_paletteuse.o framesync.o palette.o
  OBJS-$(CONFIG_PELORUS_ANALYZE_VULKAN_FILTER) += vf_pelorus_analyze_vulkan.o vulkan.o vulkan_filter.o
  OBJS-$(CONFIG_PELORUS_DEBAND_VULKAN_FILTER)  += vf_pelorus_deband_vulkan.o vulkan.o vulkan_filter.o
@@ -81,10 +81,10 @@ index 923f4744f8c78d713d5c7be2c423353010afcdf3..e2a00c966324229d7cb99936f8f8babe
  OBJS-$(CONFIG_PERSPECTIVE_FILTER)            += vf_perspective.o
  OBJS-$(CONFIG_PHASE_FILTER)                  += vf_phase.o
 diff --git a/libavfilter/allfilters.c b/libavfilter/allfilters.c
-index 796756c874547d1bb9ccba79c99350e5214e31c2..2efa0d5f6850fdd7b62e228caaba41db95711770 100644
+index 2a9550cb6e6d17365111bff321cc855327ba71a5..cc8bf3882eebd3f7778d3875aaba81e70db27b43 100644
 --- a/libavfilter/allfilters.c
 +++ b/libavfilter/allfilters.c
-@@ -412,6 +412,7 @@ extern const FFFilter ff_vf_palettegen;
+@@ -415,6 +415,7 @@ extern const FFFilter ff_vf_palettegen;
  extern const FFFilter ff_vf_paletteuse;
  extern const FFFilter ff_vf_pelorus_analyze_vulkan;
  extern const FFFilter ff_vf_pelorus_deband_vulkan;
@@ -94,10 +94,10 @@ index 796756c874547d1bb9ccba79c99350e5214e31c2..2efa0d5f6850fdd7b62e228caaba41db
  extern const FFFilter ff_vf_phase;
 diff --git a/libavfilter/pelorus_mc_handoff.h b/libavfilter/pelorus_mc_handoff.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..d61d80c5ef8b128c59a44b546ad93fe69f9b698c
+index 0000000000000000000000000000000000000000..c7962506f163d3a38442603019cf8d547a13fed2
 --- /dev/null
 +++ b/libavfilter/pelorus_mc_handoff.h
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,187 @@
 +/*
 + * Copyright 2026 Lusoris
 + *
@@ -120,6 +120,7 @@ index 0000000000000000000000000000000000000000..d61d80c5ef8b128c59a44b546ad93fe6
 +#include "libavutil/buffer.h"
 +#include "libavutil/frame.h"
 +#include "libavutil/mem.h"
++#include "libavutil/refstruct.h"
 +#include "libavutil/vulkan.h"
 +
 +#define PEL_MC_HANDOFF_DEPTH 16
@@ -128,8 +129,8 @@ index 0000000000000000000000000000000000000000..d61d80c5ef8b128c59a44b546ad93fe6
 +    uint64_t seq;
 +    const AVVkFrame *frame;
 +    int64_t pts;
-+    AVBufferRef *mv;
-+    AVBufferRef *conf;
++    FFVkBuffer *mv;
++    FFVkBuffer *conf;
 +    int grid_cols;
 +    int grid_rows;
 +    int bsize;
@@ -142,13 +143,13 @@ index 0000000000000000000000000000000000000000..d61d80c5ef8b128c59a44b546ad93fe6
 + * keeps the sequence with the held frame even if the next frame shares
 + * its AVVkFrame and PTS.
 + *
-+ * FFmpeg n9.0.2 libavutil/vulkan.c:859-874 (ff_vk_exec_add_dep_frame)
-+ * records waits at sem_value and signals at sem_value + 1 for each image.
-+ * ff_vk_exec_submit (937-940, 956-971) submits both and advances sem_value.
++ * FFmpeg n9.1 libavutil/vulkan.c ff_vk_exec_add_dep_frame records waits at
++ * sem_value and signals at sem_value + 1 for each image.
++ * ff_vk_exec_submit submits both and advances sem_value.
 + * mc binds the input before the search and signals after compute, including
 + * pack. Denoise binds that same frame as cur and waits before compute, so
 + * both SSBOs are visible without a host wait, even across compute queues.
-+ * The buffers use VK_SHARING_MODE_EXCLUSIVE (vulkan.c:1063). Registration
++ * The buffers use VK_SHARING_MODE_EXCLUSIVE (ff_vk_create_buf). Registration
 + * requires the same queue family, so no ownership transfer is needed. */
 +typedef struct PelorusMcHandoff {
 +    uint64_t out_seq;
@@ -157,7 +158,7 @@ index 0000000000000000000000000000000000000000..d61d80c5ef8b128c59a44b546ad93fe6
 +    int head;
 +    int count;
 +    PelorusMcEntry entries[PEL_MC_HANDOFF_DEPTH];
-+    AVBufferPool *pool;
++    AVRefStructPool *pool;
 +    FFVulkanContext *allocator; /* borrowed from pool while mc is alive */
 +} PelorusMcHandoff;
 +
@@ -167,13 +168,15 @@ index 0000000000000000000000000000000000000000..d61d80c5ef8b128c59a44b546ad93fe6
 +} PelorusMcPrefix;
 +
 +/* The graph may free mc before denoise drops its last exec dependencies
-+ * (avfiltergraph.c:119-138). The usual pool stores the filter as the free
-+ * callback's opaque (vulkan.c:1264-1324). Give both outputs one private pool
-+ * with its own zeroed FFVulkanContext instead. For unmapped DEVICE_LOCAL
++ * (avfiltergraph.c:119-138). The usual pool stores the filter as the entry
++ * free callback's opaque (ff_vk_get_pooled_buffer). Give both outputs one
++ * private AVRefStructPool of FFVkBuffer with its own zeroed FFVulkanContext
++ * instead; entries are refstructs, so exec deps hold them directly. For unmapped DEVICE_LOCAL
 + * storage ff_vk_create_buf/ff_vk_alloc_mem need only logging, vkfn, hwctx
 + * and mprops. The frames device ref pins hwctx and its allocation callbacks.
-+ * No frame, property chains or filter pointers are borrowed. buffer.c frees
-+ * the pool opaque after every buffer, whichever filter drains its execs last. */
++ * No frame, property chains or filter pointers are borrowed. refstruct.c
++ * frees the pool opaque after every entry, whichever filter drains its execs
++ * last. */
 +static inline void pel_mc_allocator_free(void *opaque)
 +{
 +    FFVulkanContext *allocator = opaque;
@@ -182,23 +185,14 @@ index 0000000000000000000000000000000000000000..d61d80c5ef8b128c59a44b546ad93fe6
 +    av_free(allocator);
 +}
 +
-+static inline void pel_mc_buffer_free(void *opaque, uint8_t *data)
++static inline void pel_mc_buffer_free(AVRefStructOpaque opaque, void *obj)
 +{
-+    ff_vk_free_buf(opaque, (FFVkBuffer *)data);
-+    av_free(data);
++    ff_vk_free_buf(opaque.nc, obj);
 +}
 +
-+static inline AVBufferRef *pel_mc_buffer_alloc(void *opaque, size_t size)
++static inline void pel_mc_pool_free(AVRefStructOpaque opaque)
 +{
-+    uint8_t *data = av_mallocz(size);
-+    AVBufferRef *ref;
-+
-+    if (!data)
-+        return NULL;
-+    ref = av_buffer_create(data, size, pel_mc_buffer_free, opaque, 0);
-+    if (!ref)
-+        av_free(data);
-+    return ref;
++    pel_mc_allocator_free(opaque.nc);
 +}
 +
 +static inline int pel_mc_pool_init(PelorusMcHandoff *h, const FFVulkanContext *src)
@@ -220,8 +214,8 @@ index 0000000000000000000000000000000000000000..d61d80c5ef8b128c59a44b546ad93fe6
 +    allocator->hwctx = allocator->device->hwctx;
 +    allocator->vkfn = src->vkfn;
 +    allocator->mprops = src->mprops;
-+    h->pool = av_buffer_pool_init2(sizeof(FFVkBuffer), allocator, pel_mc_buffer_alloc,
-+                                   pel_mc_allocator_free);
++    h->pool = av_refstruct_pool_alloc_ext(sizeof(FFVkBuffer), 0, allocator, NULL, NULL,
++                                          pel_mc_buffer_free, pel_mc_pool_free);
 +    if (!h->pool) {
 +        pel_mc_allocator_free(allocator);
 +        return AVERROR(ENOMEM);
@@ -230,7 +224,7 @@ index 0000000000000000000000000000000000000000..d61d80c5ef8b128c59a44b546ad93fe6
 +    return 0;
 +}
 +
-+static inline int pel_mc_get_buffer(PelorusMcHandoff *h, AVBufferRef **buf, size_t bytes)
++static inline int pel_mc_get_buffer(PelorusMcHandoff *h, FFVkBuffer **buf, size_t bytes)
 +{
 +    /* The pre-created pool supplies the wrapper. FFmpeg handles growth and
 +     * propagates creation failures using the same independent allocator. */
@@ -240,8 +234,8 @@ index 0000000000000000000000000000000000000000..d61d80c5ef8b128c59a44b546ad93fe6
 +
 +static inline void pel_mc_entry_release(PelorusMcEntry *entry)
 +{
-+    av_buffer_unref(&entry->mv);
-+    av_buffer_unref(&entry->conf);
++    av_refstruct_unref(&entry->mv);
++    av_refstruct_unref(&entry->conf);
 +}
 +
 +static inline void pel_mc_push(PelorusMcHandoff *h, PelorusMcEntry *entry)
@@ -286,17 +280,17 @@ index 0000000000000000000000000000000000000000..d61d80c5ef8b128c59a44b546ad93fe6
 +{
 +    for (int i = 0; i < PEL_MC_HANDOFF_DEPTH; i++)
 +        pel_mc_entry_release(&h->entries[i]);
-+    av_buffer_pool_uninit(&h->pool);
++    av_refstruct_pool_uninit(&h->pool);
 +    h->allocator = NULL;
 +}
 +
 +#endif /* AVFILTER_PELORUS_MC_HANDOFF_H */
 diff --git a/libavfilter/vf_pelorus_denoise_vulkan.c b/libavfilter/vf_pelorus_denoise_vulkan.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc76e87d39c
+index 0000000000000000000000000000000000000000..a45776f05af292bc3fc34e4bc99041fc86894c48
 --- /dev/null
 +++ b/libavfilter/vf_pelorus_denoise_vulkan.c
-@@ -0,0 +1,1340 @@
+@@ -0,0 +1,1337 @@
 +/*
 + * Copyright 2026 Lusoris
 + *
@@ -359,6 +353,7 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 +#include "libavutil/mem.h"
 +#include "libavutil/opt.h"
 +#include "libavutil/pixdesc.h"
++#include "libavutil/refstruct.h"
 +#include "pelorus_mc_handoff.h"
 +#include "pelorus_sidedata.h"
 +#include "pelorus_sidedata_attach.h"
@@ -419,7 +414,7 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 +    FFVkExecPool e;
 +    AVVulkanDeviceQueueFamily *qf;
 +    FFVulkanShader shd;
-+    AVBufferPool *stat_buf_pool;
++    AVRefStructPool *stat_buf_pool;
 +
 +    /* push constants — mirror the std430 block in the .comp.glsl, byte-for-byte */
 +    struct {
@@ -477,8 +472,8 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 +
 +    /* Per-frame MV (quarter-pel int16 (dx,dy)) + confidence (uint8) grids,
 +     * parsed from PEL_SEC_MOTION / PEL_SEC_MOTION_CONF and uploaded as SSBOs. */
-+    AVBufferPool *mv_buf_pool;
-+    AVBufferPool *conf_buf_pool;
++    AVRefStructPool *mv_buf_pool;
++    AVRefStructPool *conf_buf_pool;
 +    int mc_grid_warned; /* the unmappable-grid warning was logged once */
 +    int mc_grid_assumed_warned; /* the assumed-default-bsize warning was logged once */
 +
@@ -821,7 +816,7 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 +}
 +
 +static int denoise_take_motion(PelorusDenoiseVulkanContext *s, const AVFrame *cur, uint64_t seq,
-+                               int width, int height, AVBufferRef **mv, AVBufferRef **conf)
++                               int width, int height, FFVkBuffer **mv, FFVkBuffer **conf)
 +{
 +    PelorusMcEntry entry;
 +    int pitch;
@@ -847,9 +842,9 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 +}
 +
 +static int denoise_alloc_motion_buffers(PelorusDenoiseVulkanContext *s, const uint8_t *mv_field,
-+                                       const uint8_t *conf_field, int gc, int gr, int pitch,
-+                                       uint64_t cells, AVBufferRef **mvbuf_out,
-+                                       AVBufferRef **confbuf_out)
++                                        const uint8_t *conf_field, int gc, int gr, int pitch,
++                                        uint64_t cells, FFVkBuffer **mvbuf_out,
++                                        FFVkBuffer **confbuf_out)
 +{
 +    int err;
 +    uint64_t ncells = mv_field ? cells : 1;
@@ -872,8 +867,8 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 +    if (err < 0)
 +        return err;
 +
-+    mvbuf_vk = (FFVkBuffer *)(*mvbuf_out)->data;
-+    confbuf_vk = (FFVkBuffer *)(*confbuf_out)->data;
++    mvbuf_vk = *mvbuf_out;
++    confbuf_vk = *confbuf_out;
 +
 +    if (mv_field) {
 +        uint32_t *md = (uint32_t *)mvbuf_vk->mapped_mem;
@@ -894,9 +889,9 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 +    return 0;
 +}
 +
-+static int denoise_setup_buffers(PelorusDenoiseVulkanContext *s, const AVFrame *cur,
-+                                uint64_t seq, int width, int height, AVBufferRef **buf,
-+                                AVBufferRef **mvbuf, AVBufferRef **confbuf)
++static int denoise_setup_buffers(PelorusDenoiseVulkanContext *s, const AVFrame *cur, uint64_t seq,
++                                 int width, int height, FFVkBuffer **buf, FFVkBuffer **mvbuf,
++                                 FFVkBuffer **confbuf)
 +{
 +    int err;
 +    const uint8_t *mv_field = NULL, *conf_field = NULL;
@@ -986,17 +981,17 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 +
 +static int denoise_bind_descriptors(PelorusDenoiseVulkanContext *s, FFVkExecContext *exec,
 +                                    AVFrame *out, AVFrame *cur, AVFrame *const bound_prev[],
-+                                    AVFrame *bound_next, const DenoiseViews *views,
-+                                    FFVkBuffer *buf_vk, AVBufferRef **mvbuf, AVBufferRef **confbuf)
++                                    AVFrame *bound_next, DenoiseViews *views, FFVkBuffer *buf_vk,
++                                    FFVkBuffer **mvbuf, FFVkBuffer **confbuf)
 +{
 +    int err, i;
 +    FFVulkanContext *vkctx = &s->vkctx;
-+    FFVkBuffer *mvbuf_vk = (FFVkBuffer *)(*mvbuf)->data;
-+    FFVkBuffer *confbuf_vk = (FFVkBuffer *)(*confbuf)->data;
++    FFVkBuffer *mvbuf_vk = *mvbuf;
++    FFVkBuffer *confbuf_vk = *confbuf;
 +
 +    /* Bind: cur=0, prev0..prev3 = 1..4, stat_buffer=5, mv_grid=6, conf_grid=7,
-+     * output=8, next0=9 (forward-lookahead, LAST). The MV/conf buffers are handed
-+     * to the exec as deps so they outlive an async (meta=0) submit. */
++     * output=8, next0=9 (forward-lookahead, LAST). The MV/conf buffers are moved
++     * into the exec's refstruct deps so they outlive an async (meta=0) submit. */
 +    ff_vk_shader_update_img_array(vkctx, exec, &s->shd, cur, views->cur, 0, 0,
 +                                  VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE);
 +    for (i = 0; i < PEL_DENOISE_MAX_PREV; i++)
@@ -1016,14 +1011,8 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 +                                         confbuf_vk->size, VK_FORMAT_UNDEFINED);
 +    if (err < 0)
 +        return err;
-+    err = ff_vk_exec_add_dep_buf(vkctx, exec, mvbuf, 1, 0);
-+    if (err < 0)
-+        return err;
-+    *mvbuf = NULL;
-+    err = ff_vk_exec_add_dep_buf(vkctx, exec, confbuf, 1, 0);
-+    if (err < 0)
-+        return err;
-+    *confbuf = NULL;
++    ff_vk_exec_move_dep_refstruct(vkctx, exec, mvbuf);   /* *mvbuf is NULL from here */
++    ff_vk_exec_move_dep_refstruct(vkctx, exec, confbuf); /* *confbuf is NULL from here */
 +    ff_vk_shader_update_img_array(vkctx, exec, &s->shd, out, views->out, 0, 8,
 +                                  VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE);
 +    ff_vk_shader_update_img_array(vkctx, exec, &s->shd, bound_next, views->next, 0, 9,
@@ -1154,8 +1143,8 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 +}
 +
 +static int denoise_finish_exec(PelorusDenoiseVulkanContext *s, FFVkExecContext *exec,
-+                               FFVkBuffer *buf_vk, AVBufferRef **buf,
-+                               const PelorusDenoiseBuf **acc_out, AVBufferRef **buf_out)
++                               FFVkBuffer *buf_vk, FFVkBuffer **buf,
++                               const PelorusDenoiseBuf **acc_out, FFVkBuffer **buf_out)
 +{
 +    int err;
 +    FFVulkanContext *vkctx = &s->vkctx;
@@ -1175,10 +1164,7 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 +    /* meta=0: no readback, no sync point — just submit and return. The stat
 +     * buffer bound at 5 is never read back, but it must outlive the async submit
 +     * (same treatment as the mv/conf buffers above). */
-+    err = ff_vk_exec_add_dep_buf(vkctx, exec, buf, 1, 0);
-+    if (err < 0)
-+        return err;
-+    *buf = NULL;
++    ff_vk_exec_move_dep_refstruct(vkctx, exec, buf); /* *buf is NULL from here */
 +    return ff_vk_exec_submit(vkctx, exec);
 +}
 +
@@ -1192,16 +1178,16 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 + * bound to cur as filler and actual_next is 0 (the forward tap never fires). */
 +static int denoise_dispatch(PelorusDenoiseVulkanContext *s, AVFrame *out, AVFrame *cur,
 +                            uint64_t seq, AVFrame *const prev[], int actual_prev, AVFrame *next,
-+                            const PelorusDenoiseBuf **acc_out, AVBufferRef **buf_out)
++                            const PelorusDenoiseBuf **acc_out, FFVkBuffer **buf_out)
 +{
 +    int err = 0, i;
 +    FFVulkanContext *vkctx = &s->vkctx;
-+    FFVkExecContext *exec = NULL;
++    FFVkExecContext *exec;
 +    AVFrame *bound_prev[PEL_DENOISE_MAX_PREV], *bound_next = next ? next : cur;
 +    DenoiseViews views;
 +    VkImageMemoryBarrier2 img_bar[64];
 +    int nb_img_bar = 0;
-+    AVBufferRef *buf = NULL, *mvbuf = NULL, *confbuf = NULL;
++    FFVkBuffer *buf = NULL, *mvbuf = NULL, *confbuf = NULL;
 +    FFVkBuffer *buf_vk;
 +
 +    *acc_out = NULL;
@@ -1217,15 +1203,22 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 +    s->opts.want_meta = s->meta;
 +
 +    RET(denoise_setup_buffers(s, cur, seq, out->width, out->height, &buf, &mvbuf, &confbuf));
-+    buf_vk = (FFVkBuffer *)buf->data;
++    buf_vk = buf;
 +
 +    exec = ff_vk_exec_get(vkctx, &s->e);
 +    RET(ff_vk_exec_start(vkctx, exec));
 +
-+    RET(denoise_add_dep_frames(vkctx, exec, out, cur, bound_prev, actual_prev, next, bound_next,
-+                               &views));
-+    RET(denoise_bind_descriptors(s, exec, out, cur, bound_prev, bound_next, &views, buf_vk, &mvbuf,
-+                                 &confbuf));
++    /* A failed ff_vk_exec_start() leaves nothing to release (RET above). From
++     * here until submit, a recording failure discards the started exec; a
++     * failed submit (denoise_finish_exec) cleans up after itself. */
++    err = denoise_add_dep_frames(vkctx, exec, out, cur, bound_prev, actual_prev, next, bound_next,
++                                 &views);
++    if (err >= 0)
++        err = denoise_bind_descriptors(s, exec, out, cur, bound_prev, bound_next, &views, buf_vk,
++                                       &mvbuf, &confbuf);
++    if (err < 0)
++        ff_vk_exec_discard(vkctx, exec);
++    RET(err);
 +
 +    denoise_collect_barriers(vkctx, exec, out, cur, bound_prev, actual_prev, next, bound_next,
 +                             img_bar, &nb_img_bar);
@@ -1236,11 +1229,9 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 +    return 0;
 +
 +fail:
-+    if (exec)
-+        ff_vk_exec_discard_deps(vkctx, exec);
-+    av_buffer_unref(&buf);
-+    av_buffer_unref(&mvbuf);
-+    av_buffer_unref(&confbuf);
++    av_refstruct_unref(&buf);
++    av_refstruct_unref(&mvbuf);
++    av_refstruct_unref(&confbuf);
 +    return err;
 +}
 +
@@ -1251,7 +1242,7 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 +    PelorusDenoiseVulkanContext *s = ctx->priv;
 +    AVFrame *const *prev = (AVFrame *const *)s->ring;
 +    const PelorusDenoiseBuf *acc = NULL;
-+    AVBufferRef *buf = NULL;
++    FFVkBuffer *buf = NULL;
 +    int actual_prev;
 +
 +    if (!s->initialized) {
@@ -1273,18 +1264,18 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 +    s->frame_idx++;
 +    err = av_frame_copy_props(out, cur);
 +    if (err < 0) {
-+        av_buffer_unref(&buf);
++        av_refstruct_unref(&buf);
 +        return err;
 +    }
 +
 +    if (s->meta && acc) {
 +        err = attach_interop(s, out, acc);
 +        if (err < 0) {
-+            av_buffer_unref(&buf);
++            av_refstruct_unref(&buf);
 +            return err;
 +        }
 +    }
-+    av_buffer_unref(&buf);
++    av_refstruct_unref(&buf);
 +    return 0;
 +}
 +
@@ -1427,9 +1418,9 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 +
 +    ff_vk_exec_pool_free(vkctx, &s->e);
 +    ff_vk_shader_free(vkctx, &s->shd);
-+    av_buffer_pool_uninit(&s->stat_buf_pool);
-+    av_buffer_pool_uninit(&s->mv_buf_pool);
-+    av_buffer_pool_uninit(&s->conf_buf_pool);
++    av_refstruct_pool_uninit(&s->stat_buf_pool);
++    av_refstruct_pool_uninit(&s->mv_buf_pool);
++    av_refstruct_pool_uninit(&s->conf_buf_pool);
 +    ff_vk_uninit(&s->vkctx);
 +    s->initialized = 0;
 +}
@@ -1638,10 +1629,10 @@ index 0000000000000000000000000000000000000000..0df2a5563372b69a6f756c8ecd186bc7
 +    .flags_internal = FF_FILTER_FLAG_HWFRAME_AWARE,
 +};
 diff --git a/libavfilter/vulkan/Makefile b/libavfilter/vulkan/Makefile
-index c407ee9b5b8b67e1b5c695aa126a6794a2edfe06..4edf6b7564f347281c198aeb2323752eb80ffc35 100644
+index 14c780f4b054ee72aa7f911b41e57a4a876d9af9..114be43f59353797433aca7751fe97c762b04e3d 100644
 --- a/libavfilter/vulkan/Makefile
 +++ b/libavfilter/vulkan/Makefile
-@@ -27,3 +27,4 @@ OBJS-$(CONFIG_NLMEANS_VULKAN_FILTER) += vulkan/nlmeans_horizontal.comp.spv.o \
+@@ -29,3 +29,4 @@ OBJS-$(CONFIG_NLMEANS_VULKAN_FILTER) += vulkan/nlmeans_horizontal.comp.spv.o \
                                          vulkan/nlmeans_denoise.comp.spv.o
  OBJS-$(CONFIG_PELORUS_DEBAND_VULKAN_FILTER) += vulkan/pelorus_deband.comp.spv.o
  OBJS-$(CONFIG_PELORUS_ANALYZE_VULKAN_FILTER) += vulkan/pelorus_analyze.comp.spv.o

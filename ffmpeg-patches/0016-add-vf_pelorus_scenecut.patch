@@ -30,10 +30,10 @@ ADR: docs/adr/0126-scenecut-idr.md
  4 files changed, 116 insertions(+)
 
 diff --git a/configure b/configure
-index 35ac38596875faecebea454197863fc5caac891f..f4660fabd8f58f83404f0b71b32975d6d88ee824 100755
+index e6a586b344c86a1595af357cdb1cec2abe6b9500..e0ac83e40b2259f6d6e6d7f260ac86f19a3e8bee 100755
 --- a/configure
 +++ b/configure
-@@ -7489,6 +7489,8 @@ pelorus_mc_vulkan_filter_extralibs="libpelorus_extralibs"
+@@ -7405,6 +7405,8 @@ pelorus_mc_vulkan_filter_extralibs="libpelorus_extralibs"
  enabled pelorus_mc_vulkan_filter && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/interop.h pel_blob_pack
  pelorus_fgs_bsf_extralibs="libpelorus_extralibs"
  enabled pelorus_fgs_bsf && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/grain_convert.h pel_grain_aom_to_h274
@@ -43,10 +43,10 @@ index 35ac38596875faecebea454197863fc5caac891f..f4660fabd8f58f83404f0b71b32975d6
                                 require libvo_amrwbenc vo-amrwbenc/enc_if.h E_IF_init -lvo-amrwbenc; }
  enabled libvorbis         && require_pkg_config libvorbis vorbis vorbis/codec.h vorbis_info_init &&
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index b649f4da42c102e572e9088ea37dd704e6e6f3c6..dfebed7feaadd8e149e692a65a4c188907a356e4 100644
+index 6bb1d989a2570b1a6d69d19e3919ca3617889080..24f48088d3f9e89797ca225b0e21141eb4fd9ba1 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
-@@ -448,6 +448,7 @@ OBJS-$(CONFIG_PELORUS_DEHALO_VULKAN_FILTER)  += vf_pelorus_dehalo_vulkan.o vulka
+@@ -452,6 +452,7 @@ OBJS-$(CONFIG_PELORUS_DEHALO_VULKAN_FILTER)  += vf_pelorus_dehalo_vulkan.o vulka
  OBJS-$(CONFIG_PELORUS_DENOISE_VULKAN_FILTER) += vf_pelorus_denoise_vulkan.o vulkan.o vulkan_filter.o
  OBJS-$(CONFIG_PELORUS_GRAIN_ESTIMATE_VULKAN_FILTER) += vf_pelorus_grain_estimate_vulkan.o vulkan.o vulkan_filter.o
  OBJS-$(CONFIG_PELORUS_MC_VULKAN_FILTER)      += vf_pelorus_mc_vulkan.o vulkan.o vulkan_filter.o
@@ -55,10 +55,10 @@ index b649f4da42c102e572e9088ea37dd704e6e6f3c6..dfebed7feaadd8e149e692a65a4c1889
  OBJS-$(CONFIG_PERSPECTIVE_FILTER)            += vf_perspective.o
  OBJS-$(CONFIG_PHASE_FILTER)                  += vf_phase.o
 diff --git a/libavfilter/allfilters.c b/libavfilter/allfilters.c
-index fc509e21001369d317888124767888b798bec693..77a978bfff534a1e182f3d03a527470f8d0c4f63 100644
+index 21edbb5df58e2360ebdc943717db04dec3dfb170..27042ebb0c5c110ebf0f12814b12b59fcbb45fcd 100644
 --- a/libavfilter/allfilters.c
 +++ b/libavfilter/allfilters.c
-@@ -417,6 +417,7 @@ extern const FFFilter ff_vf_pelorus_dehalo_vulkan;
+@@ -420,6 +420,7 @@ extern const FFFilter ff_vf_pelorus_dehalo_vulkan;
  extern const FFFilter ff_vf_pelorus_denoise_vulkan;
  extern const FFFilter ff_vf_pelorus_grain_estimate_vulkan;
  extern const FFFilter ff_vf_pelorus_mc_vulkan;

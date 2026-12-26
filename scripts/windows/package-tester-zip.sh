@@ -151,7 +151,10 @@ Build and Source Provenance:
   - Pelorus repository commit: ${pelorus_commit}
   - FFmpeg base tag:           ${FFMPEG_TAG:-unknown}
   - FFmpeg base commit:        ${FFMPEG_COMMIT:-unknown}
-  - Patch series:              ffmpeg-patches/ (applied over VMAFx/ffmpeg-patches shared series)
+  - Shared series repository:  ${FFMPEG_SERIES_REPO}
+  - Shared series tag:         ${FFMPEG_SERIES_TAG}
+  - Shared series commit:      ${FFMPEG_SERIES_COMMIT}
+  - Pelorus patches:           ffmpeg-patches/ (applied after the shared series)
   - Flavour:                   LGPL-2.1-or-later (built without --enable-gpl and without --enable-nonfree)
 
 Configuration options are recorded in buildconf.txt.
@@ -200,7 +203,7 @@ _copy_bundle_licenses() {
         fi
 
         mkdir -p "$lic_dir/$pkg"
-        cp -r -- "$src_lic"/* "$lic_dir/$pkg/"
+        cp -R -- "$src_lic"/* "$lic_dir/$pkg/"
     done
 }
 
@@ -239,8 +242,13 @@ run_package() {
     # zip runs from the staging directory, so a relative output path would resolve there.
     out_dir="$(cd "$out_dir" && pwd)"
 
+    # A missing file pin must not fall back to an inherited environment value.
+    local FFMPEG_SERIES_REPO='' FFMPEG_SERIES_TAG='' FFMPEG_SERIES_COMMIT=''
     # shellcheck source=build-config.env
     source "$ROOT/build-config.env"
+    : "${FFMPEG_SERIES_REPO:?build-config.env has no FFMPEG_SERIES_REPO}"
+    : "${FFMPEG_SERIES_TAG:?build-config.env has no FFMPEG_SERIES_TAG}"
+    : "${FFMPEG_SERIES_COMMIT:?build-config.env has no FFMPEG_SERIES_COMMIT}"
     local pelorus_commit
     if ! pelorus_commit="$(git -C "$ROOT" rev-parse --verify HEAD)"; then
         echo "ERROR: cannot read the Pelorus commit in $ROOT" >&2
@@ -337,6 +345,38 @@ _package_fixture() {
     )
 }
 
+_check_bundle_provenance() {
+    # shellcheck source=build-config.env
+    source "$ROOT/build-config.env"
+    python3 -I - "$1" "$FFMPEG_SERIES_REPO" "$FFMPEG_SERIES_TAG" "$FFMPEG_SERIES_COMMIT" <<'PY'
+import sys
+from pathlib import Path
+from zipfile import ZipFile
+
+archive = Path(sys.argv[1])
+with ZipFile(archive) as bundle:
+    readme = bundle.read(f"{archive.stem}/README.txt").decode("utf-8")
+for key, value in zip(("REPO", "TAG", "COMMIT"), sys.argv[2:]):
+    if not value or value not in readme.split():
+        sys.exit(f"ERROR: README.txt missing FFMPEG_SERIES_{key}={value}")
+PY
+}
+
+_check_missing_series_pins() {
+    local test_root="$1" pin diagnostic
+    # Keep the real values in scope to catch accidental environment fallbacks.
+    # shellcheck source=build-config.env
+    source "$ROOT/build-config.env"
+    for pin in FFMPEG_SERIES_REPO FFMPEG_SERIES_TAG FFMPEG_SERIES_COMMIT; do
+        grep -v "^$pin=" "$ROOT/build-config.env" > "$test_root/build-config.env"
+        if diagnostic="$(ROOT="$test_root" _package_fixture "$test_root" 2>&1)" ||
+            [[ "$diagnostic" != *"$pin"* ]]; then
+            echo "ERROR: self-test did not reject missing $pin by name" >&2
+            return 1
+        fi
+    done
+}
+
 _run_self_test_cases() {
     local test_root="$1"
     local fake_src="$test_root/ffmpeg-src"
@@ -369,6 +409,7 @@ _run_self_test_cases() {
         echo "ERROR: self-test did not create zip" >&2
         return 1
     fi
+    _check_bundle_provenance "${zips[0]}"
 
     local refused=0
     _package_fixture "$test_root" 2>/dev/null || refused=1
@@ -403,9 +444,10 @@ run_self_tests() {
     trap "rm -rf -- '$test_root'" EXIT
 
     _setup_self_test_fixtures "$test_root"
+    _check_missing_series_pins "$test_root"
     _run_self_test_cases "$test_root"
 
-    echo "package-tester-zip: self-test passed (6 cases)"
+    echo "package-tester-zip: self-test passed (10 cases)"
     return 0
 }
 

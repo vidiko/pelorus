@@ -57,10 +57,10 @@ ADR: docs/adr/0118-nvenc-av1-filmgrain.md, docs/adr/0115-grain-estimate.md (prod
  3 files changed, 319 insertions(+)
 
 diff --git a/libavcodec/nvenc.c b/libavcodec/nvenc.c
-index 87f4b5cbc9e248c491bd6a86d3ad064aa4cc1cf1..3ee9e62145679b03c7bfedc3e99e43efc4e69488 100644
+index ab3b014489d9bebd86e45e1b9a47a50af037399e..f6c6e114347880e7371cff5f093d1f56fdd9d9dc 100644
 --- a/libavcodec/nvenc.c
 +++ b/libavcodec/nvenc.c
-@@ -1689,6 +1689,31 @@ static av_cold int nvenc_setup_av1_config(AVCodecContext *avctx)
+@@ -1711,6 +1711,31 @@ static av_cold int nvenc_setup_av1_config(AVCodecContext *avctx)
      av1->numFwdRefs = avctx->refs;
      av1->numBwdRefs = avctx->refs;
  
@@ -92,7 +92,7 @@ index 87f4b5cbc9e248c491bd6a86d3ad064aa4cc1cf1..3ee9e62145679b03c7bfedc3e99e43ef
  #ifdef NVENC_HAVE_H264_AND_AV1_TEMPORAL_FILTER
      if (ctx->tf_level >= 0) {
          av1->tfLevel = ctx->tf_level;
-@@ -3016,6 +3041,272 @@ static void reconfig_encoder(AVCodecContext *avctx, const AVFrame *frame)
+@@ -3067,6 +3092,272 @@ static void reconfig_encoder(AVCodecContext *avctx, const AVFrame *frame)
      }
  }
  
@@ -365,7 +365,7 @@ index 87f4b5cbc9e248c491bd6a86d3ad064aa4cc1cf1..3ee9e62145679b03c7bfedc3e99e43ef
  #ifdef NVENC_HAVE_HEVC_AND_AV1_MASTERING_METADATA
  static int nvenc_set_mastering_display_data(AVCodecContext *avctx, const AVFrame *frame, NV_ENC_PIC_PARAMS *pic_params,
                                              MASTERING_DISPLAY_INFO *mastering_disp_info, CONTENT_LIGHT_LEVEL *content_light_level)
-@@ -3546,6 +3837,12 @@ static int nvenc_send_frame(AVCodecContext *avctx, const AVFrame *frame)
+@@ -3597,6 +3888,12 @@ static int nvenc_send_frame(AVCodecContext *avctx, const AVFrame *frame)
          }
  #endif
  
@@ -379,7 +379,7 @@ index 87f4b5cbc9e248c491bd6a86d3ad064aa4cc1cf1..3ee9e62145679b03c7bfedc3e99e43ef
          if (res < 0)
              return res;
 diff --git a/libavcodec/nvenc.h b/libavcodec/nvenc.h
-index 044d7c7892398ff8cd4239c233ce6a349f93f614..206f529b28f690c5e640e94f87530dd6225b29c8 100644
+index aae3c63111aa4b2017bd8fc28fc75e4e828e9ed0..cc59ea6195bd99b9a2e865cd4ce68a82c61a587d 100644
 --- a/libavcodec/nvenc.h
 +++ b/libavcodec/nvenc.h
 @@ -45,6 +45,9 @@ typedef void ID3D11Device;
@@ -392,7 +392,7 @@ index 044d7c7892398ff8cd4239c233ce6a349f93f614..206f529b28f690c5e640e94f87530dd6
  #define NVENC_HAVE_HEVC_OUTPUT_RECOVERY_POINT_SEI
  #endif
  
-@@ -214,6 +217,23 @@ typedef struct NvencContext
+@@ -215,6 +218,23 @@ typedef struct NvencContext
  
      int support_dyn_bitrate;
  

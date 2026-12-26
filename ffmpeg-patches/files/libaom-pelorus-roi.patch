@@ -17,9 +17,9 @@ index 7cabea30034..a1d396ba810 100644
 +     * (4x4 vs 16/32/64). We quantize each frame's ROI qoffsets into <= 8 segment
 +     * deltas (qindex scale, 0..255), paint the cell grid by nearest segment, and
 +     * push it per-frame via aom_codec_control(AOME_SET_ROI_MAP).
-+     * pelorus_roi_seg_map is allocated once at the encoder grid size and
-+     * reused; libaom deep-copies it on every control call. A frame with no ROI
-+     * side data pushes nothing, so the encoder behaviour is unchanged.
++     * Allocate pelorus_roi_seg_map at init and again on each reconfiguration.
++     * Frames reuse the map, which libaom deep-copies on each control call.
++     * Frames without ROI side data leave the encoder behaviour unchanged.
 +     *
 +     * The members carry a pelorus_ prefix because the shared FFmpeg fix
 +     * series' -qpfile bridge keeps its own roi_seg_map / roi_mi_* in this
@@ -54,7 +54,7 @@ index 7cabea30034..a1d396ba810 100644
      return 0;
  }
  
-@@ -1008,6 +1046,32 @@ static av_cold int aom_init(AVCodecContext *avctx,
+@@ -1008,6 +1046,33 @@ static av_cold int aom_codecctl(AVCodecContext *avctx)
          codecctl_int(avctx, AV1E_SET_FRAME_PARALLEL_DECODING, ctx->frame_parallel);
      set_color_range(avctx);
  
@@ -62,7 +62,7 @@ index 7cabea30034..a1d396ba810 100644
 +        /* libaom's av1_set_roi_map expects the ROI segment map at the encoder's
 +         * mode-info grid: the frame size aligned up to 8 luma px, divided by the
 +         * 4-px mode-info cell. Mirror that so (rows, cols) match what the library
-+         * validates. Allocated once; the per-frame painter reuses this buffer. */
++         * validates. Rebuild the grid at init and on each reconfiguration. */
 +        ctx->pelorus_roi_mi_cols = ((unsigned)((avctx->width  + 7) & ~7)) >> 2;
 +        ctx->pelorus_roi_mi_rows = ((unsigned)((avctx->height + 7) & ~7)) >> 2;
 +        if (ctx->pelorus_roi_mi_rows == 0 || ctx->pelorus_roi_mi_cols == 0) {
@@ -71,6 +71,7 @@ index 7cabea30034..a1d396ba810 100644
 +                   ctx->pelorus_roi_mi_cols, ctx->pelorus_roi_mi_rows);
 +            ctx->pelorus_roi = 0;
 +        } else {
++            av_freep(&ctx->pelorus_roi_seg_map);
 +            ctx->pelorus_roi_seg_map =
 +                av_calloc((size_t)ctx->pelorus_roi_mi_rows *
 +                              ctx->pelorus_roi_mi_cols,
@@ -87,7 +88,7 @@ index 7cabea30034..a1d396ba810 100644
      codecctl_int(avctx, AV1E_SET_SUPERBLOCK_SIZE, ctx->superblock_size);
      if (ctx->uniform_tiles) {
          codecctl_int(avctx, AV1E_SET_TILE_COLUMNS, ctx->tile_cols_log2);
-@@ -1270,6 +1334,179 @@ static int queue_frames(AVCodecContext *avctx, AVPacket *pkt_out)
+@@ -1270,6 +1335,179 @@ static int queue_frames(AVCodecContext *avctx, AVPacket *pkt_out)
      return size;
  }
  
@@ -267,7 +268,7 @@ index 7cabea30034..a1d396ba810 100644
  static enum AVPixelFormat aomfmt_to_pixfmt(struct aom_image *img)
  {
      switch (img->fmt) {
-@@ -1370,6 +1607,12 @@ static int aom_encode(AVCodecContext *avctx, AVPacket *pkt,
+@@ -1370,6 +1608,12 @@ static int aom_encode(AVCodecContext *avctx, AVPacket *pkt,
          if (res < 0)
              return res;
  
@@ -280,7 +281,7 @@ index 7cabea30034..a1d396ba810 100644
          res = add_hdr_smpte2094_app5(avctx, rawimg, frame);
          if (res < 0)
              return res;
-@@ -1600,6 +1843,7 @@ static const AVOption options[] = {
+@@ -1600,6 +1844,7 @@ static const AVOption options[] = {
      { "enable-masked-comp",           "Enable masked compound",                            OFFSET(enable_masked_comp),           AV_OPT_TYPE_BOOL, {.i64 = -1}, -1, 1, VE},
      { "enable-interintra-comp",       "Enable interintra compound",                        OFFSET(enable_interintra_comp),       AV_OPT_TYPE_BOOL, {.i64 = -1}, -1, 1, VE},
      { "enable-smooth-interintra",     "Enable smooth interintra mode",                     OFFSET(enable_smooth_interintra),     AV_OPT_TYPE_BOOL, {.i64 = -1}, -1, 1, VE},

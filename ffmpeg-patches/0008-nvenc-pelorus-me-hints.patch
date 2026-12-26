@@ -45,10 +45,10 @@ ADR: docs/adr/0116-pelorus-mc.md (consumer section), docs/adr/0114-encoder-steer
  4 files changed, 308 insertions(+)
 
 diff --git a/libavcodec/nvenc.c b/libavcodec/nvenc.c
-index 606b40b2226385d158c391d6aea01fd92f038f0a..87f4b5cbc9e248c491bd6a86d3ad064aa4cc1cf1 100644
+index edaf4995ab5ccc1f6e5ffcdc186d76e757578668..ab3b014489d9bebd86e45e1b9a47a50af037399e 100644
 --- a/libavcodec/nvenc.c
 +++ b/libavcodec/nvenc.c
-@@ -1120,6 +1120,49 @@ static av_cold int nvenc_setup_rate_control(AVCodecContext *avctx)
+@@ -1142,6 +1142,49 @@ static av_cold int nvenc_setup_rate_control(AVCodecContext *avctx)
                 ctx->qp_delta_map_w, ctx->qp_delta_map_h, blk);
      }
  
@@ -98,7 +98,7 @@ index 606b40b2226385d158c391d6aea01fd92f038f0a..87f4b5cbc9e248c491bd6a86d3ad064a
      if (ctx->rc_lookahead > 0) {
          int lkd_bound = FFMIN(ctx->nb_surfaces, ctx->async_depth) -
                          ctx->encode_config.frameIntervalP - 4;
-@@ -2118,6 +2161,7 @@ av_cold int ff_nvenc_encode_close(AVCodecContext *avctx)
+@@ -2143,6 +2186,7 @@ av_cold int ff_nvenc_encode_close(AVCodecContext *avctx)
  
      av_freep(&ctx->sei_data);
      av_freep(&ctx->qp_delta_map);
@@ -106,7 +106,7 @@ index 606b40b2226385d158c391d6aea01fd92f038f0a..87f4b5cbc9e248c491bd6a86d3ad064a
  
      if (ctx->nvencoder) {
          p_nvenc->nvEncDestroyEncoder(ctx->nvencoder);
-@@ -3133,6 +3177,244 @@ static int nvenc_setup_roi(AVCodecContext *avctx, const AVFrame *frame,
+@@ -3184,6 +3228,244 @@ static int nvenc_setup_roi(AVCodecContext *avctx, const AVFrame *frame,
      return 0;
  }
  
@@ -351,7 +351,7 @@ index 606b40b2226385d158c391d6aea01fd92f038f0a..87f4b5cbc9e248c491bd6a86d3ad064a
  static int nvenc_send_frame(AVCodecContext *avctx, const AVFrame *frame)
  {
      NVENCSTATUS nv_status;
-@@ -3272,6 +3554,10 @@ static int nvenc_send_frame(AVCodecContext *avctx, const AVFrame *frame)
+@@ -3323,6 +3605,10 @@ static int nvenc_send_frame(AVCodecContext *avctx, const AVFrame *frame)
          if (res < 0)
              return res;
  
@@ -363,10 +363,10 @@ index 606b40b2226385d158c391d6aea01fd92f038f0a..87f4b5cbc9e248c491bd6a86d3ad064a
      } else {
          pic_params.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
 diff --git a/libavcodec/nvenc.h b/libavcodec/nvenc.h
-index 212e1fda7e8229130bf05976b399609faf1b88b4..044d7c7892398ff8cd4239c233ce6a349f93f614 100644
+index 44464ee678223970e2b603d37b070bb145f35e8a..aae3c63111aa4b2017bd8fc28fc75e4e828e9ed0 100644
 --- a/libavcodec/nvenc.h
 +++ b/libavcodec/nvenc.h
-@@ -291,6 +291,24 @@ typedef struct NvencContext
+@@ -292,6 +292,24 @@ typedef struct NvencContext
      int     qp_delta_map_w;  ///< blocks across = ceil(width  / block size)
      int     qp_delta_map_h;  ///< blocks down  = ceil(height / block size)
      int     roi_warned;      ///< rate-limit incompatibility warnings to once

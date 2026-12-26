@@ -37,10 +37,10 @@ Research: docs/research/0101-smart-deband.md
  12 files changed, 1966 insertions(+)
 
 diff --git a/configure b/configure
-index 0ebe83a5ae70d894b284b8715cc9862870e2c909..f1c896727d1690d5dba37435ab185464d1d7324f 100755
+index 7a7afe64b45e668a6b1e7ff4c396d885bfa381e8..0a60dc405ca9095a6560869240ed31da1fb338b0 100755
 --- a/configure
 +++ b/configure
-@@ -4241,6 +4241,7 @@ overlay_qsv_filter_deps="libmfx"
+@@ -4222,6 +4222,7 @@ overlay_qsv_filter_deps="libmfx"
  overlay_qsv_filter_select="qsvvpp"
  overlay_vaapi_filter_deps="vaapi VAProcPipelineCaps_blend_flags"
  overlay_vulkan_filter_deps="vulkan spirv_compiler"
@@ -48,20 +48,20 @@ index 0ebe83a5ae70d894b284b8715cc9862870e2c909..f1c896727d1690d5dba37435ab185464
  owdenoise_filter_deps="gpl"
  pad_opencl_filter_deps="opencl"
  pan_filter_deps="swresample"
-@@ -7463,6 +7464,8 @@ enabled libv4l2           && require_pkg_config libv4l2 libv4l2 libv4l2.h v4l2_i
- enabled libvidstab        && require_pkg_config libvidstab "vidstab >= 0.98" vid.stab/libvidstab.h vsMotionDetectInit
- enabled libvmaf           && require_pkg_config libvmaf "libvmaf >= 2.0.0" libvmaf.h vmaf_init
- enabled libvmaf           && check_pkg_config libvmaf_cuda "libvmaf >= 2.0.0" libvmaf_cuda.h vmaf_cuda_state_init
+@@ -7379,6 +7380,8 @@ enabled libvidstab        && require_pkg_config libvidstab "vidstab >= 0.98" vid
+ enabled libvmaf           && require_pkg_config libvmaf "libvmaf >= 2.0.0" libvmaf.h vmaf_init &&
+                              { check_pkg_config libvmaf_cuda "libvmaf >= 2.0.0" libvmaf_cuda.h vmaf_cuda_state_init;
+                                check_pkg_config libvmaf_picture_wrap "libvmaf >= 2.0.0" libvmaf.h vmaf_picture_wrap; }
 +pelorus_deband_vulkan_filter_extralibs="libpelorus_extralibs"
 +enabled pelorus_deband_vulkan_filter && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/interop.h pel_blob_pack
  enabled libvo_amrwbenc    && { check_pkg_config libvo_amrwbenc vo-amrwbenc vo-amrwbenc/enc_if.h E_IF_init ||
                                 require libvo_amrwbenc vo-amrwbenc/enc_if.h E_IF_init -lvo-amrwbenc; }
  enabled libvorbis         && require_pkg_config libvorbis vorbis vorbis/codec.h vorbis_info_init &&
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 1903562118e9dbd966aa03e81c0e11609ec89aa0..1ed64ae83ae0839f5a7b71b1ef87550201b8cfe6 100644
+index ce0d2c598acecb8dd27b701195530c77d1787649..8a34a3b34c33d0f9eb6d709c3080e3066e4b84b8 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
-@@ -441,6 +441,7 @@ OBJS-$(CONFIG_PAD_CUDA_FILTER)               += vf_pad_cuda.o vf_pad_cuda.ptx.o
+@@ -445,6 +445,7 @@ OBJS-$(CONFIG_PAD_CUDA_FILTER)               += vf_pad_cuda.o vf_pad_cuda.ptx.o
  OBJS-$(CONFIG_PAD_OPENCL_FILTER)             += vf_pad_opencl.o opencl.o opencl/pad.o
  OBJS-$(CONFIG_PALETTEGEN_FILTER)             += vf_palettegen.o palette.o
  OBJS-$(CONFIG_PALETTEUSE_FILTER)             += vf_paletteuse.o framesync.o palette.o
@@ -70,10 +70,10 @@ index 1903562118e9dbd966aa03e81c0e11609ec89aa0..1ed64ae83ae0839f5a7b71b1ef875502
  OBJS-$(CONFIG_PERSPECTIVE_FILTER)            += vf_perspective.o
  OBJS-$(CONFIG_PHASE_FILTER)                  += vf_phase.o
 diff --git a/libavfilter/allfilters.c b/libavfilter/allfilters.c
-index 5ecf9a8698318dd84d5d3723df2053a2c9f20304..d1b243518acce10749e65a85385fdd1f8ac1cafb 100644
+index e341e6925fb2dcdb06f932f63e1e8a87bc216326..73440cd966bb64fe3fe54ea8b4c25fb34b6b51c9 100644
 --- a/libavfilter/allfilters.c
 +++ b/libavfilter/allfilters.c
-@@ -410,6 +410,7 @@ extern const FFFilter ff_vf_pad_cuda;
+@@ -413,6 +413,7 @@ extern const FFFilter ff_vf_pad_cuda;
  extern const FFFilter ff_vf_pad_opencl;
  extern const FFFilter ff_vf_palettegen;
  extern const FFFilter ff_vf_paletteuse;
@@ -1880,10 +1880,10 @@ index 0000000000000000000000000000000000000000..776201a4faf3374308734e99576aa10b
 +    .flags_internal = FF_FILTER_FLAG_HWFRAME_AWARE,
 +};
 diff --git a/libavfilter/vulkan/Makefile b/libavfilter/vulkan/Makefile
-index 5fe5056d9bc32425c0d4d1edf37a43b4da4da986..d959e4013ac1375903ac07387890bd9b4f389f8d 100644
+index a7e84ff6ff7ce481beb16f6b21db267323e64a6e..d34c2180f8043a4e5a49e42b4535087f9e5530a8 100644
 --- a/libavfilter/vulkan/Makefile
 +++ b/libavfilter/vulkan/Makefile
-@@ -25,3 +25,4 @@ OBJS-$(CONFIG_NLMEANS_VULKAN_FILTER) += vulkan/nlmeans_horizontal.comp.spv.o \
+@@ -27,3 +27,4 @@ OBJS-$(CONFIG_NLMEANS_VULKAN_FILTER) += vulkan/nlmeans_horizontal.comp.spv.o \
                                          vulkan/nlmeans_vertical.comp.spv.o \
                                          vulkan/nlmeans_weights.comp.spv.o \
                                          vulkan/nlmeans_denoise.comp.spv.o

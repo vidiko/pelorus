@@ -14,7 +14,7 @@
       "fps": 25,
       "generate": {
         "lavfi": "gradients=size=640x360:x0=0:y0=0:x1=0:y1=360:c0=0x060608:c1=0x2a3038:nb_colors=2:rate=25:seed=1",
-        "note": "seed=1 is required: the filter is random without it. Hash pinned against FFmpeg n9.0.2."
+        "note": "seed=1 is required: the filter is random without it. Hash pinned against FFmpeg n9.1 (n9.0.2 renders the same bytes)."
       },
       "licence": {
         "spdx": "EUPL-1.2",
@@ -35,7 +35,7 @@
       "fps": 25,
       "generate": {
         "lavfi": "testsrc2=size=640x360:rate=25",
-        "note": "Moving test pattern with detail, for the QSV bitrate-control legs: a CBR target needs content that spends bits. Deterministic; hash pinned against FFmpeg n9.0.2 (also matches FFmpeg master 7bc3576910)."
+        "note": "Moving test pattern with detail, for the QSV bitrate-control legs: a CBR target needs content that spends bits. Deterministic; hash pinned against FFmpeg n9.1 (n9.0.2 renders the same bytes) (also matches FFmpeg master 7bc3576910)."
       },
       "licence": {
         "spdx": "EUPL-1.2",
@@ -56,7 +56,7 @@
       "fps": 25,
       "generate": {
         "lavfi": "color=c=gray:s=320x180:r=25",
-        "note": "Flat gray for the side-data round trip: the analyze blob of flat content is mostly zero bytes, which NVENC truncates in its SEI NAL units (issue #284). Hash pinned against FFmpeg n9.0.2."
+        "note": "Flat gray for the side-data round trip: the analyze blob of flat content is mostly zero bytes, which NVENC truncates in its SEI NAL units (issue #284). Hash pinned against FFmpeg n9.1 (n9.0.2 renders the same bytes)."
       },
       "licence": {
         "spdx": "EUPL-1.2",
@@ -77,7 +77,7 @@
       "fps": 25,
       "generate": {
         "lavfi": "color=c=gray:s=1920x1080:r=25",
-        "note": "Flat gray at 1080p for the side-data round trip: at cell=32 the maps no longer fit hevc_nvenc's header budget (ADR-0181) and are all zero. Hash pinned against FFmpeg n9.0.2."
+        "note": "Flat gray at 1080p for the side-data round trip: at cell=32 the maps no longer fit hevc_nvenc's header budget (ADR-0181) and are all zero. Hash pinned against FFmpeg n9.1 (n9.0.2 renders the same bytes)."
       },
       "licence": {
         "spdx": "EUPL-1.2",

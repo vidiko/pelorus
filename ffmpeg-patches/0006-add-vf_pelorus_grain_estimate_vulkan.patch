@@ -62,16 +62,16 @@ ADR: docs/adr/0230-grain-gate-chain.md
  configure                                          |    3 +
  libavfilter/Makefile                               |    1 +
  libavfilter/allfilters.c                           |    1 +
- libavfilter/vf_pelorus_grain_estimate_vulkan.c     | 1041 ++++++++++++++++++++
+ libavfilter/vf_pelorus_grain_estimate_vulkan.c     | 1046 ++++++++++++++++++++
  libavfilter/vulkan/Makefile                        |    1 +
  .../vulkan/pelorus_grain_estimate.comp.glsl        |  156 +++
- 6 files changed, 1203 insertions(+)
+ 6 files changed, 1208 insertions(+)
 
 diff --git a/configure b/configure
-index d26ae6933549cc65a8a1852f2de02ff2980902a1..ca410e098775c7ba9b7cd7e5774796f071c48511 100755
+index 770d7203d282fdd469d149ecb717086650036f22..a8f746f27ab0533b511a2c96fcbd4d53c46da16e 100755
 --- a/configure
 +++ b/configure
-@@ -4244,6 +4244,7 @@ overlay_vulkan_filter_deps="vulkan spirv_compiler"
+@@ -4225,6 +4225,7 @@ overlay_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_analyze_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_deband_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_denoise_vulkan_filter_deps="vulkan spirv_compiler"
@@ -79,7 +79,7 @@ index d26ae6933549cc65a8a1852f2de02ff2980902a1..ca410e098775c7ba9b7cd7e5774796f0
  owdenoise_filter_deps="gpl"
  pad_opencl_filter_deps="opencl"
  pan_filter_deps="swresample"
-@@ -7472,6 +7473,8 @@ pelorus_analyze_vulkan_filter_extralibs="libpelorus_extralibs"
+@@ -7388,6 +7389,8 @@ pelorus_analyze_vulkan_filter_extralibs="libpelorus_extralibs"
  enabled pelorus_analyze_vulkan_filter && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/interop.h pel_blob_pack
  pelorus_denoise_vulkan_filter_extralibs="libpelorus_extralibs"
  enabled pelorus_denoise_vulkan_filter && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/interop.h pel_blob_pack
@@ -89,10 +89,10 @@ index d26ae6933549cc65a8a1852f2de02ff2980902a1..ca410e098775c7ba9b7cd7e5774796f0
                                 require libvo_amrwbenc vo-amrwbenc/enc_if.h E_IF_init -lvo-amrwbenc; }
  enabled libvorbis         && require_pkg_config libvorbis vorbis vorbis/codec.h vorbis_info_init &&
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index e2a00c966324229d7cb99936f8f8babe8002e6ed..9bd0ed6dc01a54eb1bff7c77173d20987cf305e6 100644
+index 0068574ee6cee48c1cfc0362f2f35d5ebfeabad2..ecf6b2e823be18347586678439d71c8dc6d1e66a 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
-@@ -444,6 +444,7 @@ OBJS-$(CONFIG_PALETTEUSE_FILTER)             += vf_paletteuse.o framesync.o pale
+@@ -448,6 +448,7 @@ OBJS-$(CONFIG_PALETTEUSE_FILTER)             += vf_paletteuse.o framesync.o pale
  OBJS-$(CONFIG_PELORUS_ANALYZE_VULKAN_FILTER) += vf_pelorus_analyze_vulkan.o vulkan.o vulkan_filter.o
  OBJS-$(CONFIG_PELORUS_DEBAND_VULKAN_FILTER)  += vf_pelorus_deband_vulkan.o vulkan.o vulkan_filter.o
  OBJS-$(CONFIG_PELORUS_DENOISE_VULKAN_FILTER) += vf_pelorus_denoise_vulkan.o vulkan.o vulkan_filter.o
@@ -101,10 +101,10 @@ index e2a00c966324229d7cb99936f8f8babe8002e6ed..9bd0ed6dc01a54eb1bff7c77173d2098
  OBJS-$(CONFIG_PERSPECTIVE_FILTER)            += vf_perspective.o
  OBJS-$(CONFIG_PHASE_FILTER)                  += vf_phase.o
 diff --git a/libavfilter/allfilters.c b/libavfilter/allfilters.c
-index 2efa0d5f6850fdd7b62e228caaba41db95711770..0cd4d5daabfabe7837cf9b76590f78ddc473781a 100644
+index cc8bf3882eebd3f7778d3875aaba81e70db27b43..352fd31e35ebc2da7af383273600b53262392924 100644
 --- a/libavfilter/allfilters.c
 +++ b/libavfilter/allfilters.c
-@@ -413,6 +413,7 @@ extern const FFFilter ff_vf_paletteuse;
+@@ -416,6 +416,7 @@ extern const FFFilter ff_vf_paletteuse;
  extern const FFFilter ff_vf_pelorus_analyze_vulkan;
  extern const FFFilter ff_vf_pelorus_deband_vulkan;
  extern const FFFilter ff_vf_pelorus_denoise_vulkan;
@@ -114,10 +114,10 @@ index 2efa0d5f6850fdd7b62e228caaba41db95711770..0cd4d5daabfabe7837cf9b76590f78dd
  extern const FFFilter ff_vf_phase;
 diff --git a/libavfilter/vf_pelorus_grain_estimate_vulkan.c b/libavfilter/vf_pelorus_grain_estimate_vulkan.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..16a43168cee9572dade80b646dcf9ad6766309f7
+index 0000000000000000000000000000000000000000..53744b1de53264631034c93ea37db0ac2102d123
 --- /dev/null
 +++ b/libavfilter/vf_pelorus_grain_estimate_vulkan.c
-@@ -0,0 +1,1041 @@
+@@ -0,0 +1,1046 @@
 +/*
 + * Copyright 2026 Lusoris
 + *
@@ -182,6 +182,7 @@ index 0000000000000000000000000000000000000000..16a43168cee9572dade80b646dcf9ad6
 +#include "libavutil/mem.h"
 +#include "libavutil/opt.h"
 +#include "libavutil/pixdesc.h"
++#include "libavutil/refstruct.h"
 +#include "pelorus_sidedata_attach.h"
 +#include "pelorus_vulkan_sample.h"
 +#include "pelorus_vulkan_input.h"
@@ -390,7 +391,7 @@ index 0000000000000000000000000000000000000000..16a43168cee9572dade80b646dcf9ad6
 +    FFVkExecPool e;
 +    AVVulkanDeviceQueueFamily *qf;
 +    FFVulkanShader shd;
-+    AVBufferPool *stat_buf_pool;
++    AVRefStructPool *stat_buf_pool;
 +
 +    double edge_thr;   /* 3x3 range above which a pixel is an edge (skipped)     */
 +    double strength;   /* maps per-band RMS residual to the AV1 scaling [0,255]  */
@@ -926,26 +927,30 @@ index 0000000000000000000000000000000000000000..16a43168cee9572dade80b646dcf9ad6
 +    return 0;
 +}
 +
-+/* Run the estimator on `in` and wait for the accumulators in `buf_vk`. On any
-+ * failure before submission the execution's dependencies are discarded; after
-+ * a successful submission ff_vk_exec_wait() releases them. */
++/* Run the estimator on `in` and wait for the accumulators in `buf_vk`. A failed
++ * ff_vk_exec_start() leaves nothing to release; a failure while recording
++ * discards the started exec (ff_vk_exec_discard); a failed ff_vk_exec_submit()
++ * cleans up after itself and is never discarded again. */
 +static int run_estimator(PelorusGrainEstimateVulkanContext *s, AVFrame *in, FFVkBuffer *buf_vk)
 +{
 +    FFVulkanContext *vkctx = &s->vkctx;
 +    FFVkExecContext *exec = ff_vk_exec_get(vkctx, &s->e);
 +    int err;
 +
-+    ff_vk_exec_start(vkctx, exec);
++    err = ff_vk_exec_start(vkctx, exec);
++    if (err < 0)
++        return err;
 +    err = ff_vk_exec_add_dep_frame(vkctx, exec, in, VK_PIPELINE_STAGE_2_NONE,
 +                                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
 +    if (err >= 0)
 +        err = record_estimator(s, exec, in, buf_vk);
-+    if (err >= 0)
-+        err = ff_vk_exec_submit(vkctx, exec);
 +    if (err < 0) {
-+        ff_vk_exec_discard_deps(vkctx, exec);
++        ff_vk_exec_discard(vkctx, exec);
 +        return err;
 +    }
++    err = ff_vk_exec_submit(vkctx, exec);
++    if (err < 0)
++        return err;
 +    ff_vk_exec_wait(vkctx, exec);
 +    return 0;
 +}
@@ -1008,7 +1013,7 @@ index 0000000000000000000000000000000000000000..16a43168cee9572dade80b646dcf9ad6
 +{
 +    AVFilterContext *ctx = link->dst;
 +    PelorusGrainEstimateVulkanContext *s = ctx->priv;
-+    AVBufferRef *buf = NULL;
++    FFVkBuffer *buf = NULL;
 +    int err = 0;
 +
 +    if (!s->initialized)
@@ -1021,12 +1026,12 @@ index 0000000000000000000000000000000000000000..16a43168cee9572dade80b646dcf9ad6
 +            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
 +                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
 +    if (err >= 0) {
-+        FFVkBuffer *buf_vk = (FFVkBuffer *)buf->data;
++        FFVkBuffer *buf_vk = buf;
 +        err = run_estimator(s, in, buf_vk);
 +        if (err >= 0)
 +            err = attach_estimate(s, in, (const PelorusGrainBuf *)buf_vk->mapped_mem);
 +    }
-+    av_buffer_unref(&buf);
++    av_refstruct_unref(&buf);
 +    if (err < 0) {
 +        av_frame_free(&in);
 +        return err;
@@ -1041,7 +1046,7 @@ index 0000000000000000000000000000000000000000..16a43168cee9572dade80b646dcf9ad6
 +
 +    ff_vk_exec_pool_free(vkctx, &s->e);
 +    ff_vk_shader_free(vkctx, &s->shd);
-+    av_buffer_pool_uninit(&s->stat_buf_pool);
++    av_refstruct_pool_uninit(&s->stat_buf_pool);
 +    ff_vk_uninit(&s->vkctx);
 +    s->initialized = 0;
 +}
@@ -1160,10 +1165,10 @@ index 0000000000000000000000000000000000000000..16a43168cee9572dade80b646dcf9ad6
 +    .flags_internal = FF_FILTER_FLAG_HWFRAME_AWARE,
 +};
 diff --git a/libavfilter/vulkan/Makefile b/libavfilter/vulkan/Makefile
-index 4edf6b7564f347281c198aeb2323752eb80ffc35..9eaef32a8450e81824559a0b2e7ce7cf34cd926e 100644
+index 114be43f59353797433aca7751fe97c762b04e3d..fe6eff0ed2864e474c6d504e64ebff3081f95f9e 100644
 --- a/libavfilter/vulkan/Makefile
 +++ b/libavfilter/vulkan/Makefile
-@@ -28,3 +28,4 @@ OBJS-$(CONFIG_NLMEANS_VULKAN_FILTER) += vulkan/nlmeans_horizontal.comp.spv.o \
+@@ -30,3 +30,4 @@ OBJS-$(CONFIG_NLMEANS_VULKAN_FILTER) += vulkan/nlmeans_horizontal.comp.spv.o \
  OBJS-$(CONFIG_PELORUS_DEBAND_VULKAN_FILTER) += vulkan/pelorus_deband.comp.spv.o
  OBJS-$(CONFIG_PELORUS_ANALYZE_VULKAN_FILTER) += vulkan/pelorus_analyze.comp.spv.o
  OBJS-$(CONFIG_PELORUS_DENOISE_VULKAN_FILTER) += vulkan/pelorus_denoise.comp.spv.o

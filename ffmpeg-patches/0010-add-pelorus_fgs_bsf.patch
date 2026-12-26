@@ -52,10 +52,10 @@ ADR: docs/adr/0117-grain-fgs-bsf.md, docs/adr/0155-fgs-bsf-rdd5-profile.md
  5 files changed, 986 insertions(+)
 
 diff --git a/configure b/configure
-index 3f94bdbb73e9b661c3293bb35206d2b9a274b232..33f22c3e0ac5128fdb07aabfe5c27d93115c4a15 100755
+index 778d4611dc130086e92de19574212f8842a4c926..cb82f821bb676b068860bc82cc74b4ebf73a6ab5 100755
 --- a/configure
 +++ b/configure
-@@ -3772,6 +3772,7 @@ hevc_metadata_bsf_select="cbs_h265"
+@@ -3745,6 +3745,7 @@ hevc_metadata_bsf_select="cbs_h265"
  lcevc_metadata_bsf_select="cbs_lcevc"
  mjpeg2jpeg_bsf_select="jpegtables"
  mpeg2_metadata_bsf_select="cbs_mpeg2"
@@ -63,7 +63,7 @@ index 3f94bdbb73e9b661c3293bb35206d2b9a274b232..33f22c3e0ac5128fdb07aabfe5c27d93
  smpte436m_to_eia608_bsf_select="smpte_436m"
  trace_headers_bsf_select="cbs cbs_vp8"
  vp9_metadata_bsf_select="cbs_vp9"
-@@ -7484,6 +7485,8 @@ pelorus_grain_estimate_vulkan_filter_extralibs="libpelorus_extralibs"
+@@ -7400,6 +7401,8 @@ pelorus_grain_estimate_vulkan_filter_extralibs="libpelorus_extralibs"
  enabled pelorus_grain_estimate_vulkan_filter && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/interop.h pel_blob_pack
  pelorus_mc_vulkan_filter_extralibs="libpelorus_extralibs"
  enabled pelorus_mc_vulkan_filter && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/interop.h pel_blob_pack
@@ -73,10 +73,10 @@ index 3f94bdbb73e9b661c3293bb35206d2b9a274b232..33f22c3e0ac5128fdb07aabfe5c27d93
                                 require libvo_amrwbenc vo-amrwbenc/enc_if.h E_IF_init -lvo-amrwbenc; }
  enabled libvorbis         && require_pkg_config libvorbis vorbis vorbis/codec.h vorbis_info_init &&
 diff --git a/libavcodec/bitstream_filters.c b/libavcodec/bitstream_filters.c
-index 9c9443e5b15444641d688c884d3fd996dc328f87..ce9976edd7d86eab0cd68da8ba937e48b6280ef4 100644
+index 4a569b9de4ae7950fc70629828ad9253a505779f..6b7106d9250823f2aac0425fe6011fa34671ebab 100644
 --- a/libavcodec/bitstream_filters.c
 +++ b/libavcodec/bitstream_filters.c
-@@ -60,6 +60,7 @@ extern const FFBitStreamFilter ff_noise_bsf;
+@@ -62,6 +62,7 @@ extern const FFBitStreamFilter ff_noise_bsf;
  extern const FFBitStreamFilter ff_null_bsf;
  extern const FFBitStreamFilter ff_opus_metadata_bsf;
  extern const FFBitStreamFilter ff_pcm_rechunk_bsf;
@@ -85,10 +85,10 @@ index 9c9443e5b15444641d688c884d3fd996dc328f87..ce9976edd7d86eab0cd68da8ba937e48
  extern const FFBitStreamFilter ff_prores_metadata_bsf;
  extern const FFBitStreamFilter ff_remove_extradata_bsf;
 diff --git a/libavcodec/bsf/Makefile b/libavcodec/bsf/Makefile
-index 981bb8276bfa0855be085e0c8d64a1528795b623..8f8afddb98af584d8af7f02795eb650537fed66d 100644
+index ca110ab723e0d93235eb18783f8ca45752dd9b8a..56e22c23644cfe51e55ac2eb7af8a07e3126499b 100644
 --- a/libavcodec/bsf/Makefile
 +++ b/libavcodec/bsf/Makefile
-@@ -37,6 +37,7 @@ OBJS-$(CONFIG_NOISE_BSF)                  += bsf/noise.o
+@@ -43,6 +43,7 @@ OBJS-$(CONFIG_NOISE_BSF)                  += bsf/noise.o
  OBJS-$(CONFIG_NULL_BSF)                   += bsf/null.o
  OBJS-$(CONFIG_OPUS_METADATA_BSF)          += bsf/opus_metadata.o
  OBJS-$(CONFIG_PCM_RECHUNK_BSF)            += bsf/pcm_rechunk.o

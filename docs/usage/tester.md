@@ -474,6 +474,10 @@ python3 -I tools/tester/pelorus_tester_fixtures.py verify   # offline; exits 1 o
 python3 -I tools/tester/pelorus_tester_fixtures.py notices  # attribution text for THIRD_PARTY_NOTICES
 ```
 
+The `synth-*` clips are rendered locally by the `ffmpeg` in use. FFmpeg `n9.1` and
+`n9.0.2` render the same pinned bytes; a version that renders others fails the
+hash check.
+
 | Fixture | Source | Licence |
 | --- | --- | --- |
 | `synth-banding` | recorded `lavfi` recipe (`gradients` with `seed=1`), 640x360, 24 frames; rendered into the cache on first use, no network | EUPL-1.2 |
