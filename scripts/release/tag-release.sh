@@ -16,6 +16,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_PATH="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 
 SELF_TEST_TMP=""
+# The self-test reaches this script through a path with a space, a link in its
+# scratch directory.
+readonly SPACED_SCRIPT="release checkout/scripts/release/tag-release.sh"
 cleanup() {
     if [ -n "${SELF_TEST_TMP:-}" ] && [ -d "${SELF_TEST_TMP:-}" ]; then
         rm -rf "$SELF_TEST_TMP"
@@ -258,23 +261,59 @@ expect_tag_state() {
     fi
 }
 
+# Runs the read-back command that the script printed after the given words, once
+# without the tag on origin and once with it.
+run_printed_read_back() {
+    local repo="$1" out="$2" words="$3" name="$4" origin="$1/../origin.git" printed sha ok=1
+    printed="$(sed -n "s/^.*$words//p" "$out")"
+    sha="$(sed -n 's/^.* --sha \([0-9a-f]*\) .*$/\1/p' <<<"$printed")"
+    if [ -z "$printed" ] || (cd "$repo" && bash -c "$printed") >/dev/null 2>&1; then ok=0; fi
+    git --git-dir="$origin" fetch -q "$repo" "$sha" || ok=0
+    git --git-dir="$origin" tag -a -m fixture v0.4.0-rc.1 "$sha" || ok=0
+    (cd "$repo" && bash -c "$printed") >/dev/null 2>&1 || ok=0
+    git --git-dir="$origin" update-ref -d refs/tags/v0.4.0-rc.1 || ok=0
+    if [ "$ok" -eq 0 ]; then
+        cat "$out" >&2
+        echo "self-test FAIL: printed read-back command: $name" >&2
+        return 1
+    fi
+    echo "self-test PASS: printed read-back command: $name"
+}
+
+# Without --push the script prints what is left to do.
+self_test_printed_command() {
+    local tmp="$1" repo="$1/repo" script="$1/$SPACED_SCRIPT" ok=1
+    shift
+    (cd "$repo" && bash "$script" "$@") >"$tmp/tag-only.out" 2>&1 || ok=0
+    expect_tag_state "$tmp" "tag without a push" yes no || ok=0
+    run_printed_read_back "$repo" "$tmp/tag-only.out" "Then run: " "tag without a push" || ok=0
+    git -C "$repo" tag -d v0.4.0-rc.1 >/dev/null || ok=0
+    [ "$ok" -eq 1 ]
+}
+
 # A failed push says nothing about origin, so the script has to look there: a
 # refused tag goes, a stored one is read back, and an unreadable origin keeps it.
 self_test_failed_push() {
-    local tmp="$1" repo="$1/repo" hook="$1/origin.git/hooks/pre-receive" failures=0
+    local tmp="$1" repo="$1/repo" script="$1/$SPACED_SCRIPT" hook="$1/origin.git/hooks/pre-receive" failures=0
     shift
     printf '#!/bin/sh\nexit 1\n' >"$hook"
     chmod +x "$hook"
-    run_planted_case "$repo" "push refused by origin" "$@" || failures=$((failures + 1))
+    if (cd "$repo" && bash "$script" "$@") >"$tmp/refused-push.out" 2>&1; then
+        echo "self-test FAIL: push refused by origin was accepted" >&2
+        failures=$((failures + 1))
+    fi
+    run_printed_read_back "$repo" "$tmp/refused-push.out" "turns up there later: do not move it, run " \
+        "push refused by origin" || failures=$((failures + 1))
     expect_tag_state "$tmp" "push refused by origin" no no || failures=$((failures + 1))
 
     printf '#!/bin/sh\n: >"%s"\nexit 1\n' "$tmp/unreadable" >"$hook"
-    if (cd "$repo" && bash "$SCRIPT_PATH" "$@" >"$tmp/failed-push.out" 2>&1) ||
-        ! grep -qF 'check-tag-identity.py forge v0.4.0-rc.1 --sha' "$tmp/failed-push.out" ||
+    if (cd "$repo" && bash "$script" "$@" >"$tmp/failed-push.out" 2>&1) ||
         ! grep -qF 'git tag -d v0.4.0-rc.1' "$tmp/failed-push.out"; then
         echo "self-test FAIL: failed push with an unreadable origin" >&2
         failures=$((failures + 1))
     fi
+    run_printed_read_back "$repo" "$tmp/failed-push.out" "origin holds it: do not move it, run " \
+        "unreadable origin" || failures=$((failures + 1))
     expect_tag_state "$tmp" "failed push with an unreadable origin" yes no || failures=$((failures + 1))
     rm "$hook" "$tmp/unreadable"
     git -C "$repo" tag -d v0.4.0-rc.1 >/dev/null || failures=$((failures + 1))
@@ -557,6 +596,8 @@ self_test_identity() {
     drop_fixture_tag "$repo" || failures=$((failures + 1))
     write_forge_tag "$tmp/forge.json" "$sha" true
 
+    ln -s "$SCRIPT_DIR/../.." "$tmp/${SPACED_SCRIPT%%/*}" || return 1
+    self_test_printed_command "$tmp" "${args[@]:0:7}" || failures=$((failures + 1))
     self_test_refused_push "$tmp" "${args[@]}" || failures=$((failures + 1))
     self_test_late_candidate "$tmp" "${args[@]}" || failures=$((failures + 1))
     self_test_failed_push "$tmp" "${args[@]}" || failures=$((failures + 1))
@@ -717,13 +758,19 @@ check_candidate_legs() {
         fi
     fi
     if [ "$ok" -eq 0 ]; then
-        echo "hint: dispatch Tester publish (docs/development/release.md step 2)" >&2
+        echo "hint: dispatch Tester publish (docs/development/release.md step 3)" >&2
         return 1
     fi
 }
 
 tag_identity() {
     python3 -I "$SCRIPT_DIR/check-tag-identity.py" "$@"
+}
+
+# The command that reads a pushed tag back, ready to paste: the path of the
+# checkout may hold a space.
+read_back_command() {
+    printf 'python3 -I %q forge %q --sha %q --repo %q' "$SCRIPT_DIR/check-tag-identity.py" "$@"
 }
 
 emit_tag() {
@@ -753,7 +800,7 @@ after_failed_push() {
     object="$(git rev-parse "refs/tags/$tag")" || return 1
     if ! now="$(destination_refs)"; then
         echo "error: the push failed and origin cannot be read. Look for '$tag' there before anything else:" >&2
-        echo "  origin holds it: do not move it, run python3 -I $SCRIPT_DIR/check-tag-identity.py forge $tag --sha $sha --repo $repo" >&2
+        echo "  origin holds it: do not move it, run $(read_back_command "$tag" "$sha" "$repo")" >&2
         echo "  origin does not hold it: run git tag -d $tag, then this script again" >&2
         return 1
     fi
@@ -761,7 +808,8 @@ after_failed_push() {
         if cut -f2 <<<"$now" | grep -xF -- "refs/tags/$tag" >/dev/null; then
             echo "error: the push failed and origin holds another '$tag'; do not move it, find out who pushed it" >&2
         else
-            echo "error: the push failed and origin does not hold '$tag'; run this script again" >&2
+            echo "error: the push failed and origin does not hold '$tag'; fix the cause, then run this script again" >&2
+            echo "  if '$tag' turns up there later: do not move it, run $(read_back_command "$tag" "$sha" "$repo")" >&2
         fi
         git tag -d "$tag"
         return 1
@@ -830,7 +878,7 @@ main() {
         push_tag "$tag" "$sha" "$repo" "$tags"
     elif [ "$dry_run" -eq 0 ]; then
         echo "Push it with: git push origin refs/tags/$tag"
-        echo "Then run: python3 -I $SCRIPT_DIR/check-tag-identity.py forge $tag --sha $sha --repo $repo"
+        echo "Then run: $(read_back_command "$tag" "$sha" "$repo")"
     fi
 }
 

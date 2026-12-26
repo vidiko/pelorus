@@ -43,10 +43,11 @@ creates the GitHub release with five assets: `pelorus-ffmpeg-patches-vX.Y.Z.tar.
    only (defined by `VERSION_SITES` in `scripts/prepare-release.py`, compile-context
    projections, and `RELEASE_DOCS` in `scripts/release/check-changelog-staleness.py`;
    any other path fails pull request CI per ADR-0251).
-5. **Tag + push** (signed tag via pre-tag guard):
+5. **Tag + push** (signed tag via pre-tag guard). Check out the commit to tag
+   first: the hooks refuse to push a tag on any other commit.
 
    ```sh
-   bash scripts/release/tag-release.sh vX.Y.Z --push
+   bash scripts/release/tag-release.sh --sha <full sha> vX.Y.Z --push
    ```
 
    It refuses a tagger other than `scripts/release/release-tagger.json` and reads
@@ -69,7 +70,7 @@ From 0.4.0 every minor goes through `vX.Y.Z-rc.N` first; the full procedure is
 - Changelog section `## [X.Y.Z-rc.N]`; the final `## [X.Y.Z]` lists the whole release.
 - Before tagging, dispatch `Tester publish` from the default branch at the
   release commit and wait for it to go green (the candidate gate reads that run).
-- The pre-tag guard (`bash scripts/release/tag-release.sh vX.Y.Z-rc.N`)
+- The pre-tag guard (`bash scripts/release/tag-release.sh --sha <full sha> vX.Y.Z-rc.N`)
   refuses the tag when its shape is wrong, when `rc.(N-1)` does not exist, or
   when a leg of `scripts/release/candidate-legs.json` is red. The release is a
   prerelease and never `latest`; check `gh release view vX.Y.Z-rc.N --json isPrerelease`.

@@ -98,7 +98,9 @@ exist.
 4. Check out that commit: with the repository's hooks installed, Git refuses to
    push a tag on any commit but the checked-out one. Tag it and push the tag with
    the pre-tag guard:
-   `bash scripts/release/tag-release.sh vX.Y.Z-rc.N --push`. It refuses a tagger
+   `bash scripts/release/tag-release.sh --sha <full sha> vX.Y.Z-rc.N --push`.
+   Without `--sha` the script takes the newest commit of master, which may have
+   moved since the `Tester publish` run. It refuses a tagger
    other than the one in `scripts/release/release-tagger.json`, and it refuses to
    tag when `origin` pushes to anything but the repository it reads back
    (`vidiko/pelorus`, or the one named with `--repo` or `GITHUB_REPOSITORY`).
@@ -129,7 +131,7 @@ exist.
 ## Cut the final release
 
 Same steps with `X.Y.Z`, without the suffix. Tag with
-`bash scripts/release/tag-release.sh vX.Y.Z --push`.
+`bash scripts/release/tag-release.sh --sha <full sha> vX.Y.Z --push`.
 The `## [X.Y.Z]` section is the
 whole release: merge the bullets of the candidate sections into it, write its
 `### Highlights` subsection by hand (3 to 6 user-facing bullets for the whole
@@ -176,9 +178,13 @@ request with signed commits and the required checks.
 4. Tag and push with the script of a master checkout, but run it inside a second
    checkout of the commit to tag: with the repository's hooks installed, Git
    refuses to push a tag on any commit but the checked-out one. From the master
-   checkout, `git worktree add --detach ../pelorus-lts <full sha>` and
-   `cd ../pelorus-lts` lead there. Then run
-   `bash <master checkout>/scripts/release/tag-release.sh --sha <full sha> vX.Y.Z+1 --push`;
+   checkout, `git fetch origin`,
+   `git worktree add --detach ../pelorus-lts <full sha>` and `cd ../pelorus-lts`
+   lead there. Then run
+   `bash <master checkout>/scripts/release/tag-release.sh --sha <full sha> vX.Y.Z+1 --push`.
+   The hooks run the checks of the patch branch during the push. Afterwards
+   `git worktree remove ../pelorus-lts`, run from the master checkout, removes
+   the second checkout. On the forge,
    `release.yml` runs CI on the tag and builds the release. The workflow file comes
    from the tagged commit, so a patch branch cut before ADR-0266 runs without the
    `tag-identity` job: the read-back of `--push` is then the only check of the
