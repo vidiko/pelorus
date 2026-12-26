@@ -46,8 +46,9 @@ LINE = re.compile(
     re.ASCII,
 )
 PATH_ITEM = re.compile(r"""-[ ]+(?:'([^']+)'|"([^"\\]+)")[ ]*(?:#.*)?""")
-# Patterns that match every path; a single * does not match a slash.
-EVERY_PATH = re.compile(r"(?:\*\*/)*\*\*(?:/\*)?")
+# A pattern with a fixed first name matches no path that begins with another one,
+# so a list of only such patterns always leaves paths out. '.' and '..' are no names.
+NAMED = re.compile(r"(?!\.\.?(?:/|$))[\w.-]+(?:/[\w./*-]*)?", re.ASCII)
 MERGE_GROUP_BODIES = ([], ["types: [checks_requested]"])
 
 PULL_REQUEST = "  pull_request:\n    types: [opened]\n"
@@ -64,6 +65,14 @@ OPTIONS = (
     + PULL_REQUEST
     + "  workflow_dispatch:\n    inputs:\n      x:\n        options:\n"
 )
+
+
+def path_list(*patterns: str) -> str:
+    """Write a pull_request trigger with these path patterns."""
+    items = "".join(f"      - '{pattern}'\n" for pattern in patterns)
+    return "on:\n" + PULL_REQUEST + "    paths:\n" + items
+
+
 # (name, trigger block, expected part of the error; None passes)
 CASES: tuple[tuple[str, str, str | None], ...] = (
     ("both triggers", "on:\n" + PULL_REQUEST + MERGE_GROUP, None),
@@ -109,11 +118,26 @@ CASES: tuple[tuple[str, str, str | None], ...] = (
         "no merge_group",
     ),
     ("every file", "on:\n" + PULL_REQUEST + PATHS_OF.format("**/*"), "no merge_group"),
-    ("root files only", "on:\n" + PULL_REQUEST + PATHS_OF.format("*"), None),
+    ("root files only", path_list("*"), "no merge_group"),
+    ("root and nested files", path_list("*", "*/**"), "no merge_group"),
+    ("wildcard before a name", path_list("src/**", "**.md"), "no merge_group"),
+    ("optional first character", path_list("a?**"), "no merge_group"),
+    ("character set", path_list("[!a]**", "a**"), "no merge_group"),
+    ("fixed names", path_list(".github/*", "docs/**/*.md", "Makefile"), None),
+    ("wildcard in the first name", path_list("src*/**"), "no merge_group"),
+    ("current directory", path_list("./**"), "no merge_group"),
+    ("parent directory", path_list("../**"), "no merge_group"),
+    ("letter outside ASCII", path_list("é/**"), "no merge_group"),
+    ("name and an exclusion", path_list("src/**", "!src/a"), "no merge_group"),
+    (
+        "exclusion taken back by a wider pattern",
+        path_list("**", "!docs/readme.md", "docs/**"),
+        "no merge_group",
+    ),
     (
         "every path but one directory",
         "on:\n" + PULL_REQUEST + PATHS_OF.format("**") + "      - '!docs/**'\n",
-        None,
+        "no merge_group",
     ),
     (
         "every path after an exclusion",
@@ -345,18 +369,8 @@ def read_events(block: list[str]) -> dict[str, list[str]]:
 
 
 def leaves_paths_out(patterns: list[str]) -> bool:
-    """Tell whether the patterns, read in order as GitHub does, skip some path."""
-    every = False
-    excluded: set[str] = set()
-    for pattern in patterns:
-        if EVERY_PATH.fullmatch(pattern):
-            every = True
-            excluded.clear()
-        elif pattern.startswith("!"):
-            excluded.add(pattern[1:])
-        else:
-            excluded.discard(pattern)
-    return not every or bool(excluded)
+    """Tell whether the patterns are sure to skip some path; in doubt, say no."""
+    return all(NAMED.fullmatch(pattern) for pattern in patterns)
 
 
 def filters_paths(body: list[str]) -> bool:
@@ -391,7 +405,7 @@ def workflow_error(text: str) -> str | None:
     except ValueError as err:
         return str(err)
     if "merge_group" not in events:
-        return "runs on every pull request but has no merge_group trigger"
+        return "can run on every pull request but has no merge_group trigger"
     if [line.strip() for line in events["merge_group"]] not in MERGE_GROUP_BODIES:
         return "unsupported merge_group form; use types: [checks_requested]"
     return None
@@ -428,7 +442,7 @@ def exit_codes(directory: Path) -> tuple[int, int]:
         path.write_text("on:\n" + PULL_REQUEST + MERGE_GROUP, encoding="utf-8")
     with contextlib.redirect_stdout(io.StringIO()):
         good = report(directory)
-    return (bad if "a.yml: runs on every" in errors.getvalue() else -1), good
+    return (bad if "a.yml: can run on every" in errors.getvalue() else -1), good
 
 
 def scan_failures() -> int:

@@ -911,11 +911,13 @@ Praetor asset.
 The audit does not report a new workflow that lacks the trigger and is missing from
 `main.json`. `scripts/check-merge-group-triggers.py`, part of the fast test suite,
 does: it fails for every workflow that has the `pull_request` trigger without a
-`paths:` filter and no `merge_group` trigger. A filter that lets every path through,
-such as `'**'`, does not count as one; `'*'` does, because it matches files in the
-root directory only, and so does `'**'` followed by an exclusion such as
-`'!docs/**'`. From the top of the file to the end of the triggers the script accepts
-only YAML forms that are complete on one line, and fails for any other.
+`paths:` filter and no `merge_group` trigger. A filter counts only when it is sure to
+leave paths out: every pattern names a file or begins with a fixed directory name, as in
+`'src/**'`. Names use ASCII letters, digits, `_`, `-` and `.`. The script does not work
+out what other lists match, such as `'**.md'` or one with a `'!'` exclusion; a workflow
+with such a list needs the trigger. From the top of the file to the end of the triggers
+the script accepts only YAML forms that are complete on one line, and fails for any
+other.
 `pull_request_target` is not covered; no workflow here uses it.
 
 The live branch protection is not compared at present. The engine does that only
