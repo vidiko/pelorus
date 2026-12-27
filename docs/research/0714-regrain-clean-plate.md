@@ -5,7 +5,7 @@
 
 **Decision:** a new filter, `pelorus_regrain_vulkan`, and a `cleanplate` preset for denoise and mc; issue [#714](https://github.com/vidiko/pelorus/issues/714). Nothing is built yet. An ADR follows with the first code.
 
-**Scope:** a survey of known methods with their licences, a check of six methods, plus the grain left in place for comparison, on synthetic grain with known values, and a calculation of how much grain the averaging in `pelorus_denoise_vulkan` leaves. No Pelorus filter was run, and no GPU, encoder or real film grain was measured.
+**Scope:** a survey of known methods with their licences, a check of six methods, plus the grain left in place and a planted failure for comparison, on synthetic grain with known values, and a calculation of how much grain the averaging in `pelorus_denoise_vulkan` leaves. No Pelorus filter was run, and no GPU, encoder or real film grain was measured.
 
 Script and output (local, not committed): `.workingdir/evidence/regrain-20261226/` (`sim4.py`, `out4.txt`, `denoise-floor.py`, `denoise-floor.txt`, `denoise-remedies.py`, `denoise-remedies.txt`, `two-pass.py`, `two-pass.txt`, `total-rest.py`, `total-rest.txt`).
 
@@ -13,7 +13,7 @@ Script and output (local, not committed): `.workingdir/evidence/regrain-20261226
 
 - **Method:** take the new grain from the plate itself, in overlapping cells, and scale it by a strength curve per channel. On synthetic grain and with a perfect clean plate, cells of 64 pixels came within 0.29 dB of the known spectrum and within 1.8 % of the known strength, in the worst of five runs.
 - **Place:** a separate filter in the Pelorus patch set, not an addition to `pelorus_grain_estimate_vulkan`.
-- **Limits for the test:** 1 dB for the spectrum, 5 % for the strength, 0.05 for the correlation between channels and between neighbouring frames. Each limit is broken by at least one of the methods. With a perfect clean plate, the spectrum, the strength and the neighbouring frames each have a method that breaks only that limit. The channel limit is broken only by a method that also misses the spectrum.
+- **Limits for the test:** 1 dB for the spectrum, 5 % for the strength, 0.05 for the correlation between channels and between neighbouring frames. Each limit is broken by at least one of the compared cases. With a perfect clean plate, the spectrum, the strength and the neighbouring frames each have a case that breaks only that limit; for the neighbouring frames it is the planted failure. The channel limit is broken only by a method that also misses the spectrum.
 - **The clean plate sets the bound.** What counts is how much grain stays in it, and up to which frequency. In the model used here, 5 % left is good enough at both grain sizes, unless the 5 % extend to high frequencies: then coarse grain misses the strength limit. 10 % is good enough only while it stays at low frequencies, and 30 % never is.
 - **Today's denoise filter cannot make that clean plate.** One pass leaves at least about 17 % of the low-frequency grain, where 5 % is the target. The `cleanplate` preset therefore needs an extended filter, not only other settings. The regrain filter does not have to wait for it, because it also takes a clean plate from another tool.
 
@@ -68,7 +68,7 @@ The check is kinder than the filter's task in these points:
 The methods:
 
 - **Grain left in place:** the difference between plate and clean plate from before the edit, unscaled.
-- **Cells:** squares from random places of the same frame, 32 or 64 pixels wide, with hard edges or an overlap of 8 pixels. The overlap uses weights whose squares add up to one, so the strength stays the same. The cell offsets are drawn once and used for all 12 frames, as in the design below.
+- **Cells:** squares from random places of the same frame, 32 or 64 pixels wide, with hard edges or an overlap of 8 pixels. The overlap uses weights whose squares add up to one. That keeps the strength only where the two blended samples are uncorrelated. The offsets were drawn at random, and pairs that lie close together were neither excluded nor tested on their own. The cell offsets are drawn once and used for all 12 frames, as in the design below.
 - **Spectrum model:** a Gaussian field with the measured spectrum of all channels.
 - **Lag-1 model:** independent channels with a first-order model fitted to luma, the kind of model that `pelorus_grain_estimate_vulkan` writes.
 - **One frame's grain repeated:** a planted failure. The cells of the first frame are used for all 12 frames.
@@ -143,16 +143,17 @@ FFmpeg 9.0.2 has the parts it needs: `framesync.h` lines up several inputs, and 
 
 ## Design
 
-1. **Measure.** One pass sums the squared grain and counts the pixels, per brightness step and channel, outside the changed area. The square root of sum divided by count is the strength of that step. Steps with no or few pixels take the value of their neighbours. The curve is smoothed over the frames of a shot.
+1. **Measure.** One pass sums the squared grain and counts the pixels, per brightness step and channel, outside the changed area. The square root of sum divided by count is the strength of that step, with the mean of the grain taken as zero. Steps with no or few pixels take the value of their neighbours. The curve is smoothed over the frames of a shot.
 2. **Decide per pixel.** With a mask, the mask decides. Without one, a pixel is changed when the edited shot and the clean plate differ in any channel.
 3. **Unchanged:** copy the plate.
-4. **Changed:** read the plate's grain at the offset of the cell, for all channels at the same place. Divide by the strength at the source and multiply by the strength at the edited brightness. Where cells overlap, blend them with weights whose squares add up to one. Add the result to the edited picture. Source cells stay out of the changed area.
+4. **Changed:** read the plate's grain at the offset of the cell, for all channels at the same place. Divide by the strength at the source and multiply by the strength at the edited brightness. Where cells overlap, blend them with weights whose squares add up to one. This keeps the strength only for uncorrelated samples: with a correlation of ρ between the two samples, equal weights change the strength by the factor √(1 + ρ), so two cells that read the same place make the grain 41 % too strong. Overlapping cells therefore need offsets that differ by more than the distance over which the grain is correlated. The offsets are drawn again until they do. Add the result to the edited picture. Source cells stay out of the changed area.
 5. **Time.** Cell offsets are fixed for a shot. The source grain changes with each frame, so the new grain does too. A frame that is repeated in the plate gets the same grain again.
 
 Still open, to be measured with the first code:
 
 - whether fixed cell borders become visible over time
-- what to do when the changed area leaves too few source cells
+- what to do when the changed area leaves too few source cells, or too few with offsets far enough apart
+- the distance over which real grain is correlated, which sets how far apart the offsets have to be
 - picture detail that the denoiser took out of the clean plate: it sits in plate minus clean plate, so a cell would carry it into the changed area
 - subsampled chroma, where the grain of a chroma sample covers more than one luma pixel
 
@@ -189,7 +190,7 @@ At the low frequencies one pass misses the target by a factor of three or more. 
 
 Which one to take is open, and the preset may need a combination: more frames or passes for the low frequencies, blur for the higher ones. Feeding the filtered frame back does not help by itself. The current frame keeps its weight of 1/5, so the same share stays; only the grain of the other frames gets weaker.
 
-These shares count only the current frame's own grain. The clean plate also keeps some grain of the other frames in the average, so it is less clean than the share suggests. The next table gives all of it together, and the strength of the difference between plate and clean plate, from which the new grain would take its strength. Both are relative to the original grain, for a still picture with independent grain in each frame and without `lookahead`:
+These shares count only the current frame's own grain. The clean plate also keeps some grain of the other frames in the average, so it is less clean than the share suggests. The edited picture starts from the clean plate, so this old grain also lies under the new grain. The next table gives all of it together, and the strength of the difference between plate and clean plate, from which the new grain would take its strength. Both are relative to the original grain, for a still picture with independent grain in each frame and without `lookahead`:
 
 | Change | Own grain left | All grain left | Strength of the difference |
 | --- | --- | --- | --- |
