@@ -209,8 +209,8 @@ rules:
     message: >
       Wall-clock read ($CALL). Measure elapsed time with
       clock_gettime(CLOCK_MONOTONIC, ...) on POSIX or QueryPerformanceCounter
-      on Windows (mono_now() in ffmpeg-patches/test/mc_stats_test.c), and
-      check the call's result. A genuine wall-clock timestamp carries a
+      on Windows (the _WIN32 branch of bench_now() in
+      ffmpeg-patches/test/mc_stats_test.c), and check the call's result. A genuine wall-clock timestamp carries a
       nosemgrep marker that names why.
     languages: [c, cpp]
     severity: ERROR
