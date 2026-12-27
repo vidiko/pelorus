@@ -5332,6 +5332,7 @@ TESTER_PATHS_LOUD = (
     "build-config.env",
     "scripts/fetch-ffmpeg-series.sh",
     "scripts/plant-header.py",
+    "scripts/cli_args.py",
     "LICENSES/EUPL-1.2.txt",
     ".github/workflows/tester-publish.yml",
 )

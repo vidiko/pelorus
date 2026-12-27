@@ -32,6 +32,7 @@ on:
       - 'build-config.env'
       - 'scripts/fetch-ffmpeg-series.sh'
       - 'scripts/plant-header.py'
+      - 'scripts/cli_args.py'
       - 'LICENSES/**'
       - 'REUSE.toml'
       - '.github/workflows/tester-publish.yml'

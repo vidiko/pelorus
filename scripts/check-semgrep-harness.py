@@ -19,6 +19,7 @@ _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from cli_args import parse_mixed_args  # noqa: E402
 import tracked_python  # noqa: E402
 
 BANNED_MODULE_DEFS = frozenset({
@@ -190,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true", help="Run planted self-test cases")
     parser.add_argument("paths", nargs="*", type=pathlib.Path, help="Optional files to check")
-    args = parser.parse_args(argv)
+    args = parse_mixed_args(parser, argv)
 
     if args.self_test:
         return run_self_test()

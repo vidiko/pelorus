@@ -718,6 +718,26 @@ test('python-mixed-returns-self-test',
      timeout: 90,
      suite: 'fast')
 
+# Every `${{ steps.ID.outputs.NAME }}` reference in workflows and composite
+# actions must name an earlier step that writes NAME to GITHUB_OUTPUT or a
+# local action declaring NAME (pull request 513). Only the tree scan needs git.
+if build_machine.system() != 'windows'
+  test('step-outputs',
+       python_prog,
+       args: ['-I', meson.project_source_root() / 'scripts' / 'check-step-outputs.py'],
+       workdir: meson.project_source_root(),
+       timeout: 90,
+       suite: 'fast')
+endif
+
+test('step-outputs-self-test',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'check-step-outputs.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     timeout: 90,
+     suite: 'fast')
+
 # No call may name keyword K and also forward its function's **kw unless K is
 # removed from kw first: a caller passing K gets a TypeError (pull request 579,
 # _run_git in scripts/tracked_python.py). The tree scan lists files with git,
