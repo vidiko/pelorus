@@ -7,7 +7,7 @@
 
 **Scope:** a survey of known methods with their licences, a check of six methods, plus the grain left in place for comparison, on synthetic grain with known values, and a calculation of how much grain the averaging in `pelorus_denoise_vulkan` leaves. No Pelorus filter was run, and no GPU, encoder or real film grain was measured.
 
-Script and output (local, not committed): `.workingdir/evidence/regrain-20261226/` (`sim4.py`, `out4.txt`, `denoise-floor.py`, `denoise-floor.txt`, `denoise-remedies.py`, `denoise-remedies.txt`, `two-pass.py`, `two-pass.txt`).
+Script and output (local, not committed): `.workingdir/evidence/regrain-20261226/` (`sim4.py`, `out4.txt`, `denoise-floor.py`, `denoise-floor.txt`, `denoise-remedies.py`, `denoise-remedies.txt`, `two-pass.py`, `two-pass.txt`, `total-rest.py`, `total-rest.txt`).
 
 ## Verdict
 
@@ -161,7 +161,7 @@ Still open, to be measured with the first code:
 The defaults of `pelorus_denoise_vulkan` are made for encoding ([options](../metrics/denoise.md#options)): `strength=0.30` and `strengthc=0.20` keep most of the grain. For a clean plate, the strength has to be 1 and the thresholds have to follow the noise of the shot. That alone is not enough, as the next section shows.
 
 - **Measure:** noise strength per brightness step for all channels, from flat areas, once per shot. Shot borders come from the scene-cut detection.
-- **Set:** `sigma`, `sigmac`, `sigmat` and `tcut` as multiples of that noise, `blend` and `tdecay` so that all frames count fully, and `prev`, `patch` and `lookahead` for as many samples as possible. One sweep on known grain finds the values.
+- **Set:** `sigma`, `sigmac`, `sigmat` and `tcut` as multiples of that noise, `blend` and `tdecay` so that all frames count fully, and `prev` and `patch` for as many samples as possible. `lookahead` stays 0 unless a measurement shows that neighbouring frames still keep their limit; the calculation [below](#limits-of-this-digest) says they do not. One sweep on known grain finds the values.
 - **Motion:** `pelorus_mc_vulkan` in front and `mc=1`, so that more frames can be averaged.
 - **Texture protection:** `protect=0`. It is on by default. It lowers the strength where the standard deviation of a 3×3 window is above `sigma`, down to nothing at three times `sigma`, so strong grain would stay in the clean plate.
 - **Target:** at every frequency `f`, at most `0.05 · exp(−(f / 0.10)²)` of the grain's amplitude is left. This curve met the limits at both grain sizes. With a cutoff of 0.20, coarse grain misses the strength limit.
@@ -183,13 +183,13 @@ Share of the grain's amplitude that stays after one pass, calculated on syntheti
 
 At the low frequencies one pass misses the target by a factor of three or more. These changes lower the share, by the same calculation:
 
-- **More frames:** an average over 20 frames leaves 5 % of the current frame's grain at every frequency. That meets the target only at the lowest ones.
+- **More frames:** an average over 20 frames leaves 5 % of the current frame's grain at every frequency. That meets the target only close to zero; at 0.01 cycles per pixel the target is already 4.95 %.
 - **Two passes** with `blend=1` and without `lookahead` leave 4 % of it at every frequency. With `lookahead=1` in both passes it is 8.3 %, because the second pass brings current grain back in from the neighbouring frames. 4 % is enough at 0.03 cycles per pixel, but no longer at 0.05.
 - **A wider blur within the frame** for the low frequencies; not calculated.
 
 Which one to take is open, and the preset may need a combination: more frames or passes for the low frequencies, blur for the higher ones. Feeding the filtered frame back does not help by itself. The current frame keeps its weight of 1/5, so the same share stays; only the grain of the other frames gets weaker.
 
-These shares count only the current frame's own grain. The clean plate also keeps some grain of the other frames in the average, so it is less clean than the share suggests. The next table gives all of it together, and the strength of the difference between plate and clean plate, from which the new grain would take its strength. Both are relative to the original grain, for a still picture with independent grain in each frame:
+These shares count only the current frame's own grain. The clean plate also keeps some grain of the other frames in the average, so it is less clean than the share suggests. The next table gives all of it together, and the strength of the difference between plate and clean plate, from which the new grain would take its strength. Both are relative to the original grain, for a still picture with independent grain in each frame and without `lookahead`:
 
 | Change | Own grain left | All grain left | Strength of the difference |
 | --- | --- | --- | --- |
