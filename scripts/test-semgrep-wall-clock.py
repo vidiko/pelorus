@@ -9,7 +9,7 @@ Checks that `pelorus-c-wall-clock-elapsed` in `.semgrep.yml`:
     system-time calls) in C, while allowing monotonic reads
     (clock_gettime with CLOCK_MONOTONIC, QueryPerformanceCounter);
 (b) catches a planted regression in ffmpeg-patches/test/mc_stats_test.c
-    when mono_now() is reverted to timespec_get(..., TIME_UTC);
+    when bench_now() is reverted to timespec_get(..., TIME_UTC);
 (c) produces zero findings across the tracked tree while confirming that
     ffmpeg-patches/test/mc_stats_test.c was scanned.
 """
@@ -131,8 +131,8 @@ def step_planted_cases(semgrep_bin: str, tmp: pathlib.Path) -> str | None:
 
 
 def step_planted_revert(semgrep_bin: str, tmp: pathlib.Path) -> str | None:
-    """(b) Reverting mono_now() to the wall clock yields exactly one finding."""
-    needle = "if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {"
+    """(b) Reverting bench_now() to the wall clock yields exactly one finding."""
+    needle = "if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) {"
     source = MC_STATS_TEST.read_text(encoding="utf-8")
     if source.count(needle) != 1:
         return f"step (b): needle '{needle}' not exactly once in {MC_STATS_TEST}"
