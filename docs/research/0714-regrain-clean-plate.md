@@ -7,7 +7,7 @@
 
 **Scope:** a survey of known methods with their licences, and a check of six methods on synthetic grain with known values, and a calculation of how much grain the averaging in `pelorus_denoise_vulkan` leaves. No Pelorus filter was run, and no GPU, encoder or real film grain was measured.
 
-Script and output (local, not committed): `.workingdir/evidence/regrain-20261226/` (`sim4.py`, `out4.txt`, `denoise-floor.py`, `denoise-floor.txt`).
+Script and output (local, not committed): `.workingdir/evidence/regrain-20261226/` (`sim4.py`, `out4.txt`, `denoise-floor.py`, `denoise-floor.txt`, `denoise-remedies.py`, `denoise-remedies.txt`).
 
 ## Verdict
 
@@ -170,23 +170,24 @@ The defaults of `pelorus_denoise_vulkan` are made for encoding ([options](../met
 
 ### Why today's filter misses the target
 
-The filter averages the current frame with up to four earlier frames (`prev`) and one later frame (`lookahead`). The current pixel always has the weight 1 and no other frame can have more. So at least 1/5 of the current grain stays, or 1/6 with the later frame. This is the best case, on a still picture with thresholds so wide that they reject nothing.
+The filter averages the current frame with up to four earlier frames (`prev`) and one later frame (`lookahead`). The current pixel always has the weight 1 and no other frame can have more. So the average over frames leaves at least 1/5 of the current grain, or 1/6 with the later frame. The filter also blurs within the frame, and `blend` sets the mix of the two. The blur removes fine grain but hardly touches the low frequencies, so there the 1/5 or 1/6 is the floor. This is the best case, on a still picture with thresholds so wide that they reject nothing.
 
-Share of the grain's amplitude that stays after one pass, calculated from the filter's weights with `prev=4` and `patch=3`:
+Share of the grain's amplitude that stays after one pass, calculated on synthetic grain from the filter's weights with `prev=4`, `patch=3`, `strength=1`, `tdecay=1` and `protect=0`. The defaults of the filter remove less. The rows with `blend=1` scatter by a few thousandths around the exact 1/5 and 1/6:
 
 | Frequency in cycles per pixel | 0.01 | 0.03 | 0.05 | 0.10 | 0.15 |
 | --- | --- | --- | --- | --- | --- |
-| `blend=0.6` (default) | 0.839 | 0.796 | 0.718 | 0.429 | 0.145 |
+| `blend=0.6` | 0.839 | 0.796 | 0.718 | 0.429 | 0.145 |
 | `blend=1` | 0.203 | 0.198 | 0.199 | 0.201 | 0.200 |
 | `blend=1`, `lookahead=1` | 0.169 | 0.163 | 0.167 | 0.168 | 0.167 |
 | target | 0.050 | 0.046 | 0.039 | 0.018 | 0.005 |
 
-One pass misses the target by a factor of three or more. The preset needs one of these, and which one is open:
+At the low frequencies one pass misses the target by a factor of three or more. These changes lower the share, by the same calculation:
 
-- an average over many more frames: about 20 for 5 % at the lowest frequencies
-- feeding the filtered frame back instead of the unfiltered one
-- several passes
-- a wider spatial stage for the low frequencies
+- **More frames:** an average over 20 frames leaves 5 % at every frequency. That meets the target only at the lowest ones.
+- **Two passes** with `blend=1` leave 4 % at every frequency. That is enough up to about 0.03 cycles per pixel, but not from 0.10 upward.
+- **A wider blur within the frame** for the low frequencies; not calculated.
+
+Which one to take is open, and the preset may need a combination: more frames or passes for the low frequencies, blur for the higher ones. Feeding the filtered frame back does not help by itself. The current frame keeps its weight of 1/5, so the same share stays; only the grain of the other frames gets weaker.
 
 The filter has never been measured as a clean-plate tool.
 
