@@ -8,7 +8,7 @@ Meson + Ninja.
 ```bash
 meson setup build
 ninja -C build
-meson test -C build --suite=fast      # interop ABI + UTF-8 paths + shader-compile checks
+python3 scripts/run-meson-test.py -C build --suite=fast  # interop ABI + UTF-8 paths + shader-compile checks
 ninja -C build install                # install lib + headers + pkg-config
 ```
 
