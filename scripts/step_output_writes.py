@@ -33,7 +33,7 @@ a script it runs is reported as missing.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import pathlib
 import posixpath
 import re
@@ -58,23 +58,24 @@ COUNT_RE = re.compile(r"\+?[0-9]+")  # as in `head -n 3` and `tail -n +2`
 LINK_RE = re.compile(r"(?<![\w.$-])ln(?![\w.=-])")
 # `cd -P`, or with `set` the options `-P`, `-eP` and `-o physical`.
 PHYSICAL_RE = re.compile(r"-[A-Za-z]*P[A-Za-z]*")
-# A shell that starts in that mode: `bash -P x`, `bash -eo physical x`, or by variable.
-# Only options in front of the script count: `bash x -DP=1` passes `-DP=1` to `x`.
-PHYSICAL_SHELL_RE = re.compile(
-    r"\bSHELLOPTS\b|(?<![\w.-])(?:ba)?sh"
-    r"(?:[ \t]+[\"']?-(?:[A-Za-z]*[oO][\"']?[ \t]+[\"']?\w+|[\w-]+)[\"']?)*"
-    r"[ \t]+[\"']?-(?:[A-Za-z]*P|[A-Za-z]*o[A-Za-z]*[\"']?[ \t]+[\"']?physical\b)"
-)
+SHELL_RE = re.compile(r"(?:.*/)?(?:ba)?sh")
+# Gives a shell its options, whatever its own `-P` or `+P` says.
+MODE_VARIABLE = "SHELLOPTS"
 # A name with `..` behind it: `alias/../t.out`, not `../t.out` or `./../t.out`.
 NAME_PARENT_RE = re.compile(r"(?:\A|/)(?!\.{1,2}/)[^/]+/+(?:\./+)*\.\.(?:/|\Z)")
 PIPE_RE = re.compile(r"(?<!>)\|&?")
 # A blank for Python, such as a no-break space, that is plain text for YAML and bash.
-TEXT_BLANK_RE = re.compile(r"[^\S \t\r\n]")
-# Private characters that stand for those blanks, one each: two names stay two names.
+# The private character U+F0000 marks each of them, so it is marked itself, too.
+TEXT_BLANK_RE = re.compile("[^\\S \\t\\r\\n]|\U000f0000")
 PLAIN_START = 0xF0000
 # A group of single-letter options of a shell; `-o` and `-O` take the next word each.
 SHELL_OPTIONS_RE = re.compile(r"[-+][A-Za-z]+")
-SHELL_FILE_OPTIONS = frozenset({"--rcfile", "--init-file"})
+SHELL_FILE_OPTIONS = frozenset({"rcfile", "init-file"})
+# The long options of bash 5.3. They count with one dash or two, before the others.
+SHELL_LONG_OPTIONS = SHELL_FILE_OPTIONS | frozenset(
+    "debug debugger dump-po-strings dump-strings help login noediting noprofile norc "
+    "posix pretty-print protected restricted verbose version wordexp".split()
+)
 ASSIGN_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 OUTPUT_ALIAS_RE = re.compile(
     r"^\s*(?:(?:export|local|readonly|declare)\s+)?([A-Za-z_]\w*)="
@@ -128,10 +129,14 @@ MASK = "\0"
 
 @dataclass(frozen=True)
 class Place:
-    """Where a step runs: the repository, and the directory in it (None: not known)."""
+    """Where a step runs: the repository, and the directory in it (None: not known).
+
+    PHYSICAL: its environment starts each shell as `bash -P` does.
+    """
 
     root: pathlib.Path
     directory: str | None = ""
+    physical: bool = False
 
 
 @dataclass
@@ -357,9 +362,13 @@ def mark_background(commands: list[Command]) -> None:
 def plain_blanks(text: str) -> str:
     """Replace each character that only Python takes for a blank or a line end.
 
-    Different characters get different replacements, as they can be in file names.
+    A mark and one character stand for each, and two marks for a mark in the text:
+    different texts, which can be file names, stay different.
     """
-    return TEXT_BLANK_RE.sub(lambda hit: chr(PLAIN_START + ord(hit.group())), text)
+    mark = chr(PLAIN_START)
+    return TEXT_BLANK_RE.sub(
+        lambda hit: mark + chr(PLAIN_START + ord(hit.group()) % PLAIN_START), text
+    )
 
 
 def split_script(text: str) -> list[Command]:
@@ -848,21 +857,70 @@ def literal_bindings(commands: list[Command]) -> dict[str, list[str]]:
     return bindings
 
 
-def shell_script_word(words: list[str]) -> str:
-    """Return the script among the arguments of a shell, "" when it reads its input."""
-    values = 0
-    for word in words:
+@dataclass(frozen=True)
+class ShellStart:
+    """What the arguments of a shell say: its script, `-c`, and the mode of `cd`."""
+
+    script: str
+    command: bool
+    physical: bool
+
+
+def after_long_options(words: list[str]) -> list[str]:
+    """Return the arguments of a shell behind its long options."""
+    at = 0
+    for _ in words:
+        word = words[at] if at < len(words) else ""
+        name = word.lstrip("-")
+        if word == name or name not in SHELL_LONG_OPTIONS:
+            break
+        at += 2 if name in SHELL_FILE_OPTIONS else 1
+    return words[at:]
+
+
+def shell_start(words: list[str]) -> ShellStart:
+    """Read the arguments of a shell as bash does: of `-P` and `+P` the last counts.
+
+    The script is "" when the shell reads its input, and never "" with `-c`.
+    """
+    rest = after_long_options(words)
+    script = letters = ""
+    physical = False
+    values: list[str] = []  # The sign of each `o` or `O` whose value comes next.
+    for at, word in enumerate(rest):
         if values:
-            values -= 1
-        elif word in SHELL_FILE_OPTIONS:
-            values = 1
+            if word == "physical":
+                physical = values[0] == "-"
+            values = values[1:]
+        elif word in ("-", "--"):
+            script = "".join(rest[at + 1 : at + 2])
+            break
         elif SHELL_OPTIONS_RE.fullmatch(word):
-            if word[0] == "-" and "s" in word:
-                return ""
-            values = word.lower().count("o")
+            letters += word[1:]
+            physical = word[0] == "-" if "P" in word else physical
+            values = [word[0] for letter in word if letter in "oO"]
         elif not word.startswith("-"):
-            return word
-    return ""
+            script = word
+            break
+    if "c" in letters:
+        script = script or "-c"
+    elif "s" in letters:
+        script = ""
+    return ShellStart(script, "c" in letters, physical)
+
+
+def starts_physical(text: str) -> bool:
+    """True when the shell that TEXT starts is in the mode of `set -P`.
+
+    With `-c` a shell in the command counts as well, as in `sh -c "bash -P x"`.
+    """
+    words = re.sub(r"[\"'\\]", "", text).split()
+    for at, word in enumerate(words):
+        if SHELL_RE.fullmatch(word):
+            start = shell_start(words[at + 1 :])
+            if start.physical or not start.command:
+                return start.physical
+    return False
 
 
 def run_target(stage: Command) -> tuple[str, str]:
@@ -873,7 +931,7 @@ def run_target(stage: Command) -> tuple[str, str]:
     if not INTERPRETER_RE.fullmatch(words[0]):
         return "", words[0]
     if not PYTHON_RE.fullmatch(words[0]):
-        return words[0], shell_script_word(words[1:])
+        return words[0], shell_start(words[1:]).script
     for word in words[1:]:
         if word == "-":
             break
@@ -973,9 +1031,15 @@ def commands_write(
     return False
 
 
-def with_mode(source: str, command: str) -> str:
-    """Return a shell text with `set -P` in front when COMMAND starts its shell so."""
-    return f"set -P\n{source}" if PHYSICAL_SHELL_RE.search(command) else source
+def with_mode(source: str, *, physical: bool) -> str:
+    """Return a shell text with `set -P` in front when its shell starts PHYSICAL."""
+    return f"set -P\n{source}" if physical else source
+
+
+def stage_physical(stage: Command, place: Place) -> bool:
+    """True when the shell that a stage starts is in the mode of `set -P`."""
+    named = MODE_VARIABLE in stage.text
+    return place.physical or named or starts_physical(" ".join(stage_words(stage)))
 
 
 def shell_script_writes(source: str, name: str, *, redirected: bool) -> bool:
@@ -1008,13 +1072,14 @@ def script_writes(stage: Command, name: str, place: Place, *, redirected: bool) 
         return python_writes(source, name, redirected=redirected)
     # Its first line sets options only when no shell is named in front of it.
     first = source.partition("\n")[0]
-    own = not runner and first.startswith("#!")
-    command = f"{stage.text}\n{first}" if own else stage.text
-    source = with_mode(source, command)
+    own = not runner and first.startswith("#!") and starts_physical(first)
+    source = with_mode(source, physical=own or stage_physical(stage, place))
     return shell_script_writes(source, name, redirected=redirected)
 
 
-def body_writes(stages: list[Command], name: str, *, redirected: bool) -> bool:
+def body_writes(
+    stages: list[Command], name: str, place: Place, *, redirected: bool
+) -> bool:
     """True when a here-document that one of STAGES runs writes the key NAME."""
     for stage in stages:
         runner, script = run_target(stage)
@@ -1024,7 +1089,7 @@ def body_writes(stages: list[Command], name: str, *, redirected: bool) -> bool:
         if PYTHON_RE.fullmatch(runner):
             writes = python_writes(text, name, redirected=redirected)
         else:
-            text = with_mode(text, stage.text)
+            text = with_mode(text, physical=stage_physical(stage, place))
             writes = shell_script_writes(text, name, redirected=redirected)
         if writes:
             return True
@@ -1058,13 +1123,13 @@ def step_writes_output(run_text: str, name: str, place: Place) -> bool:
     if commands_write(writers, literal_bindings(commands), name):
         return True
     known = first_move(commands)
-    moved = Place(place.root, None)
+    moved = replace(place, directory=None)
     everything = [Writer(i, stage_parts(item)) for i, item in enumerate(commands)]
     runs = [(writer, True) for writer in writers]
     runs += [(writer, False) for writer in everything]
     for writer, redirected in runs:
         here = place if writer.index < known else moved
-        if body_writes(writer.stages, name, redirected=redirected) or any(
+        if body_writes(writer.stages, name, here, redirected=redirected) or any(
             script_writes(stage, name, here, redirected=redirected)
             for stage in writer.stages
         ):

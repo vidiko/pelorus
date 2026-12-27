@@ -700,13 +700,18 @@ taken for it either; there, a link that is checked in, or that another script ma
 not seen. With `set -P` or `set -o physical` anywhere in the script, the directory after
 `cd sub/..`, or after `cd sub` and `cd ..`, counts as not known. The step's own shell has
 the same effect when it is `bash -P {0}` or `bash -o physical {0}`: the check takes
-`shell:` of the step, else `defaults.run.shell` of the job, else that of the workflow. A
-shell from an expression, or one that goes on in the next line, counts as such a shell.
-The name `SHELLOPTS` counts, even in a comment, for the steps that can get the variable:
-in a step for that step, in a job outside its steps for the job, and outside the jobs for
-all. Options behind the script name, as in `bash x.sh -DP=1`, do not count. The first line
-of a script (`#!/bin/bash -P`) counts when the script is started by its own name, not
-after `bash`.
+`shell:` of the step, else `defaults.run.shell` of the job, else that of the workflow. The
+options are read as bash reads them: the last of `-P` and `+P` counts, and options behind
+the script name, as in `bash x.sh -DP=1`, do not. A shell from an expression counts as
+`bash -P`. So does one whose plain value goes on in the next line, and in `defaults.run`
+every value that does. The check then reports a file copied after `cd sub` and `cd ..` as
+missing. A block value (`shell: >-`) of a step is joined and read like a value on one line.
+The name `SHELLOPTS` counts, even in a comment, for the steps that can get the variable
+and for the scripts they start: in a step for that step, in a job outside its steps for
+the job, and outside the jobs for all. An earlier step of the job counts when its `run:`
+text has the name and the step names `GITHUB_ENV` or `github.env`. Not seen is a variable
+that an action, a script or another workflow file sets. The first line of a script
+(`#!/bin/bash -P`) counts when the script is started by its own name, not after `bash`.
 A here-document ends only at a line that is exactly its end word: with a blank behind
 the word, the lines after it belong to the text. For `<<-` the tabs in front of the end
 word are removed first.

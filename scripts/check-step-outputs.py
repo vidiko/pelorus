@@ -50,9 +50,11 @@ from cli_args import parse_mixed_args  # noqa: E402
 from shell_scan import WORKFLOW_SUFFIXES  # noqa: E402
 from python_output_writes import python_writes  # noqa: E402
 from step_output_writes import (  # noqa: E402
+    MODE_VARIABLE,
     Place,
     plain_blanks,
     scripts_not_read,
+    starts_physical,
     step_writes_output,
     with_mode,
 )
@@ -171,6 +173,7 @@ class StepDef:
     uses: str | None = None
     directory: str | None = None
     shell: str | None = None
+    physical: bool = False
     lines: range = range(0)
 
 
@@ -662,13 +665,27 @@ def parse_outputs_mapping(
     return declared, refs, idx, errors
 
 
+def hide_flow_values(line: str) -> str:
+    """Return a line of a flow mapping with `x` for each character of a quoted value.
+
+    Text in a value, as in `{a: "b, shell: c"}`, is no key. Quoted keys stay.
+    """
+    for hit in YAML_FLOW_RE.finditer(line):
+        string = YAML_STRING_RE.search(hit.group())
+        if string and not line[hit.end() :].lstrip().startswith(":"):
+            start = hit.start() + string.start() + 1
+            size = max(hit.end() - 1 - start, 0)
+            line = line[:start] + "x" * size + line[start + size :]
+    return line
+
+
 def setting_on(line: str, name: str, flow: bool) -> str | None:
     """Return the value that LINE gives the key NAME, in or outside a FLOW mapping."""
     if flow:
-        match = SETTING_RES[name].search(line)
+        match = SETTING_RES[name].search(hide_flow_values(line))
         if match is None:
             return None
-        value = (match.group(1) or "").strip()
+        value = line[slice(*match.span(1))].strip() if match.group(1) else ""
     else:
         key, value = split_key_value(line.strip()) or ("", "")
         if key != name:
@@ -1081,7 +1098,7 @@ def step_place(step: StepDef, scope: ScopeSpec, repo_root: pathlib.Path) -> Plac
     text = directory or ""
     named = text.isprintable() and "${{" not in text
     fixed = named and not text.startswith(("/", "~", "$"))
-    return Place(repo_root, text if fixed else None)
+    return Place(repo_root, text if fixed else None, step.physical)
 
 
 def missing_write(
@@ -1164,23 +1181,34 @@ def verify_scope_refs(
     return findings
 
 
-def shell_command(
-    step: StepDef, scope: ScopeSpec, scopes: list[ScopeSpec], lines: list[str]
-) -> str:
-    """Return the shell that runs a step, and `SHELLOPTS` when a variable can set it.
-
-    A shell that is not known counts as one with `-P`. The variable counts in the
-    step, in its job outside the other steps, and in the workflow outside the jobs.
-    """
+def step_shell(step: StepDef, scope: ScopeSpec) -> str:
+    """Return the shell that runs a step; one that is not known counts as `bash -P`."""
     shell = (scope.shell if step.shell is None else step.shell) or ""
-    if shell == UNKNOWN_SETTING or "${{" in shell:
-        shell = "bash -P"
+    return "bash -P" if shell == UNKNOWN_SETTING or "${{" in shell else shell
+
+
+def exports_mode(step: StepDef, lines: list[str]) -> bool:
+    """True when a `run:` step names SHELLOPTS and the file that sets variables."""
+    text = "\n".join(lines[step.lines.start : step.lines.stop])
+    named = MODE_VARIABLE in (step.run_text or "")
+    return named and re.search(r"GITHUB_ENV|github\.env\b", text) is not None
+
+
+def gets_mode(
+    step: StepDef, scope: ScopeSpec, scopes: list[ScopeSpec], lines: list[str]
+) -> bool:
+    """True when the variable SHELLOPTS can be set for a step.
+
+    Its name counts in the step, in its job outside the other steps, and in the
+    workflow outside the jobs. An earlier step of the job can set it for the later ones.
+    """
     others = [item.lines for item in scopes if item is not scope]
     others += [item.lines for item in scope.steps if item is not step]
     plain = (YAML_ESCAPE_RE.sub(yaml_escape, line) for line in lines)
-    named = (at for at, line in enumerate(plain) if "SHELLOPTS" in line)
-    seen = any(all(at not in span for span in others) for at in named)
-    return f"{shell}\nSHELLOPTS" if seen else shell
+    named = (at for at, line in enumerate(plain) if MODE_VARIABLE in line)
+    if any(all(at not in span for span in others) for at in named):
+        return True
+    return any(exports_mode(item, lines) for item in scope.steps[: step.index])
 
 
 def check_text(
@@ -1200,8 +1228,9 @@ def check_text(
     lines = plain_blanks(text).splitlines()
     for scope, step in [(item, step) for item in scopes for step in item.steps]:
         if step.run_text is not None:
-            command = shell_command(step, scope, scopes, lines)
-            step.run_text = with_mode(step.run_text, command)
+            step.physical = gets_mode(step, scope, scopes, lines)
+            starts = step.physical or starts_physical(step_shell(step, scope))
+            step.run_text = with_mode(step.run_text, physical=starts)
     for item in scopes:
         findings.extend(verify_scope_refs(item, display, repo_root, action_cache))
     return findings
@@ -2118,6 +2147,91 @@ YAML_CASES: tuple[tuple[str, str, str | None], ...] = (
         READS_V,
     ),
     (
+        "shell_physical_off_again",
+        f"    steps:\n      - id: s\n        shell: bash -P +P {{0}}\n{MOVED}",
+        None,
+    ),
+    (
+        "shell_physical_on_again",
+        f"    steps:\n      - id: s\n        shell: bash +P -P {{0}}\n{MOVED}",
+        READS_V,
+    ),
+    (
+        "shell_physical_name_off_again",
+        f"    steps:\n      - id: s\n        shell: bash -o physical +o physical {{0}}\n{MOVED}",
+        None,
+    ),
+    (
+        "shell_physical_after_plus",
+        f"    steps:\n      - id: s\n        shell: bash +e -P {{0}}\n{MOVED}",
+        READS_V,
+    ),
+    (
+        "shell_physical_after_file",
+        f"    steps:\n      - id: s\n        shell: bash --rcfile f -P {{0}}\n{MOVED}",
+        READS_V,
+    ),
+    (
+        "shell_physical_two_names",
+        f"    steps:\n      - id: s\n        shell: bash -oO physical extglob {{0}}\n{MOVED}",
+        READS_V,
+    ),
+    (
+        "shell_physical_name_of_shopt",
+        f"    steps:\n      - id: s\n        shell: bash -O extglob -eP {{0}}\n{MOVED}",
+        READS_V,
+    ),
+    (
+        "shell_physical_in_command",
+        f"    steps:\n      - id: s\n        shell: bash -c 'bash -P {{0}}'\n{MOVED}",
+        READS_V,
+    ),
+    (
+        "shell_physical_folded_words",
+        f"    steps:\n      - id: s\n        shell: >-\n          bash\n          {{0}}\n{MOVED}",
+        None,
+    ),
+    (
+        "shell_physical_beside_quoted_value",
+        f'    defaults:\n      run: {{working-directory: "a, shell: bash", shell: "bash -P {{0}}"}}\n    steps:\n      - id: s\n{MOVED}',
+        READS_V,
+    ),
+    (
+        "shell_in_quoted_value",
+        f'    defaults:\n      run: {{working-directory: "a, shell: bash -P x", "shell": bash}}\n    steps:\n      - id: s\n{MOVED}',
+        None,
+    ),
+    (
+        "shell_physical_variable_of_earlier_step",
+        f"    steps:\n      - run: echo SHELLOPTS=physical >> $GITHUB_ENV\n      - id: s\n{MOVED}",
+        READS_V,
+    ),
+    (
+        "shell_physical_variable_of_earlier_step_context",
+        f"    steps:\n      - run: echo SHELLOPTS=physical >> ${{{{ github.env }}}}\n      - id: s\n{MOVED}",
+        READS_V,
+    ),
+    (
+        "shell_physical_variable_in_other_file",
+        f"    steps:\n      - run: echo SHELLOPTS=physical >> $X\n      - id: s\n{MOVED}",
+        None,
+    ),
+    (
+        "shell_physical_variable_of_later_step",
+        f"    steps:\n      - id: s\n{MOVED}      - run: echo SHELLOPTS=physical >> $GITHUB_ENV\n",
+        None,
+    ),
+    (
+        "script_physical_variable",
+        "    env:\n      SHELLOPTS: physical\n    steps:\n      - id: s\n        run: |\n          mkdir -p r/s\n          ln -s r/s alias\n          bash scripts/moves.sh\n      - run: a ${{ steps.s.outputs.v }}\n",
+        READS_V,
+    ),
+    (
+        "script_physical_shell_of_step",
+        "    defaults:\n      run:\n        shell: bash -P {0}\n    steps:\n      - id: s\n        run: |\n          mkdir -p r/s\n          ln -s r/s alias\n          bash scripts/moves.sh\n      - run: a ${{ steps.s.outputs.v }}\n",
+        None,
+    ),
+    (
         "shell_physical_beside_uses",
         "    steps:\n      - id: s\n        uses: a/b@v1\n      - shell: bash -P {0}\n        run: a ${{ steps.s.outputs.v }}\n",
         None,
@@ -2369,7 +2483,8 @@ def table_cases() -> list[tuple[str, dict[str, str], str, str | None]]:
         tree = {**WRITE_CASE_SCRIPTS, target: text}
         found.append((f"write_{name}", tree, target, write_finding(name, writes)))
     for name, body, expected in YAML_CASES:
-        found.append((f"yaml_{name}", {target: JOB_HEAD + body}, target, expected))
+        tree = {**WRITE_CASE_SCRIPTS, target: JOB_HEAD + body}
+        found.append((f"yaml_{name}", tree, target, expected))
     for name, text, expected in WORKFLOW_CASES:
         found.append((f"workflow_{name}", {target: text}, target, expected))
     for name, text, expected in ACTION_CASES:
