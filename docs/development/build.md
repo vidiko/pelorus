@@ -699,8 +699,12 @@ When a statement of the script holds the word `ln`, `../t.out` after `cd name` i
 taken for it either; there, a link that is checked in, or that another script makes, is
 not seen. With `set -P` or `set -o physical` anywhere in the script, the directory after
 `cd sub/..`, or after `cd sub` and `cd ..`, counts as not known. One `shell: bash -P {0}`,
-or the name `SHELLOPTS`, in a workflow or action has the same effect on all its steps.
-A `cd` in a pipeline or a background job moves only that job. A `cd` that never runs, as in `true || cd sub`, is followed all the same. A path that starts with a
+or the name `SHELLOPTS`, in a workflow or action has the same effect on all its steps,
+even in a comment. Options behind the script name, as in `bash x.sh -DP=1`, do not count.
+A here-document ends only at a line that is exactly its end word: with a blank behind
+the word, the lines after it belong to the text.
+A `cd` in a pipeline or a background job moves only that job. A `cd` that never runs,
+as in `true || cd sub`, is followed all the same. A path that starts with a
 variable counts as absolute unless the script gives the variable a relative path;
 `$PWD/t.out` is `t.out` in the current directory.
 Unrecognised YAML, an `if:` or `run:` over several lines without `|` or `>`, an

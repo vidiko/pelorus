@@ -59,8 +59,11 @@ LINK_RE = re.compile(r"(?<![\w.$-])ln(?![\w.=-])")
 # `cd -P`, or with `set` the options `-P`, `-eP` and `-o physical`.
 PHYSICAL_RE = re.compile(r"-[A-Za-z]*P[A-Za-z]*")
 # A shell that starts in that mode: `bash -P x`, `bash -eo physical x`, or by variable.
+# Only options in front of the script count: `bash x -DP=1` passes `-DP=1` to `x`.
 PHYSICAL_SHELL_RE = re.compile(
-    r"\bSHELLOPTS\b|\b(?:ba)?sh\b[^\n;|&]*\s[\"']?-(?:[A-Za-z]*P|[A-Za-z]*o\s+[\"']?physical)"
+    r"\bSHELLOPTS\b|(?<![\w.-])(?:ba)?sh"
+    r"(?:[ \t]+[\"']?-(?:[A-Za-z]*[oO][\"']?[ \t]+[\"']?\w+|[\w-]+)[\"']?)*"
+    r"[ \t]+[\"']?-(?:[A-Za-z]*P|[A-Za-z]*o[A-Za-z]*[\"']?[ \t]+[\"']?physical\b)"
 )
 # A name with `..` behind it: `alias/../t.out`, not `../t.out` or `./../t.out`.
 NAME_PARENT_RE = re.compile(r"(?:\A|/)(?!\.{1,2}/)[^/]+/+(?:\./+)*\.\.(?:/|\Z)")
@@ -229,7 +232,7 @@ def _read_bodies(text: str, i: int, bodies: list[Body]) -> int:
             end = len(text) if end < 0 else end
             line = text[i:end].lstrip("\t") if body.dashed else text[i:end]
             i = end + 1
-            if line.rstrip() == body.word and not _goes_on(body, lines):
+            if line == body.word and not _goes_on(body, lines):
                 break
             lines.append(line)
         body.text = "\n".join(lines) + "\n"
@@ -681,7 +684,8 @@ def sets_physical(commands: list[Command]) -> bool:
     """True when a statement makes `cd` leave the target of a link, as `set -P` does."""
     for stage in [stage for command in commands for stage in stage_parts(command)]:
         words = [normal_word(word) for word in stage_words(stage)]
-        options = words[words.index("set") + 1 :] if "set" in words else []
+        setter = next((word for word in words if word in {"set", "shopt"}), "")
+        options = words[words.index(setter) + 1 :] if setter else []
         if "physical" in options or any(map(PHYSICAL_RE.fullmatch, options)):
             return True
     return False
@@ -976,7 +980,9 @@ def script_writes(stage: Command, name: str, place: Place, *, redirected: bool) 
         return False
     if path.suffix == ".py":
         return python_writes(source, name, redirected=redirected)
-    source = with_mode(source, stage.flat)
+    first = source.partition("\n")[0]
+    command = f"{stage.text}\n{first}" if first.startswith("#!") else stage.text
+    source = with_mode(source, command)
     return shell_script_writes(source, name, redirected=redirected)
 
 
@@ -990,7 +996,7 @@ def body_writes(stages: list[Command], name: str, *, redirected: bool) -> bool:
         if PYTHON_RE.fullmatch(runner):
             writes = python_writes(text, name, redirected=redirected)
         else:
-            text = with_mode(text, stage.flat)
+            text = with_mode(text, stage.text)
             writes = shell_script_writes(text, name, redirected=redirected)
         if writes:
             return True

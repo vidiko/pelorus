@@ -1724,6 +1724,8 @@ DIRECTORY_CASES: tuple[tuple[str, str, str, str, str, bool], ...] = (
     ("job_string_hash", "", "'a #b'", "", "writes.py", True),
     ("job_next_line", "", "\n        other", "", "scripts/writes.py", False),
 )
+# Writes the key only while `cd ..` leaves the link `alias` and not its target.
+MOVES = 'echo v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"\n'
 WRITE_CASE_SCRIPTS = {
     "scripts/writes.py": (
         'import os\nopen(os.environ["GITHUB_OUTPUT"], "a").write("v=1\\n")\n'
@@ -1743,6 +1745,8 @@ WRITE_CASE_SCRIPTS = {
     "scripts/prints.py": 'print("v=1")\n',
     "scripts/prints.sh": 'echo "v=1"\n',
     "scripts/drops.sh": 'echo "v=1" > x\necho w=1\n',
+    "scripts/moves.sh": MOVES,
+    "scripts/moves_physical.sh": f"#!/bin/bash -P\n{MOVES}",
     "scripts/pairs.py": 'for k, x in {"v": 1}.items():\n    print(f"{k}={x}")\n',
     "scripts/word.py": 'print("v")\n',
     "scripts/docstring.py": '"""Text.\n\nv=1\n"""\nprint(2)\n',
@@ -1985,6 +1989,16 @@ YAML_CASES: tuple[tuple[str, str, str | None], ...] = (
         READS_V,
     ),
     (
+        "shell_script_argument",
+        f"    steps:\n      - run: bash x.sh -DP=1 && sh y.sh -Prelease\n      - id: s\n        shell: bash\n{MOVED}",
+        None,
+    ),
+    (
+        "shell_physical_not_last",
+        f"    steps:\n      - id: s\n        shell: bash -oe physical {{0}}\n{MOVED}",
+        READS_V,
+    ),
+    (
         "shell_physical_quoted",
         f"    steps:\n      - id: s\n        shell: 'bash -e -o physical {{0}}'\n{MOVED}",
         READS_V,
@@ -2218,11 +2232,16 @@ WORKFLOW_CASES: tuple[tuple[str, str, str], ...] = (
     ),
     ("no_jobs", "name: T\n", "no top-level 'jobs:' mapping"),
 )
-ACTION_CASES: tuple[tuple[str, str, str], ...] = (
+ACTION_CASES: tuple[tuple[str, str, str | None], ...] = (
     ("runtime", "name: A\nruns:\n  using: perl\n", "unsupported action runtime 'perl'"),
     ("no_using", "name: A\nruns:\n  main: x.js\n", "action 'runs:' lacks 'using:'"),
     ("no_steps", "name: A\nruns:\n  using: composite\n", "lacks 'steps:'"),
     ("no_runs", "name: A\n", "no top-level 'runs:' mapping"),
+    (
+        "wide_blank_before_hash",
+        "name: A\nruns:\n  using: composite\n  steps:\n    - id: s\n      shell: bash\n      run: echo \u00a0#; echo v=1 >> $GITHUB_OUTPUT\n    - shell: bash\n      run: a ${{ steps.s.outputs.v }}\n",
+        None,
+    ),
 )
 
 

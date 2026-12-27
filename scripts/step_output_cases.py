@@ -310,6 +310,9 @@ SHELL_KEYS: tuple[str, ...] = (
     'echo a\u2028# b; echo v=1 >> "$GITHUB_OUTPUT"',
     'mkdir -p r/s\nln -s r/s alias\nset -e\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
     'mkdir -p r/s\nln -s r/s alias\nset -u\necho P\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
+    'cat <<E >> "$GITHUB_OUTPUT"\nw=1\nE \nv=1\nE',
+    "mkdir -p r/s\nln -s r/s alias\nbash scripts/moves.sh",
+    "mkdir -p r/s\nln -s r/s alias\nbash scripts/moves.sh -DP=1",
 )
 # Shell text that does not write the key `v`.
 SHELL_OTHER: tuple[str, ...] = (
@@ -415,6 +418,15 @@ SHELL_OTHER: tuple[str, ...] = (
     'echo \u00a0v=1 >> "$GITHUB_OUTPUT"',
     'mkdir -p r/s\nln -s r/s alias\nbash -P <<"E"\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"\nE',
     'mkdir -p r/s\nln -s r/s alias\nbash -eo physical <<"E"\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"\nE',
+    'cat > n <<E\nw\nE \necho v=1 >> "$GITHUB_OUTPUT"',
+    'cat > n <<E\nw\nE\t\necho v=1 >> "$GITHUB_OUTPUT"',
+    'cat > n <<-E\nw\n\tE \necho v=1 >> "$GITHUB_OUTPUT"',
+    "mkdir -p r/s\nln -s r/s alias\nbash -P scripts/moves.sh",
+    "mkdir -p r/s\nln -s r/s alias\nbash scripts/moves_physical.sh",
+    'mkdir -p r/s\nln -s r/s alias\nshopt -so physical\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\nshopt -s -o physical\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\nbash "-P" <<"E"\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"\nE',
+    'mkdir -p r/s\nln -s r/s alias\nbash -oe physical <<"E"\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"\nE',
 )
 
 
