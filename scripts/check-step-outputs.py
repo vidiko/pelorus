@@ -4,8 +4,7 @@
 """Refuse GitHub Actions step output reads that no prior step writes (PR 513).
 
 Scans `.github/workflows/*.{yml,yaml}` and every tracked `action.{yml,yaml}`
-without a third-party YAML dependency, reusing `tracked_python`, `shell_scan`,
-and `check-ci-test-wiring.py`'s quote-aware comment stripper.
+without a third-party YAML dependency.
 
 Findings:
 - `steps.ID.outputs.NAME` where `ID` is not defined in the same job or composite
@@ -50,7 +49,13 @@ sys.dont_write_bytecode = True
 from cli_args import parse_mixed_args  # noqa: E402
 from shell_scan import WORKFLOW_SUFFIXES  # noqa: E402
 from python_output_writes import python_writes  # noqa: E402
-from step_output_writes import Place, scripts_not_read, step_writes_output  # noqa: E402
+from step_output_writes import (  # noqa: E402
+    Place,
+    plain_blanks,
+    scripts_not_read,
+    step_writes_output,
+    with_mode,
+)
 import step_output_cases  # noqa: E402
 import tracked_python  # noqa: E402
 
@@ -801,7 +806,7 @@ def parse_jobs_mapping(
 
 def parse_workflow_scopes(text: str, display: str) -> tuple[list[ScopeSpec], list[str]]:
     """Parse a workflow YAML file into per-job ScopeSpec entries."""
-    lines = text.splitlines()
+    lines = plain_blanks(text).splitlines()
     scopes: list[ScopeSpec] = []
     top_refs: list[OutputRef] = []
     errors: list[str] = []
@@ -965,7 +970,7 @@ def parse_action_top_entry(
 
 def parse_action_file(text: str, display: str) -> tuple[ScopeSpec, set[str], list[str]]:
     """Parse an `action.yml` file into its composite ScopeSpec and declared outputs."""
-    lines = text.splitlines()
+    lines = plain_blanks(text).splitlines()
     scope = ScopeSpec(label="composite action")
     declared_outputs: set[str] = set()
     errors: list[str] = []
@@ -1150,6 +1155,10 @@ def check_text(
         scopes, errors = parse_workflow_scopes(text, display)
     findings = list(errors)
     action_cache: dict[str, tuple[set[str] | None, str | None]] = {}
+    # One `shell: bash -P {0}` counts for every step of the file.
+    for step in [step for item in scopes for step in item.steps]:
+        if step.run_text is not None:
+            step.run_text = with_mode(step.run_text, text)
     for item in scopes:
         findings.extend(verify_scope_refs(item, display, repo_root, action_cache))
     return findings
@@ -1963,7 +1972,38 @@ NOT_READ_CASES = frozenset(
 )
 NO_STEP = "step 'no' is not defined in job 'b'"
 # YAML below `runs-on:`, and the finding it must give (None: no finding).
+MOVED = (
+    "        run: |\n          mkdir -p r/s\n          ln -s r/s alias\n          echo v=1 > t.out\n"
+    "          cd alias\n          cd ..\n          cat t.out >> $GITHUB_OUTPUT\n"
+    "      - run: a ${{ steps.s.outputs.v }}\n"
+)
 YAML_CASES: tuple[tuple[str, str, str | None], ...] = (
+    ("shell_plain", f"    steps:\n      - id: s\n        shell: bash\n{MOVED}", None),
+    (
+        "shell_physical",
+        f"    steps:\n      - id: s\n        shell: bash -P {{0}}\n{MOVED}",
+        READS_V,
+    ),
+    (
+        "shell_physical_quoted",
+        f"    steps:\n      - id: s\n        shell: 'bash -e -o physical {{0}}'\n{MOVED}",
+        READS_V,
+    ),
+    (
+        "shell_physical_default",
+        f"    defaults:\n      run:\n        shell: /bin/bash -eP {{0}}\n    steps:\n      - id: s\n{MOVED}",
+        READS_V,
+    ),
+    (
+        "shell_physical_variable",
+        f"    env:\n      SHELLOPTS: physical\n    steps:\n      - id: s\n{MOVED}",
+        READS_V,
+    ),
+    (
+        "shell_physical_beside_uses",
+        "    steps:\n      - id: s\n        uses: a/b@v1\n      - shell: bash -P {0}\n        run: a ${{ steps.s.outputs.v }}\n",
+        None,
+    ),
     (
         "index_then_read_then_string",
         "    steps:\n      - if: github.event['ref'] == steps.no.outputs.v || github.ref == 'x'\n        run: a\n",
@@ -1983,6 +2023,16 @@ YAML_CASES: tuple[tuple[str, str, str | None], ...] = (
         "mixed_case_step_id",
         "    steps:\n      - id: Aa\n        run: echo v=1 >> $GITHUB_OUTPUT\n      - run: a ${{ steps.aA.outputs.v }}\n",
         None,
+    ),
+    (
+        "wide_blank_before_hash",
+        "    steps:\n      - id: a\n        run: echo \u00a0#; echo v=1 >> $GITHUB_OUTPUT\n      - run: a ${{ steps.a.outputs.v }}\n",
+        None,
+    ),
+    (
+        "blank_before_hash",
+        "    steps:\n      - id: a\n        run: echo #; echo v=1 >> $GITHUB_OUTPUT\n      - run: a ${{ steps.a.outputs.v }}\n",
+        READS_V.replace("steps.s", "steps.a"),
     ),
     (
         "braces_outside_expression",
@@ -2240,6 +2290,7 @@ def directory_cases() -> list[tuple[str, dict[str, str], str, str | None]]:
             "        name: 'x #, y', working-directory: scripts}\n"
         ),
         "flow_next_line": "      run:\n        {shell: bash, working-directory: scripts}\n",
+        "flow_wide_blank": "      run: {shell: a\u00a0#, working-directory: scripts}\n",
     }
     for name, block in flows.items():
         text = (

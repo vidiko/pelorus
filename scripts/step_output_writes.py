@@ -58,9 +58,15 @@ COUNT_RE = re.compile(r"\+?[0-9]+")  # as in `head -n 3` and `tail -n +2`
 LINK_RE = re.compile(r"(?<![\w.$-])ln(?![\w.=-])")
 # `cd -P`, or with `set` the options `-P`, `-eP` and `-o physical`.
 PHYSICAL_RE = re.compile(r"-[A-Za-z]*P[A-Za-z]*")
+# A shell that starts in that mode: `bash -P x`, `bash -eo physical x`, or by variable.
+PHYSICAL_SHELL_RE = re.compile(
+    r"\bSHELLOPTS\b|\b(?:ba)?sh\b[^\n;|&]*\s[\"']?-(?:[A-Za-z]*P|[A-Za-z]*o\s+[\"']?physical)"
+)
 # A name with `..` behind it: `alias/../t.out`, not `../t.out` or `./../t.out`.
 NAME_PARENT_RE = re.compile(r"(?:\A|/)(?!\.{1,2}/)[^/]+/+(?:\./+)*\.\.(?:/|\Z)")
 PIPE_RE = re.compile(r"(?<!>)\|&?")
+# A blank for Python, such as a no-break space, that is plain text for YAML and bash.
+TEXT_BLANK_RE = re.compile(r"[^\S \t\r\n]")
 ASSIGN_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 OUTPUT_ALIAS_RE = re.compile(
     r"^\s*(?:(?:export|local|readonly|declare)\s+)?([A-Za-z_]\w*)="
@@ -340,11 +346,17 @@ def mark_background(commands: list[Command]) -> None:
         command.background = after = joined or command.separator == "&"
 
 
+def plain_blanks(text: str) -> str:
+    """Put U+FFFD for each character that only Python takes for a blank or a line end."""
+    return TEXT_BLANK_RE.sub("\ufffd", text)
+
+
 def split_script(text: str) -> list[Command]:
     """Split shell text into statements, with here-document bodies attached.
 
     Pipelines stay in one statement. Comments are dropped.
     """
+    text = plain_blanks(text)
     reader = Splitter(text)
     for _ in range(len(text) + 1):
         if reader.at >= len(text):
@@ -687,7 +699,8 @@ def next_folders(
 
     The last entry is the current directory. For `cd ..` the shell takes the last
     name off that directory, also when the name is a symbolic link; not with `-P`,
-    nor when the script is PHYSICAL: then `..` stays in the path.
+    nor when the script is PHYSICAL. Which mode a `cd` runs in is not worked out: in
+    such a script the directory after `name/..` is not known.
     """
     word, *arguments = stage_words(stage) or [""]
     if word not in ("cd", "pushd", "popd"):
@@ -696,12 +709,12 @@ def next_folders(
         return stack[:-1]
     path = from_here(normal_word(arguments[-1])) if arguments else ""
     follows = any(map(PHYSICAL_RE.fullmatch, arguments))
+    full = path if is_fixed(path, bindings) else posixpath.join(stack[-1], path)
+    follows = follows or (physical and NAME_PARENT_RE.search(full) is not None)
     if path.startswith(("-", "+")) or not path or follows:
         folder = f"$ {index}"  # Not known: a name that no script can use.
-    elif is_fixed(path, bindings):
-        folder = tidy_path(path, links=physical)
     else:
-        folder = tidy_path(posixpath.join(stack[-1], path), links=physical)
+        folder = tidy_path(full, links=physical)
     return [*(stack if word == "pushd" else stack[:-1]), folder]
 
 
@@ -930,6 +943,11 @@ def commands_write(
     return False
 
 
+def with_mode(source: str, command: str) -> str:
+    """Return a shell text with `set -P` in front when COMMAND starts its shell so."""
+    return f"set -P\n{source}" if PHYSICAL_SHELL_RE.search(command) else source
+
+
 def shell_script_writes(source: str, name: str, *, redirected: bool) -> bool:
     """True when a shell script writes the key NAME; its own calls are not followed."""
     commands = split_script(source)
@@ -956,8 +974,10 @@ def script_writes(stage: Command, name: str, place: Place, *, redirected: bool) 
         source = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return False
-    check = python_writes if path.suffix == ".py" else shell_script_writes
-    return check(source, name, redirected=redirected)
+    if path.suffix == ".py":
+        return python_writes(source, name, redirected=redirected)
+    source = with_mode(source, stage.flat)
+    return shell_script_writes(source, name, redirected=redirected)
 
 
 def body_writes(stages: list[Command], name: str, *, redirected: bool) -> bool:
@@ -966,8 +986,13 @@ def body_writes(stages: list[Command], name: str, *, redirected: bool) -> bool:
         runner, script = run_target(stage)
         if script or not reads_body(stage) or not INTERPRETER_RE.fullmatch(runner):
             continue
-        reader = python_writes if PYTHON_RE.fullmatch(runner) else shell_script_writes
-        if reader(stage.bodies[-1].text, name, redirected=redirected):
+        text = stage.bodies[-1].text
+        if PYTHON_RE.fullmatch(runner):
+            writes = python_writes(text, name, redirected=redirected)
+        else:
+            text = with_mode(text, stage.flat)
+            writes = shell_script_writes(text, name, redirected=redirected)
+        if writes:
             return True
     return False
 

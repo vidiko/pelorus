@@ -306,6 +306,8 @@ SHELL_KEYS: tuple[str, ...] = (
     'mkdir -p sub\ncd sub && true\necho v=1 > t.out\ncat ../sub/t.out >> "$GITHUB_OUTPUT"',
     'mkdir -p r/s\nset -P\necho v=1 > t.out\ncat t.out >> "$GITHUB_OUTPUT"',
     'mkdir -p r/s\nset -eP\ncd r/s\ncd ..\necho v=1 > t.out\ncat ./t.out >> "$GITHUB_OUTPUT"',
+    'echo \u00a0#; echo v=1 >> "$GITHUB_OUTPUT"',
+    'echo a\u2028# b; echo v=1 >> "$GITHUB_OUTPUT"',
     'mkdir -p r/s\nln -s r/s alias\nset -e\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
     'mkdir -p r/s\nln -s r/s alias\nset -u\necho P\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
 )
@@ -407,6 +409,12 @@ SHELL_OTHER: tuple[str, ...] = (
     'mkdir -p r/s\nln -s r/s alias\nset "-P"\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"',
     "mkdir -p r/s\npython3 -c \"import os; os.symlink('r/s', 'alias')\"\nset -P\necho v=1 > t.out\ncd alias\ncat ../t.out >> \"$GITHUB_OUTPUT\"",
     'mkdir -p r/s\nln -s r/s alias\nset -P\necho v=1 > t.out\ncd "$PWD/alias/.."\ncat t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\necho w=1 > r/t.out\n(\n  cd alias\n  cd ..\n  echo v=1 > t.out\n)\ncat alias/../t.out >> "$GITHUB_OUTPUT"\nset -P',
+    'mkdir -p r/s\nln -s r/s alias\necho w=1 > r/t.out\n(cd "$PWD/alias/.."; echo v=1 > t.out)\nset -P\ncat alias/../t.out >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\necho w=1 > r/t.out\nset -P\nset +P\npushd alias\npushd ..\necho v=1 > t.out\ncat alias/../t.out >> "$GITHUB_OUTPUT"',
+    'echo \u00a0v=1 >> "$GITHUB_OUTPUT"',
+    'mkdir -p r/s\nln -s r/s alias\nbash -P <<"E"\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"\nE',
+    'mkdir -p r/s\nln -s r/s alias\nbash -eo physical <<"E"\necho v=1 > t.out\ncd alias\ncd ..\ncat t.out >> "$GITHUB_OUTPUT"\nE',
 )
 
 

@@ -697,10 +697,10 @@ same file at both places: after `cd sub`, `t.out` is another file and `../t.out`
 same one. `name/../t.out` is never taken for `t.out`, since `name` can be a symbolic link.
 When a statement of the script holds the word `ln`, `../t.out` after `cd name` is not
 taken for it either; there, a link that is checked in, or that another script makes, is
-not seen. After `set -P` or `set -o physical` anywhere in the script, `sub/..` is never
-taken for the folder that holds `sub`; the same option given to the shell itself, as in
-`shell: bash -P {0}`, is not seen. A `cd` in a pipeline or a background job moves only that job. A `cd` that
-never runs, as in `true || cd sub`, is followed all the same. A path that starts with a
+not seen. With `set -P` or `set -o physical` anywhere in the script, the directory after
+`cd sub/..`, or after `cd sub` and `cd ..`, counts as not known. One `shell: bash -P {0}`,
+or the name `SHELLOPTS`, in a workflow or action has the same effect on all its steps.
+A `cd` in a pipeline or a background job moves only that job. A `cd` that never runs, as in `true || cd sub`, is followed all the same. A path that starts with a
 variable counts as absolute unless the script gives the variable a relative path;
 `$PWD/t.out` is `t.out` in the current directory.
 Unrecognised YAML, an `if:` or `run:` over several lines without `|` or `>`, an
