@@ -5,7 +5,7 @@
 
 **Decision:** a new filter, `pelorus_regrain_vulkan`, and a `cleanplate` preset for denoise and mc; issue [#714](https://github.com/vidiko/pelorus/issues/714). Nothing is built yet. An ADR follows with the first code.
 
-**Scope:** a survey of known methods with their licences, a check of six methods on synthetic grain with known values, and a calculation of how much grain the averaging in `pelorus_denoise_vulkan` leaves. No Pelorus filter was run, and no GPU, encoder or real film grain was measured.
+**Scope:** a survey of known methods with their licences, a check of six methods, plus the grain left in place for comparison, on synthetic grain with known values, and a calculation of how much grain the averaging in `pelorus_denoise_vulkan` leaves. No Pelorus filter was run, and no GPU, encoder or real film grain was measured.
 
 Script and output (local, not committed): `.workingdir/evidence/regrain-20261226/` (`sim4.py`, `out4.txt`, `denoise-floor.py`, `denoise-floor.txt`, `denoise-remedies.py`, `denoise-remedies.txt`, `two-pass.py`, `two-pass.txt`).
 
@@ -67,7 +67,7 @@ The check is kinder than the filter's task in these points:
 
 The methods:
 
-- **Grain left in place:** the grain that was there before the edit, unscaled.
+- **Grain left in place:** the difference between plate and clean plate from before the edit, unscaled.
 - **Cells:** squares from random places of the same frame, 32 or 64 pixels wide, with hard edges or an overlap of 8 pixels. The overlap uses weights whose squares add up to one, so the strength stays the same. The cell offsets are drawn once and used for all 12 frames, as in the design below.
 - **Spectrum model:** a Gaussian field with the measured spectrum of all channels.
 - **Lag-1 model:** independent channels with a first-order model fitted to luma, the kind of model that `pelorus_grain_estimate_vulkan` writes.
@@ -137,7 +137,7 @@ What the table shows:
 | Channels | all three | luma |
 | Risk for existing users | none | the estimator's configuration changes |
 
-The filter ships with the Pelorus patch set. It is a new feature and not a fix to FFmpeg, so it does not belong into the shared fix series.
+The filter ships with the Pelorus patch set. It is a new feature and not a fix to FFmpeg, so it does not belong in the shared fix series.
 
 FFmpeg 9.0.2 has the parts it needs: `framesync.h` lines up several inputs, and `ff_vk_filter_process_Nin()` in `vulkan_filter.h` runs a shader over them. `vf_blend_vulkan.c` uses both.
 
@@ -183,11 +183,21 @@ Share of the grain's amplitude that stays after one pass, calculated on syntheti
 
 At the low frequencies one pass misses the target by a factor of three or more. These changes lower the share, by the same calculation:
 
-- **More frames:** an average over 20 frames leaves 5 % at every frequency. That meets the target only at the lowest ones.
-- **Two passes** with `blend=1` and without `lookahead` leave 4 % at every frequency. With `lookahead=1` in both passes it is 8.3 %, because the second pass brings current grain back in from the neighbouring frames. 4 % is enough up to about 0.03 cycles per pixel, but not from 0.10 upward.
+- **More frames:** an average over 20 frames leaves 5 % of the current frame's grain at every frequency. That meets the target only at the lowest ones.
+- **Two passes** with `blend=1` and without `lookahead` leave 4 % of it at every frequency. With `lookahead=1` in both passes it is 8.3 %, because the second pass brings current grain back in from the neighbouring frames. 4 % is enough at 0.03 cycles per pixel, but no longer at 0.05.
 - **A wider blur within the frame** for the low frequencies; not calculated.
 
 Which one to take is open, and the preset may need a combination: more frames or passes for the low frequencies, blur for the higher ones. Feeding the filtered frame back does not help by itself. The current frame keeps its weight of 1/5, so the same share stays; only the grain of the other frames gets weaker.
+
+These shares count only the current frame's own grain. The clean plate also keeps some grain of the other frames in the average, so it is less clean than the share suggests. The next table gives all of it together, and the strength of the difference between plate and clean plate, from which the new grain would take its strength. Both are relative to the original grain, for a still picture with independent grain in each frame:
+
+| Change | Own grain left | All grain left | Strength of the difference |
+| --- | --- | --- | --- |
+| One pass, `blend=1` | 20 % | 45 % | 89 % |
+| Two passes, `blend=1` | 4 % | 37 % | 103 % |
+| Average over 20 frames | 5 % | 22 % | 97 % |
+
+One pass would make the new grain about 11 % too weak, more than the limit of 5 %. The other two stay inside that limit.
 
 The filter has never been measured as a clean-plate tool.
 
@@ -211,7 +221,7 @@ Steps 1, 2 and 4 are one pull request each. Step 3 starts with a decision on how
 
 - The grain was synthetic, Gaussian and the same in every frame except for its seed. Real film grain has clumps and may depend on the picture.
 - The remaining grain in the clean plate was modelled as a low-pass share, not made by a denoiser. It is not rounded; a clean plate stored in whole code values loses a rest that is smaller than half a value.
-- Grain of neighbouring frames in the clean plate was not modelled. An average over several frames leaves some there, and the difference to the plate then links the frames. By calculation, an average of a frame with the four before it gives a correlation of −0.05 between neighbouring frames, right at the limit. With one later frame added (`lookahead=1`) it is −0.23, far above the limit of 0.05.
+- Grain of neighbouring frames in the clean plate was not modelled. An average over several frames leaves some there, and the difference to the plate then links the frames. By calculation, an average of a frame with the four before it gives a correlation of −0.05 between neighbouring frames, right at the limit. With one later frame added (`lookahead=1`) it is −0.23, far above the limit of 0.05. Two passes give +0.045 without `lookahead`, just inside the limit, and −0.06 with it, outside. The effect on the strength is in the [table above](#why-todays-filter-misses-the-target).
 - The scores do not say how visible a difference is.
 - No commercial denoiser was tested, so this digest makes no statement about one.
 - Patents were not reviewed; that is [#174](https://github.com/vidiko/pelorus/issues/174).
