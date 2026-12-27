@@ -5,9 +5,9 @@
 
 **Decision:** a new filter, `pelorus_regrain_vulkan`, and a `cleanplate` preset for denoise and mc; issue [#714](https://github.com/vidiko/pelorus/issues/714). Nothing is built yet. An ADR follows with the first code.
 
-**Scope:** a survey of known methods with their licences, and a check of six methods on synthetic grain with known values, and a calculation of how much grain the averaging in `pelorus_denoise_vulkan` leaves. No Pelorus filter was run, and no GPU, encoder or real film grain was measured.
+**Scope:** a survey of known methods with their licences, a check of six methods on synthetic grain with known values, and a calculation of how much grain the averaging in `pelorus_denoise_vulkan` leaves. No Pelorus filter was run, and no GPU, encoder or real film grain was measured.
 
-Script and output (local, not committed): `.workingdir/evidence/regrain-20261226/` (`sim4.py`, `out4.txt`, `denoise-floor.py`, `denoise-floor.txt`, `denoise-remedies.py`, `denoise-remedies.txt`).
+Script and output (local, not committed): `.workingdir/evidence/regrain-20261226/` (`sim4.py`, `out4.txt`, `denoise-floor.py`, `denoise-floor.txt`, `denoise-remedies.py`, `denoise-remedies.txt`, `two-pass.py`, `two-pass.txt`).
 
 ## Verdict
 
@@ -184,7 +184,7 @@ Share of the grain's amplitude that stays after one pass, calculated on syntheti
 At the low frequencies one pass misses the target by a factor of three or more. These changes lower the share, by the same calculation:
 
 - **More frames:** an average over 20 frames leaves 5 % at every frequency. That meets the target only at the lowest ones.
-- **Two passes** with `blend=1` leave 4 % at every frequency. That is enough up to about 0.03 cycles per pixel, but not from 0.10 upward.
+- **Two passes** with `blend=1` and without `lookahead` leave 4 % at every frequency. With `lookahead=1` in both passes it is 8.3 %, because the second pass brings current grain back in from the neighbouring frames. 4 % is enough up to about 0.03 cycles per pixel, but not from 0.10 upward.
 - **A wider blur within the frame** for the low frequencies; not calculated.
 
 Which one to take is open, and the preset may need a combination: more frames or passes for the low frequencies, blur for the higher ones. Feeding the filtered frame back does not help by itself. The current frame keeps its weight of 1/5, so the same share stays; only the grain of the other frames gets weaker.
@@ -211,7 +211,7 @@ Steps 1, 2 and 4 are one pull request each. Step 3 starts with a decision on how
 
 - The grain was synthetic, Gaussian and the same in every frame except for its seed. Real film grain has clumps and may depend on the picture.
 - The remaining grain in the clean plate was modelled as a low-pass share, not made by a denoiser. It is not rounded; a clean plate stored in whole code values loses a rest that is smaller than half a value.
-- Grain of neighbouring frames in the clean plate was not modelled. An average over several frames leaves some there, and the difference to the plate then links the frames. By calculation, an average of a frame with the four before it gives a correlation of −0.05 between neighbouring frames, right at the limit, and with two before and two after it −0.30.
+- Grain of neighbouring frames in the clean plate was not modelled. An average over several frames leaves some there, and the difference to the plate then links the frames. By calculation, an average of a frame with the four before it gives a correlation of −0.05 between neighbouring frames, right at the limit. With one later frame added (`lookahead=1`) it is −0.23, far above the limit of 0.05.
 - The scores do not say how visible a difference is.
 - No commercial denoiser was tested, so this digest makes no statement about one.
 - Patents were not reviewed; that is [#174](https://github.com/vidiko/pelorus/issues/174).
