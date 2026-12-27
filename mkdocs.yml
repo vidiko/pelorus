@@ -7,7 +7,7 @@
 #   .cache/docs-venv/bin/mkdocs build --strict
 site_name: Pelorus
 site_url: https://vidiko.github.io/pelorus/
-site_description: GPU video filters for FFmpeg that clean up a picture before a hardware encoder sees it.
+site_description: Pelorus is a set of FFmpeg filters that clean up video on the graphics card before a hardware encoder compresses it.
 repo_url: https://github.com/vidiko/pelorus
 repo_name: vidiko/pelorus
 edit_uri: edit/master/docs/

@@ -2,8 +2,7 @@
 # Landed so far
 
 The build order Pelorus followed and what each step delivered. What comes next is
-in the [roadmap](../roadmap.md); each release is in the
-[changelog](../../CHANGELOG.md).
+in the [roadmap](../roadmap.md); each release is in the [changelog](../../CHANGELOG.md).
 
 - [x] Step 1 — Core: `libpelorus` interop ABI + deband param contract + tests.
 - [x] Step 2 — Flagship: `vf_pelorus_deband_vulkan` smart deband (Vulkan),

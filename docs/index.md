@@ -12,8 +12,8 @@ hide:
 
 # Pelorus documentation
 
-Pelorus is a set of GPU video filters for FFmpeg that clean up a picture before
-a hardware encoder sees it: banding, noise, halos, jagged lines, block edges and
+Pelorus is a set of FFmpeg filters that clean up video on the graphics card before
+a hardware encoder compresses it: banding, noise, halos, jagged lines, block edges and
 dirty borders. It is for people who encode with NVENC, QSV, VAAPI or Vulkan
 Video and want the frames to stay in GPU memory from decode to encode.
 

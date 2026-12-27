@@ -30,11 +30,10 @@ meson setup build && ninja -C build
 python3 scripts/run-meson-test.py -C build --suite=fast
 ```
 
-The last lines count the tests that passed. `Fail: 0` and no timeouts mean that
-all is well. On a slow or busy machine, add `-t 3` to give each test more time.
-Some tests need extra tools; without them they are counted as skipped. Meson writes
-your shell's variables to its logs. The script first drops those whose names look like
-credentials, such as `GH_TOKEN`; unset any others yourself, such as `MYSQL_PWD`.
+The last lines count the tests that passed. `Fail: 0` and no timeouts mean that all is well.
+On a slow or busy machine, add `-t 3` to give each test more time. Some tests need extra tools;
+without them they are counted as skipped. Meson writes your shell's variables to its logs. The script
+first drops those named like credentials, such as `GH_TOKEN`; unset others yourself, such as `MYSQL_PWD`.
 
 ## Use the filters
 
@@ -182,7 +181,7 @@ FFmpeg's terms:
 
 | Code | Licence | Text |
 | --- | --- | --- |
-| `libpelorus`, tools, scripts, docs (not the bundled fonts), build and CI | EUPL-1.2 | [`LICENSE`](LICENSE) |
+| `libpelorus`, tools, scripts, docs, build and CI | EUPL-1.2, except parts marked otherwise in the file or in [`REUSE.toml`](REUSE.toml) | [`LICENSE`](LICENSE) |
 | Filters, bitstream filter, headers and shaders added to FFmpeg (`ffmpeg-patches/files/`), and the patches | LGPL-2.1-or-later | [`LICENSES/LGPL-2.1-or-later.txt`](LICENSES/LGPL-2.1-or-later.txt) |
 | Vendored superpowers skills and Praetor's interfig figure engine | MIT | [`LICENSES/MIT.txt`](LICENSES/MIT.txt) |
 
