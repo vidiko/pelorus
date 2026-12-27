@@ -68,6 +68,8 @@ PIPE_RE = re.compile(r"(?<!>)\|&?")
 # The private character U+F0000 marks each of them, so it is marked itself, too.
 TEXT_BLANK_RE = re.compile("[^\\S \\t\\r\\n]|\U000f0000")
 PLAIN_START = 0xF0000
+# What `plain_blanks` writes for one character.
+PLAIN_BLANK_RE = re.compile("\U000f0000(.)")
 # A group of single-letter options of a shell; `-o` and `-O` take the next word each.
 SHELL_OPTIONS_RE = re.compile(r"[-+][A-Za-z]+")
 SHELL_FILE_OPTIONS = frozenset({"rcfile", "init-file"})
@@ -368,6 +370,13 @@ def plain_blanks(text: str) -> str:
     mark = chr(PLAIN_START)
     return TEXT_BLANK_RE.sub(
         lambda hit: mark + chr(PLAIN_START + ord(hit.group()) % PLAIN_START), text
+    )
+
+
+def raw_blanks(text: str) -> str:
+    """Return the text that `plain_blanks` got."""
+    return PLAIN_BLANK_RE.sub(
+        lambda hit: chr(ord(hit.group(1)) % PLAIN_START or PLAIN_START), text
     )
 
 

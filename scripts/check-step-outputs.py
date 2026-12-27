@@ -53,6 +53,7 @@ from step_output_writes import (  # noqa: E402
     MODE_VARIABLE,
     Place,
     plain_blanks,
+    raw_blanks,
     scripts_not_read,
     starts_physical,
     step_writes_output,
@@ -148,7 +149,7 @@ def unquote_scalar(value: str) -> str:
         inner = trimmed[1:-1]
         if trimmed[0] == "'":
             return inner.replace("''", "'")
-        return YAML_ESCAPE_RE.sub(yaml_escape, inner)
+        return plain_blanks(YAML_ESCAPE_RE.sub(yaml_escape, raw_blanks(inner)))
     return trimmed
 
 
@@ -491,7 +492,7 @@ def apply_step_entry(
                 f"{display}:{lineno}: empty 'run:' value; use inline command or '|' / '>'"
             )
         else:
-            step.run_text = text
+            step.run_text = raw_blanks(text)
     elif key in SETTING_RES:
         open_end = val[:1] not in {"|", ">"} and goes_on(lines, idx, entry_indent)
         apply_setting(step, key, text if val and not open_end else UNKNOWN_SETTING)
@@ -2254,6 +2255,26 @@ YAML_CASES: tuple[tuple[str, str, str | None], ...] = (
     (
         "mixed_case_step_id",
         "    steps:\n      - id: Aa\n        run: echo v=1 >> $GITHUB_OUTPUT\n      - run: a ${{ steps.aA.outputs.v }}\n",
+        None,
+    ),
+    (
+        "quoted_run_blank_is_not_its_mark",
+        '    steps:\n      - id: s\n        run: "echo v=1 > \\"a\xa0b\\"\\necho w=1 > \\"a\\U000f0000\\U000f00a0b\\"\\ncat \\"a\\U000f0000\\U000f00a0b\\" >> $GITHUB_OUTPUT"\n      - run: a ${{ steps.s.outputs.v }}\n',
+        READS_V,
+    ),
+    (
+        "quoted_run_mark_is_not_two_marks",
+        '    steps:\n      - id: s\n        run: "echo v=1 > \\"a\U000f0000b\\"\\necho w=1 > \\"a\\U000f0000\\U000f0000b\\"\\ncat \\"a\\U000f0000\\U000f0000b\\" >> $GITHUB_OUTPUT"\n      - run: a ${{ steps.s.outputs.v }}\n',
+        READS_V,
+    ),
+    (
+        "quoted_run_blank_and_its_escape",
+        '    steps:\n      - id: s\n        run: "echo v=1 > \\"a\xa0b\\"\\necho w=1 > \\"other\\"\\ncat \\"a\\u00a0b\\" >> $GITHUB_OUTPUT"\n      - run: a ${{ steps.s.outputs.v }}\n',
+        None,
+    ),
+    (
+        "quoted_run_mark_and_its_escape",
+        '    steps:\n      - id: s\n        run: "echo v=1 > \\"a\\U000f0000b\\"\\necho w=1 > \\"other\\"\\ncat \\"a\U000f0000b\\" >> $GITHUB_OUTPUT"\n      - run: a ${{ steps.s.outputs.v }}\n',
         None,
     ),
     (
