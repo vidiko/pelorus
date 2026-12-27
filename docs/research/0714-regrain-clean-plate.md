@@ -143,7 +143,7 @@ FFmpeg 9.0.2 has the parts it needs: `framesync.h` lines up several inputs, and 
 
 ## Design
 
-1. **Measure.** One pass sums the squared grain per brightness step and channel, outside the changed area. This gives the strength curve; steps with few pixels take the value of their neighbours. The curve is smoothed over the frames of a shot.
+1. **Measure.** One pass sums the squared grain and counts the pixels, per brightness step and channel, outside the changed area. The square root of sum divided by count is the strength of that step. Steps with no or few pixels take the value of their neighbours. The curve is smoothed over the frames of a shot.
 2. **Decide per pixel.** With a mask, the mask decides. Without one, a pixel is changed when the edited shot and the clean plate differ in any channel.
 3. **Unchanged:** copy the plate.
 4. **Changed:** read the plate's grain at the offset of the cell, for all channels at the same place. Divide by the strength at the source and multiply by the strength at the edited brightness. Where cells overlap, blend them with weights whose squares add up to one. Add the result to the edited picture. Source cells stay out of the changed area.
@@ -163,8 +163,8 @@ The defaults of `pelorus_denoise_vulkan` are made for encoding ([options](../met
 - **Measure:** noise strength per brightness step for all channels, from flat areas, once per shot. Shot borders come from the scene-cut detection.
 - **Set:** `sigma`, `sigmac`, `sigmat` and `tcut` as multiples of that noise, `blend` and `tdecay` so that all frames count fully, and `prev` and `patch` for as many samples as possible. `lookahead` stays 0 unless a measurement shows that neighbouring frames still keep their limit; the calculation [below](#limits-of-this-digest) says they do not. One sweep on known grain finds the values.
 - **Motion:** `pelorus_mc_vulkan` in front and `mc=1`, so that more frames can be averaged.
-- **Texture protection:** `protect=0`. It is on by default. It lowers the strength where the standard deviation of a 3×3 window is above `sigma`, down to nothing at three times `sigma`, so strong grain would stay in the clean plate.
-- **Target:** at every frequency `f`, at most `0.05 · exp(−(f / 0.10)²)` of the grain's amplitude is left. This curve met the limits at both grain sizes. With a cutoff of 0.20, coarse grain misses the strength limit.
+- **Texture protection:** `protect=0`. It is on by default. It lowers the strength where the standard deviation of a 3×3 window is above `sigma`, down to nothing at three times `sigma`, so strong grain would stay in the clean plate. For the colour channels, `sigmac` takes the place of `sigma`.
+- **Target:** at every frequency `f`, at most `0.05 · exp(−(f / 0.10)²)` of the grain's amplitude is left. This curve met the limits at both grain sizes. With a cutoff of 0.20, coarse grain misses the strength limit. The curve covers only the grain of the current frame; what stays from the other frames is reported next to it.
 - **How to measure it:** add known grain to a clean clip, run the preset, and subtract the clean clip from the result. Per frequency, the part of this rest that follows the known grain, divided by the grain itself, is the share that stayed. That curve is compared with the target. A real denoiser need not have the same shape, so the limits for the region decide in the end.
 - **Loss:** detail removed from the clean plate is reported with every result. It is not lost where nothing was edited, since the plate is copied there.
 
@@ -172,7 +172,7 @@ The defaults of `pelorus_denoise_vulkan` are made for encoding ([options](../met
 
 The filter averages the current frame with up to four earlier frames (`prev`) and one later frame (`lookahead`). The current pixel always has the weight 1 and no other frame can have more. So the average over frames leaves at least 1/5 of the current grain, or 1/6 with the later frame. The filter also blurs within the frame, and `blend` sets the mix of the two. The blur removes fine grain but hardly touches the low frequencies, so there the 1/5 or 1/6 is the floor. This is the best case, on a still picture with thresholds so wide that they reject nothing.
 
-Share of the grain's amplitude that stays after one pass, calculated on synthetic grain from the filter's weights with `prev=4`, `patch=3`, `strength=1`, `tdecay=1` and `protect=0`. The defaults of the filter remove less. The rows with `blend=1` scatter by a few thousandths around the exact 1/5 and 1/6:
+Share of the grain's amplitude that stays after one pass, calculated on synthetic grain from the filter's weights with `prev=4`, `patch=3`, `strength=1`, `tdecay=1` and `protect=0`. The defaults of the filter remove less. Each column is the mean of a narrow band around its frequency. The rows with `blend=1` scatter by a few thousandths around the exact 1/5 and 1/6:
 
 | Frequency in cycles per pixel | 0.01 | 0.03 | 0.05 | 0.10 | 0.15 |
 | --- | --- | --- | --- | --- | --- |
