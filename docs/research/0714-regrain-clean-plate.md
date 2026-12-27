@@ -5,16 +5,17 @@
 
 **Decision:** a new filter, `pelorus_regrain_vulkan`, and a `cleanplate` preset for denoise and mc; issue [#714](https://github.com/vidiko/pelorus/issues/714). Nothing is built yet. An ADR follows with the first code.
 
-**Scope:** a survey of known methods with their licences, and a check of six methods on synthetic grain with known values. No Pelorus filter, GPU, encoder or real film grain was measured.
+**Scope:** a survey of known methods with their licences, and a check of six methods on synthetic grain with known values, and a calculation of how much grain the averaging in `pelorus_denoise_vulkan` leaves. No Pelorus filter was run, and no GPU, encoder or real film grain was measured.
 
-Script and output (local, not committed): `.workingdir/evidence/regrain-20261226/` (`sim3.py`, `out3.txt`).
+Script and output (local, not committed): `.workingdir/evidence/regrain-20261226/` (`sim4.py`, `out4.txt`, `denoise-floor.py`, `denoise-floor.txt`).
 
 ## Verdict
 
 - **Method:** take the new grain from the plate itself, in overlapping cells, and scale it by a strength curve per channel. On synthetic grain and with a perfect clean plate, cells of 64 pixels came within 0.29 dB of the known spectrum and within 1.8 % of the known strength, in the worst of five runs.
 - **Place:** a separate filter in the Pelorus patch set, not an addition to `pelorus_grain_estimate_vulkan`.
-- **Limits for the test:** 1 dB for the spectrum, 5 % for the strength, 0.05 for the correlation between channels and between neighbouring frames. Each of them is needed: every limit is broken by a method that is wrong in that way.
-- **The clean plate sets the bound.** What counts is how much grain stays in it, and up to which frequency. In the model used here, 5 % left is good enough at both grain sizes, but coarse grain reaches the strength limit when the 5 % extend to high frequencies. 10 % is good enough only while it stays at low frequencies, and 30 % never is. That is why the preset belongs to the same issue.
+- **Limits for the test:** 1 dB for the spectrum, 5 % for the strength, 0.05 for the correlation between channels and between neighbouring frames. Each limit is broken by at least one of the methods. With a perfect clean plate, the spectrum, the strength and the neighbouring frames each have a method that breaks only that limit. The channel limit is broken only by a method that also misses the spectrum.
+- **The clean plate sets the bound.** What counts is how much grain stays in it, and up to which frequency. In the model used here, 5 % left is good enough at both grain sizes, unless the 5 % extend to high frequencies: then coarse grain misses the strength limit. 10 % is good enough only while it stays at low frequencies, and 30 % never is.
+- **Today's denoise filter cannot make that clean plate.** One pass leaves at least about 17 % of the low-frequency grain, where 5 % is the target. The `cleanplate` preset therefore needs an extended filter, not only other settings. The regrain filter does not have to wait for it, because it also takes a clean plate from another tool.
 
 ## The task
 
@@ -35,7 +36,7 @@ Only methods were read for this digest. No code was taken.
 
 | Source | What it does | Licence | Use here |
 | --- | --- | --- | --- |
-| DasGrain 1.8, Fabian Holtz (Nuke, [Nukepedia](https://www.nukepedia.com/)) | grain = plate − clean plate; strength curve per channel; cells of the plate's grain scattered into the edit | none named with the tool; the [site terms](https://www.nukepedia.com/terms-of-use/) set FreeBSD as default | method, with credit |
+| [DasGrain](https://www.nukepedia.com/tools/gizmos/other/dasgrain/) 1.8, Fabian Holtz (Nuke) | grain = plate − clean plate; strength curve per channel; cells of the plate's grain scattered into the edit | none named with the tool; the [site terms](https://www.nukepedia.com/terms-of-use/) set FreeBSD as default | method, with credit |
 | [DasGrainFusion](https://github.com/andrewbry/DasGrainFusion) at `6198ca00` | the same for Fusion; its cell pattern goes back to Ivan Busquets | MIT | method, with credit |
 | [libaom](https://aomedia.googlesource.com/aom/) `noise_model.c` | fits an autoregressive model and a strength curve for AV1 | BSD-2-Clause and AOM Patent License 1.0 | comparison only |
 | [grav1synth](https://github.com/rust-av/grav1synth) | writes and compares AV1 grain tables | MIT | comparison only |
@@ -48,7 +49,7 @@ DasGrain works in these steps. It splits the brightness range into slices and me
 
 1. **Clip.** 12 frames of 768×512, three channels, 10 bit, with a brightness ramp.
 2. **Known grain.** Gaussian grain with a Gaussian spatial kernel of 0.8 or 1.5 pixels, channel correlations of 0.6, 0.4 and 0.5, and a strength that depends on brightness.
-3. **Clean plate.** Either perfect, or with a low-pass share of the grain left in it. At the frequency `f`, in cycles per pixel, the share `left · exp(−(f / cutoff)²)` of the grain's amplitude stays. `left` is 5 %, 10 % or 30 %: the share that stays of the very lowest frequencies. `cutoff` is 0.05, 0.10 or 0.20 cycles per pixel; the higher it is, the more of the grain is affected.
+3. **Clean plate.** Either perfect, or with a low-pass share of the grain left in it. At the frequency `f`, in cycles per pixel, the share `left · exp(−(f / cutoff)²)` of the grain's amplitude stays. `left` is 5 %, 10 % or 30 %: the share that stays of the very lowest frequencies. `cutoff` is 0.05, 0.10 or 0.20 cycles per pixel; the higher it is, the more of the grain is affected. The clean plate is not rounded to whole code values, so that exactly this share stays.
 4. **Edit.** A region of 320×320 gets another ramp.
 5. **Score in the region.** Each score is the worst value over its parts:
    - radial spectrum in dB, over three channels and the bands above −20 dB of the peak, against a second sample of the known grain
@@ -57,7 +58,12 @@ DasGrain works in these steps. It splits the brightness range into slices and me
    - correlation between neighbouring frames, which has to be zero
 6. **Repeat.** Every case runs with five seeds; the tables show the worst of the five.
 
-The check is kinder than the filter's task in two points: it fits the strength curve against the true brightness, not against the imperfect clean plate, and it fits over the whole picture, the changed region included.
+The check is kinder than the filter's task in these points:
+
+- It fits the strength curve against the true brightness, not against the imperfect clean plate.
+- It fits over the whole picture, the changed region included.
+- The picture stands still and has no texture, so the measured grain contains no picture detail.
+- The edited region is made from the perfect picture, so no old grain is left under the new grain.
 
 The methods:
 
@@ -77,12 +83,13 @@ Fine grain, kernel of 0.8 pixels, cutoff 0.10:
 | --- | --- | --- | --- | --- |
 | known grain, other seed | 0.13 / 1.0 / 0.003 / 0.003 | 0.13 / 1.0 / 0.003 / 0.003 | 0.13 / 1.0 / 0.003 / 0.003 | 0.13 / 1.0 / 0.003 / 0.003 |
 | grain left in place | 0.63 / 26.6 / 0.002 / 0.002 | 0.58 / 26.2 / 0.002 / 0.002 | 0.58 / 24.2 / 0.003 / 0.002 | 1.96 / 19.2 / 0.002 / 0.002 |
-| cells 32, hard edges | 1.40 / 1.2 / 0.002 / 0.001 | 1.39 / 1.1 / 0.002 / 0.001 | 1.36 / 2.7 / 0.002 / 0.001 | 2.36 / 6.6 / 0.003 / 0.001 |
-| cells 32, overlap 8 | 0.26 / 1.1 / 0.004 / 0.002 | 0.26 / 1.0 / 0.003 / 0.002 | 0.70 / 2.5 / 0.003 / 0.002 | 2.28 / 6.3 / 0.003 / 0.002 |
-| **cells 64, overlap 8** | 0.17 / 1.0 / 0.003 / 0.002 | 0.17 / 1.2 / 0.003 / 0.002 | 0.64 / 2.8 / 0.004 / 0.002 | 2.27 / 6.6 / 0.003 / 0.002 |
-| spectrum model | 0.61 / 1.2 / 0.005 / 0.002 | 0.60 / 1.1 / 0.005 / 0.002 | 0.75 / 2.6 / 0.004 / 0.002 | 2.33 / 6.4 / 0.004 / 0.002 |
-| lag-1 model | 4.19 / 1.7 / 0.599 / 0.004 | 4.16 / 1.8 / 0.599 / 0.004 | 3.90 / 3.2 / 0.599 / 0.003 | 3.97 / 7.0 / 0.599 / 0.003 |
-| one frame's grain repeated | 0.45 / 3.7 / 0.009 / 1.000 | 0.40 / 4.0 / 0.009 / 1.000 | 0.81 / 5.5 / 0.009 / 1.000 | 2.46 / 9.2 / 0.010 / 1.000 |
+| cells 32, hard edges | 1.40 / 1.2 / 0.002 / 0.001 | 1.38 / 1.8 / 0.002 / 0.001 | 1.37 / 2.9 / 0.002 / 0.001 | 2.36 / 6.5 / 0.002 / 0.001 |
+| cells 32, overlap 8 | 0.26 / 1.1 / 0.004 / 0.002 | 0.46 / 1.7 / 0.003 / 0.002 | 0.80 / 2.7 / 0.003 / 0.002 | 2.28 / 6.3 / 0.003 / 0.002 |
+| cells 64, hard edges | 0.85 / 0.9 / 0.003 / 0.002 | 0.84 / 1.9 / 0.003 / 0.002 | 0.89 / 2.8 / 0.003 / 0.002 | 2.35 / 6.5 / 0.003 / 0.002 |
+| **cells 64, overlap 8** | 0.17 / 1.0 / 0.003 / 0.002 | 0.40 / 2.0 / 0.003 / 0.002 | 0.75 / 3.0 / 0.003 / 0.002 | 2.27 / 6.6 / 0.003 / 0.002 |
+| spectrum model | 0.61 / 1.2 / 0.005 / 0.002 | 0.60 / 1.8 / 0.005 / 0.002 | 0.85 / 2.8 / 0.005 / 0.002 | 2.33 / 6.5 / 0.004 / 0.002 |
+| lag-1 model | 4.19 / 1.7 / 0.599 / 0.004 | 4.03 / 2.7 / 0.599 / 0.004 | 3.87 / 3.6 / 0.599 / 0.003 | 3.98 / 7.1 / 0.599 / 0.003 |
+| one frame's grain repeated | 0.45 / 3.7 / 0.009 / 1.000 | 0.57 / 4.7 / 0.009 / 1.000 | 0.92 / 5.7 / 0.009 / 1.000 | 2.46 / 9.3 / 0.010 / 1.000 |
 
 Coarse grain, kernel of 1.5 pixels, cutoff 0.10:
 
@@ -90,34 +97,35 @@ Coarse grain, kernel of 1.5 pixels, cutoff 0.10:
 | --- | --- | --- | --- | --- |
 | known grain, other seed | 0.13 / 1.8 / 0.004 / 0.006 | 0.13 / 1.8 / 0.004 / 0.006 | 0.13 / 1.8 / 0.004 / 0.006 | 0.13 / 1.8 / 0.004 / 0.006 |
 | grain left in place | 0.63 / 27.6 / 0.005 / 0.003 | 0.56 / 25.1 / 0.005 / 0.003 | 0.54 / 21.7 / 0.005 / 0.003 | 2.01 / 16.7 / 0.005 / 0.003 |
-| cells 32, hard edges | 1.14 / 2.4 / 0.004 / 0.004 | 1.09 / 3.1 / 0.004 / 0.004 | 1.24 / 5.8 / 0.004 / 0.004 | 2.75 / 14.7 / 0.004 / 0.003 |
-| cells 32, overlap 8 | 0.53 / 2.0 / 0.006 / 0.007 | 0.50 / 3.0 / 0.006 / 0.007 | 0.92 / 5.9 / 0.006 / 0.006 | 2.46 / 14.8 / 0.006 / 0.005 |
-| **cells 64, overlap 8** | 0.29 / 1.8 / 0.006 / 0.003 | 0.38 / 3.1 / 0.006 / 0.003 | 0.83 / 5.9 / 0.006 / 0.003 | 2.38 / 14.8 / 0.006 / 0.003 |
-| spectrum model | 0.53 / 2.6 / 0.006 / 0.003 | 0.53 / 3.6 / 0.006 / 0.003 | 0.97 / 6.3 / 0.006 / 0.003 | 2.52 / 15.1 / 0.006 / 0.003 |
-| lag-1 model | 6.64 / 7.4 / 0.611 / 0.011 | 6.72 / 8.6 / 0.611 / 0.010 | 6.82 / 11.4 / 0.609 / 0.010 | 7.20 / 19.2 / 0.606 / 0.008 |
-| one frame's grain repeated | 0.41 / 4.8 / 0.014 / 1.000 | 0.55 / 6.3 / 0.014 / 1.000 | 0.99 / 8.9 / 0.013 / 1.000 | 2.55 / 17.5 / 0.012 / 1.000 |
+| cells 32, hard edges | 1.14 / 2.4 / 0.004 / 0.004 | 1.07 / 3.6 / 0.004 / 0.004 | 1.24 / 5.9 / 0.004 / 0.003 | 2.75 / 14.8 / 0.005 / 0.003 |
+| cells 32, overlap 8 | 0.53 / 2.0 / 0.006 / 0.007 | 0.57 / 3.7 / 0.006 / 0.007 | 0.92 / 6.0 / 0.006 / 0.006 | 2.46 / 14.8 / 0.006 / 0.005 |
+| cells 64, hard edges | 0.77 / 1.9 / 0.004 / 0.005 | 0.72 / 4.1 / 0.004 / 0.005 | 1.06 / 6.3 / 0.004 / 0.004 | 2.60 / 14.9 / 0.003 / 0.004 |
+| **cells 64, overlap 8** | 0.29 / 1.8 / 0.006 / 0.003 | 0.46 / 3.7 / 0.006 / 0.003 | 0.82 / 6.0 / 0.006 / 0.003 | 2.38 / 14.9 / 0.006 / 0.003 |
+| spectrum model | 0.53 / 2.6 / 0.006 / 0.003 | 0.62 / 4.2 / 0.006 / 0.003 | 0.97 / 6.4 / 0.006 / 0.003 | 2.52 / 15.1 / 0.006 / 0.003 |
+| lag-1 model | 6.64 / 7.4 / 0.611 / 0.011 | 6.74 / 9.5 / 0.610 / 0.010 | 6.84 / 11.5 / 0.610 / 0.010 | 7.23 / 19.3 / 0.606 / 0.008 |
+| one frame's grain repeated | 0.41 / 4.8 / 0.014 / 1.000 | 0.63 / 6.9 / 0.014 / 1.000 | 0.98 / 9.0 / 0.013 / 1.000 | 2.55 / 17.6 / 0.011 / 1.000 |
 
 The cutoff matters as well as the share. Cells of 64 pixels with overlap, spectrum error in dB / strength error in %:
 
 | Grain | Cutoff | 5 % left | 10 % left | 30 % left |
 | --- | --- | --- | --- | --- |
-| fine | 0.05 | 0.17 / 1.0 | 0.17 / 1.1 | 1.07 / 2.6 |
-| fine | 0.10 | 0.17 / 1.2 | 0.64 / 2.8 | 2.27 / 6.6 |
-| fine | 0.20 | 0.41 / 3.0 | 0.93 / 5.9 | 2.91 / 15.4 |
-| coarse | 0.05 | 0.28 / 1.7 | 0.42 / 2.8 | 1.21 / 6.5 |
-| coarse | 0.10 | 0.38 / 3.1 | 0.83 / 5.9 | 2.38 / 14.8 |
-| coarse | 0.20 | 0.54 / 5.0 | 0.99 / 9.0 | 2.99 / 24.2 |
+| fine | 0.05 | 0.24 / 1.3 | 0.40 / 1.6 | 1.08 / 2.7 |
+| fine | 0.10 | 0.40 / 2.0 | 0.75 / 3.0 | 2.27 / 6.6 |
+| fine | 0.20 | 0.49 / 3.5 | 0.92 / 6.0 | 2.91 / 15.5 |
+| coarse | 0.05 | 0.30 / 2.3 | 0.48 / 3.2 | 1.21 / 6.5 |
+| coarse | 0.10 | 0.46 / 3.7 | 0.82 / 6.0 | 2.38 / 14.9 |
+| coarse | 0.20 | 0.54 / 5.2 | 0.98 / 9.1 | 2.98 / 24.3 |
 
-The check says nothing about unchanged pixels. The script puts the same difference back that it took away, so that part cannot fail there. The test of the filter has to prove it.
+The check does not test the filter's rule for unchanged pixels. The script has no step that copies the plate there, so the test of the filter has to prove it.
 
 What the table shows:
 
-- **Cells need an overlap.** Hard edges miss the 1 dB limit in 19 of the 20 cases. In the last one, coarse grain with 5 % left at a cutoff of 0.20, they sit just below it with 0.97 dB.
-- **Coarse grain needs the cleaner plate.** With 10 % left at a cutoff of 0.10, the strength error of the 64-pixel cells is 2.8 % for fine grain and 5.9 % for coarse grain, where 5 % is the limit. With 5 % left it is 3.1 % for coarse grain, and 5.0 % at a cutoff of 0.20: no margin.
+- **Small cells need an overlap, large cells gain from it.** Cells of 32 pixels with hard edges meet all limits in none of the 20 cases. Cells of 64 pixels with hard edges meet them in the same 10 cases as those with overlap, but with less margin: with a perfect clean plate the spectrum error is 0.85 dB instead of 0.17 dB for fine grain, and 0.77 dB instead of 0.29 dB for coarse grain.
+- **Coarse grain needs the cleaner plate.** With 10 % left at a cutoff of 0.10, the strength error of the 64-pixel cells is 3.0 % for fine grain and 6.0 % for coarse grain, where 5 % is the limit. With 5 % left it is 3.7 % for coarse grain, and 5.2 % at a cutoff of 0.20.
 - **Strength has to follow brightness.** Grain left in place is up to 27.6 % off.
 - **Grain has to change with every frame.** The repeated frame meets the other three limits with a perfect clean plate, at both grain sizes. Only the correlation of neighbouring frames, 1.000, shows it. For the cells that value is at most 0.007, although their offsets stay the same.
 - **Luma alone is not enough.** The lag-1 model loses the relation between the channels.
-- **The spectrum model does about as well as the cells.** It meets the limits in the same cases as the 64-pixel cells but one, coarse grain with 5 % left at a cutoff of 0.20, where its strength error is 5.6 %. That is expected, because the test grain is Gaussian. Real grain need not be, and cells keep its shape. This is a reason, not a measurement.
+- **The spectrum model does about as well as the cells.** It meets the limits in the same 10 cases as the 64-pixel cells. That is expected, because the test grain is Gaussian. Real grain need not be, and cells keep its shape. This is a reason, not a measurement.
 
 ## Why a separate filter
 
@@ -145,21 +153,42 @@ Still open, to be measured with the first code:
 
 - whether fixed cell borders become visible over time
 - what to do when the changed area leaves too few source cells
+- picture detail that the denoiser took out of the clean plate: it sits in plate minus clean plate, so a cell would carry it into the changed area
 - subsampled chroma, where the grain of a chroma sample covers more than one luma pixel
 
 ## The `cleanplate` preset
 
-The defaults of `pelorus_denoise_vulkan` are made for encoding ([options](../metrics/denoise.md#options)): `strength=0.30` and `strengthc=0.20` keep most of the grain. For a clean plate, the strength has to be 1 and the thresholds have to follow the noise of the shot.
+The defaults of `pelorus_denoise_vulkan` are made for encoding ([options](../metrics/denoise.md#options)): `strength=0.30` and `strengthc=0.20` keep most of the grain. For a clean plate, the strength has to be 1 and the thresholds have to follow the noise of the shot. That alone is not enough, as the next section shows.
 
 - **Measure:** noise strength per brightness step for all channels, from flat areas, once per shot. Shot borders come from the scene-cut detection.
-- **Set:** `sigma`, `sigmac`, `sigmat` and `tcut` as multiples of that noise. One sweep on known grain finds the multiples.
+- **Set:** `sigma`, `sigmac`, `sigmat` and `tcut` as multiples of that noise, `blend` and `tdecay` so that all frames count fully, and `prev`, `patch` and `lookahead` for as many samples as possible. One sweep on known grain finds the values.
 - **Motion:** `pelorus_mc_vulkan` in front and `mc=1`, so that more frames can be averaged.
-- **Texture protection:** `protect=0`. It is on by default and lowers the strength where neighbouring pixels differ by more than `sigma`, so grain that looks like texture would stay in the clean plate.
-- **Target:** at every frequency `f`, at most `0.05 · exp(−(f / 0.10)²)` of the grain's amplitude is left. This curve met the limits at both grain sizes with a margin. A cutoff of 0.20 left none for coarse grain.
+- **Texture protection:** `protect=0`. It is on by default. It lowers the strength where the standard deviation of a 3×3 window is above `sigma`, down to nothing at three times `sigma`, so strong grain would stay in the clean plate.
+- **Target:** at every frequency `f`, at most `0.05 · exp(−(f / 0.10)²)` of the grain's amplitude is left. This curve met the limits at both grain sizes. With a cutoff of 0.20, coarse grain misses the strength limit.
 - **How to measure it:** add known grain to a clean clip, run the preset, and subtract the clean clip from the result. Per frequency, the part of this rest that follows the known grain, divided by the grain itself, is the share that stayed. That curve is compared with the target. A real denoiser need not have the same shape, so the limits for the region decide in the end.
 - **Loss:** detail removed from the clean plate is reported with every result. It is not lost where nothing was edited, since the plate is copied there.
 
-Whether denoise can reach the target is unknown. It has never been measured as a clean-plate tool.
+### Why today's filter misses the target
+
+The filter averages the current frame with up to four earlier frames (`prev`) and one later frame (`lookahead`). The current pixel always has the weight 1 and no other frame can have more. So at least 1/5 of the current grain stays, or 1/6 with the later frame. This is the best case, on a still picture with thresholds so wide that they reject nothing.
+
+Share of the grain's amplitude that stays after one pass, calculated from the filter's weights with `prev=4` and `patch=3`:
+
+| Frequency in cycles per pixel | 0.01 | 0.03 | 0.05 | 0.10 | 0.15 |
+| --- | --- | --- | --- | --- | --- |
+| `blend=0.6` (default) | 0.839 | 0.796 | 0.718 | 0.429 | 0.145 |
+| `blend=1` | 0.203 | 0.198 | 0.199 | 0.201 | 0.200 |
+| `blend=1`, `lookahead=1` | 0.169 | 0.163 | 0.167 | 0.168 | 0.167 |
+| target | 0.050 | 0.046 | 0.039 | 0.018 | 0.005 |
+
+One pass misses the target by a factor of three or more. The preset needs one of these, and which one is open:
+
+- an average over many more frames: about 20 for 5 % at the lowest frequencies
+- feeding the filtered frame back instead of the unfiltered one
+- several passes
+- a wider spatial stage for the low frequencies
+
+The filter has never been measured as a clean-plate tool.
 
 ## Test that fails first
 
@@ -171,16 +200,17 @@ Clean clip plus known grain, remove, change a region, put back. The limits and c
 | --- | --- | --- |
 | 1. Test | S | known grain, scores and planted failures, without a GPU |
 | 2. Regrain filter | L | shader, host code with three or four inputs, options, documentation, ADR |
-| 3. Preset | M | noise measurement for all channels, sweep, scene-cut coupling |
+| 3. Preset | L | an extended denoise filter that can reach the target, noise measurement for all channels, sweep, scene-cut coupling |
 | 4. Real grain | M | clips from the public corpus ([#135](https://github.com/vidiko/pelorus/issues/135)) |
 | Later: OFX plug-in for Nuke and Resolve | L | host interface, frame transfer between the host and Vulkan, packages per system; needs its own decision |
 
-Each of the steps 1 to 4 is one pull request.
+Steps 1, 2 and 4 are one pull request each. Step 3 starts with a decision on how to extend the denoise filter.
 
 ## Limits of this digest
 
 - The grain was synthetic, Gaussian and the same in every frame except for its seed. Real film grain has clumps and may depend on the picture.
-- The remaining grain in the clean plate was modelled as a low-pass share, not made by a denoiser. The picture has whole code values, so a rest below half a value vanishes: with 5 % left at a cutoff of 0.05, fine grain scores the same as with a perfect clean plate.
+- The remaining grain in the clean plate was modelled as a low-pass share, not made by a denoiser. It is not rounded; a clean plate stored in whole code values loses a rest that is smaller than half a value.
+- Grain of neighbouring frames in the clean plate was not modelled. An average over several frames leaves some there, and the difference to the plate then links the frames. By calculation, an average of a frame with the four before it gives a correlation of −0.05 between neighbouring frames, right at the limit, and with two before and two after it −0.30.
 - The scores do not say how visible a difference is.
 - No commercial denoiser was tested, so this digest makes no statement about one.
 - Patents were not reviewed; that is [#174](https://github.com/vidiko/pelorus/issues/174).
