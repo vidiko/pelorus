@@ -147,7 +147,7 @@ FFmpeg 9.0.2 has the parts it needs: `framesync.h` lines up several inputs, and 
 1. **Measure.** One pass sums the squared grain and counts the pixels, per brightness step and channel, outside the changed area. The square root of sum divided by count is the strength of that step, with the mean of the grain taken as zero. Steps with no or few pixels take the value of their neighbours. The curve is smoothed over the frames of a shot.
 2. **Decide per pixel.** With a mask, the mask decides. Without one, a pixel is changed when the edited shot and the clean plate differ in any channel.
 3. **Unchanged:** copy the plate.
-4. **Changed:** read the plate's grain at the offset of the cell, for all channels at the same place. Divide by the strength at the source and multiply by the strength at the edited brightness. Where cells overlap, blend them with weights whose squares add up to one. This keeps the strength only for uncorrelated samples: with a correlation of ρ between the two samples, equal weights change the strength by the factor √(1 + ρ), so two cells that read the same place make the grain up to 41 % too strong. Where four cells meet, it can be up to twice as strong. The offsets of every two cells that overlap, diagonal neighbours included, therefore have to differ by more than the distance over which the grain is correlated. They are drawn again until they do. Add the result to the edited picture. Source cells stay out of the changed area.
+4. **Changed:** read the plate's grain at the offset of the cell, for all channels at the same place. Divide by the strength at the source and multiply by the strength at the edited brightness. Where cells overlap, blend them with weights whose squares add up to one. This keeps the strength only for uncorrelated samples: with a correlation of ρ between the two samples, equal weights change the strength by the factor √(1 + ρ), so two cells that read the same place make the grain up to 41 % too strong. Where four cells meet, it can be up to twice as strong. The offsets of every two cells that overlap, diagonal neighbours included, therefore have to differ by more than the distance over which the grain is correlated. Each offset itself also has to be longer than that distance, because old grain may still lie at the target. Offsets are drawn again until both hold. Add the result to the edited picture. Source cells stay out of the changed area.
 5. **Time.** Cell offsets are fixed for a shot. The source grain changes with each frame, so the new grain does too. A frame that is repeated in the plate gets the same grain again.
 
 Still open, to be measured with the first code:
@@ -173,7 +173,7 @@ The defaults of `pelorus_denoise_vulkan` are made for encoding ([options](../met
 
 ### Why today's filter misses the target
 
-The filter averages the current frame with up to four earlier frames (`prev`) and one later frame (`lookahead`). The current pixel always has the weight 1 and no other frame can have more. So the average over frames leaves at least 1/5 of the current grain, or 1/6 with the later frame. The filter also blurs within the frame, and `blend` sets the mix of the two. The blur removes fine grain but hardly touches the low frequencies, so there the 1/5 or 1/6 is the floor. This is the best case, on a still picture with thresholds so wide that they reject nothing.
+The filter averages the current frame with up to four earlier frames (`prev`) and one later frame (`lookahead`). The current pixel always has the weight 1 and no other frame can have more. So the average over frames leaves at least 1/5 of the current grain, or 1/6 with the later frame. The filter also blurs within the frame, and `blend` sets the mix of the two. The blur removes fine grain but hardly touches the low frequencies, so there the 1/5 or 1/6 is the floor. This is the best case, on a still picture with thresholds so wide that they reject nothing. The first frames of a shot have fewer earlier frames to average, so there more of the grain stays.
 
 Share of the grain's amplitude that stays after one pass, calculated on synthetic grain from the filter's weights with `prev=4`, `patch=3`, `strength=1`, `tdecay=1` and `protect=0`. The defaults of the filter remove less. Each column is the mean of a narrow band around its frequency. The rows with `blend=1` scatter by a few thousandths around the exact 1/5 and 1/6:
 
@@ -186,7 +186,7 @@ Share of the grain's amplitude that stays after one pass, calculated on syntheti
 
 At the low frequencies one pass misses the target by a factor of three or more. These changes lower the share, by the same calculation:
 
-- **More frames:** an average over 20 frames leaves 5 % of the current frame's grain at every frequency. That meets the target only close to zero; at 0.01 cycles per pixel the target is already 4.95 %.
+- **More frames:** an average over 20 frames, the current one included, leaves 5 % of the current frame's grain at every frequency. That meets the target only close to zero; at 0.01 cycles per pixel the target is already 4.95 %.
 - **Two passes** with `blend=1` and without `lookahead` leave 4 % of it at every frequency. With `lookahead=1` in both passes it is 8.3 %, because the second pass brings current grain back in from the neighbouring frames. 4 % is enough at 0.03 cycles per pixel, but no longer at 0.05.
 - **A wider blur within the frame** for the low frequencies; not calculated.
 
@@ -198,7 +198,7 @@ These shares count only the current frame's own grain. The clean plate also keep
 | --- | --- | --- |
 | One pass, `blend=1` | 20 % | 45 % |
 | Two passes, `blend=1` | 4 % | 37 % |
-| Average over 20 frames | 5 % | 22 % |
+| Average over 20 frames, with or without later frames | 5 % | 22 % |
 
 What that means for the changed region depends on the edit:
 
@@ -213,9 +213,10 @@ The next table gives the strength relative to the original grain, and the correl
 | One pass, `lookahead=1` | **91 %** | **−0.233** | 100 % | **−0.056** |
 | Two passes | 103 % | +0.045 | **109 %** | **+0.148** |
 | Two passes, `lookahead=1` | 97 % | **−0.062** | 103 % | +0.047 |
-| Average over 20 frames | 97 % | −0.003 | 100 % | +0.045 |
+| Current frame and 19 earlier ones | 97 % | −0.003 | 100 % | +0.045 |
+| 20 frames, at least one of them earlier and one later | 97 % | **−0.055** | 100 % | −0.005 |
 
-Only the average over 20 frames stays inside both limits in both kinds of region, and with old grain it does so narrowly. One pass fails in both. Two passes without `lookahead` fail where the clean plate is kept, and with `lookahead` they fail where the region is painted new. So a preset has to be tested on both kinds of region. This table does not cover the spectrum.
+Only the average of the current frame and 19 earlier ones stays inside both limits in both kinds of region, and with old grain it does so narrowly. With a later frame in that average, a region that is painted new misses the limit between frames, though only just. So a window centred on the current frame, a natural choice for work on finished files, is not covered by this result. One pass fails in both. Two passes without `lookahead` fail where the clean plate is kept, and with `lookahead` they fail where the region is painted new. So a preset has to be tested on both kinds of region. This table does not cover the spectrum.
 
 The filter has never been measured as a clean-plate tool.
 
