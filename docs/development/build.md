@@ -684,7 +684,7 @@ function or by a command (`$(name)=1`), a here-document inside `$( )` or a Power
 string, is reported as missing.
 Also reported as missing are an `exec >>` for the rest of the script, a redirect at the
 call of a shell function, `${GITHUB_OUTPUT:?}`, and a script named through a variable
-(`"$PWD/w.py"`) or after an interpreter option with its own value (`-X utf8`).
+(`"$PWD/w.py"`) or after a Python option with its own value (`-X utf8`).
 A `name=` line inside a longer value (`body<<EOF`) counts as a write. The `\n` of a
 plain `echo` or of a `%s` argument is no line break, as in bash.
 Script paths start in the step's `working-directory`, or in the one from
@@ -698,12 +698,21 @@ same one. `name/../t.out` is never taken for `t.out`, since `name` can be a symb
 When a statement of the script holds the word `ln`, `../t.out` after `cd name` is not
 taken for it either; there, a link that is checked in, or that another script makes, is
 not seen. With `set -P` or `set -o physical` anywhere in the script, the directory after
-`cd sub/..`, or after `cd sub` and `cd ..`, counts as not known. One `shell: bash -P {0}`,
-or the name `SHELLOPTS`, in a workflow or action has the same effect on all its steps,
-even in a comment. Options behind the script name, as in `bash x.sh -DP=1`, do not count.
+`cd sub/..`, or after `cd sub` and `cd ..`, counts as not known. The step's own shell has
+the same effect when it is `bash -P {0}` or `bash -o physical {0}`: the check takes
+`shell:` of the step, else `defaults.run.shell` of the job, else that of the workflow. A
+shell from an expression, or one that goes on in the next line, counts as such a shell.
+The name `SHELLOPTS` counts, even in a comment, for the steps that can get the variable:
+in a step for that step, in a job outside its steps for the job, and outside the jobs for
+all. Options behind the script name, as in `bash x.sh -DP=1`, do not count. The first line
+of a script (`#!/bin/bash -P`) counts when the script is started by its own name, not
+after `bash`.
 A here-document ends only at a line that is exactly its end word: with a blank behind
-the word, the lines after it belong to the text.
-A `cd` in a pipeline or a background job moves only that job. A `cd` that never runs,
+the word, the lines after it belong to the text. For `<<-` the tabs in front of the end
+word are removed first.
+A `cd` in a pipeline or a background job moves only that job. With `shopt -s lastpipe`
+bash runs the last part of a pipeline in the script's own shell; the check does not read
+that option and takes such a `cd` as not moving the script. A `cd` that never runs,
 as in `true || cd sub`, is followed all the same. A path that starts with a
 variable counts as absolute unless the script gives the variable a relative path;
 `$PWD/t.out` is `t.out` in the current directory.

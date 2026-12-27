@@ -70,6 +70,11 @@ NAME_PARENT_RE = re.compile(r"(?:\A|/)(?!\.{1,2}/)[^/]+/+(?:\./+)*\.\.(?:/|\Z)")
 PIPE_RE = re.compile(r"(?<!>)\|&?")
 # A blank for Python, such as a no-break space, that is plain text for YAML and bash.
 TEXT_BLANK_RE = re.compile(r"[^\S \t\r\n]")
+# Private characters that stand for those blanks, one each: two names stay two names.
+PLAIN_START = 0xF0000
+# A group of single-letter options of a shell; `-o` and `-O` take the next word each.
+SHELL_OPTIONS_RE = re.compile(r"[-+][A-Za-z]+")
+SHELL_FILE_OPTIONS = frozenset({"--rcfile", "--init-file"})
 ASSIGN_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 OUTPUT_ALIAS_RE = re.compile(
     r"^\s*(?:(?:export|local|readonly|declare)\s+)?([A-Za-z_]\w*)="
@@ -350,8 +355,11 @@ def mark_background(commands: list[Command]) -> None:
 
 
 def plain_blanks(text: str) -> str:
-    """Put U+FFFD for each character that only Python takes for a blank or a line end."""
-    return TEXT_BLANK_RE.sub("\ufffd", text)
+    """Replace each character that only Python takes for a blank or a line end.
+
+    Different characters get different replacements, as they can be in file names.
+    """
+    return TEXT_BLANK_RE.sub(lambda hit: chr(PLAIN_START + ord(hit.group())), text)
 
 
 def split_script(text: str) -> list[Command]:
@@ -840,6 +848,23 @@ def literal_bindings(commands: list[Command]) -> dict[str, list[str]]:
     return bindings
 
 
+def shell_script_word(words: list[str]) -> str:
+    """Return the script among the arguments of a shell, "" when it reads its input."""
+    values = 0
+    for word in words:
+        if values:
+            values -= 1
+        elif word in SHELL_FILE_OPTIONS:
+            values = 1
+        elif SHELL_OPTIONS_RE.fullmatch(word):
+            if word[0] == "-" and "s" in word:
+                return ""
+            values = word.lower().count("o")
+        elif not word.startswith("-"):
+            return word
+    return ""
+
+
 def run_target(stage: Command) -> tuple[str, str]:
     """Return `(interpreter, script)` of a stage; empty strings when absent."""
     words = [normal_word(word) for word in stage_words(stage)]
@@ -847,9 +872,10 @@ def run_target(stage: Command) -> tuple[str, str]:
         return "", ""
     if not INTERPRETER_RE.fullmatch(words[0]):
         return "", words[0]
-    stdin = {"-"} if PYTHON_RE.fullmatch(words[0]) else {"-", "-s"}
+    if not PYTHON_RE.fullmatch(words[0]):
+        return words[0], shell_script_word(words[1:])
     for word in words[1:]:
-        if word in stdin:
+        if word == "-":
             break
         if not word.startswith("-"):
             return words[0], word
@@ -967,7 +993,7 @@ def shell_script_writes(source: str, name: str, *, redirected: bool) -> bool:
 
 def script_writes(stage: Command, name: str, place: Place, *, redirected: bool) -> bool:
     """True when a stage runs a repository script that writes the key NAME."""
-    script = run_target(stage)[1]
+    runner, script = run_target(stage)
     if place.directory is None or not REPO_SCRIPT_RE.fullmatch(script):
         return False
     root = place.root.resolve()
@@ -980,8 +1006,10 @@ def script_writes(stage: Command, name: str, place: Place, *, redirected: bool) 
         return False
     if path.suffix == ".py":
         return python_writes(source, name, redirected=redirected)
+    # Its first line sets options only when no shell is named in front of it.
     first = source.partition("\n")[0]
-    command = f"{stage.text}\n{first}" if first.startswith("#!") else stage.text
+    own = not runner and first.startswith("#!")
+    command = f"{stage.text}\n{first}" if own else stage.text
     source = with_mode(source, command)
     return shell_script_writes(source, name, redirected=redirected)
 

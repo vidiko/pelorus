@@ -87,12 +87,15 @@ BLOCK_HEADER_RE = re.compile(r"^[|>][+-]?$")
 EXPR_BODY_RE = re.compile(r"((?:'[^']*'|(?!\}\})[^'])*)\}\}")
 FLOW_START_RE = re.compile(r"\s*(?:[\w\"'-]+:\s+)?\{")
 # The key in a flow mapping, `{shell: bash, working-directory: x}`.
-DIRECTORY_RE = re.compile(
-    r"(?:^|[\s{,])(?:[\"']working-directory[\"']\s*:\s*|working-directory\s*:(?:\s+|$))"
-    r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^,}]+)?"
-)
+SETTING_RES = {
+    key: re.compile(
+        rf"(?:^|[\s{{,])(?:[\"']{key}[\"']\s*:\s*|{key}\s*:(?:\s+|$))"
+        r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*'|[^,}]+)?"
+    )
+    for key in ("shell", "working-directory")
+}
 # The value of a key with nothing behind it: it stands on the next line or is null.
-UNKNOWN_DIRECTORY = "$"
+UNKNOWN_SETTING = "$"
 STEP_OUTPUT_RE = re.compile(
     r"\bsteps"
     r"(?:\.([A-Za-z_][A-Za-z0-9_-]*)"
@@ -167,6 +170,8 @@ class StepDef:
     run_text: str | None = None
     uses: str | None = None
     directory: str | None = None
+    shell: str | None = None
+    lines: range = range(0)
 
 
 @dataclass
@@ -177,6 +182,8 @@ class ScopeSpec:
     steps: list[StepDef] = field(default_factory=list)
     refs: list[OutputRef] = field(default_factory=list)
     directory: str | None = None
+    shell: str | None = None
+    lines: range = range(0)
 
 
 def shown_path(path: pathlib.PurePath, root: pathlib.PurePath) -> str:
@@ -427,6 +434,14 @@ def consume_value_lines(
     return text, idx + 1, refs, errors
 
 
+def apply_setting(step: StepDef, key: str, value: str) -> None:
+    """Store the `shell` or the `working-directory` of a step."""
+    if key == "shell":
+        step.shell = value
+    else:
+        step.directory = value
+
+
 def apply_step_entry(
     step: StepDef,
     key: str,
@@ -474,9 +489,9 @@ def apply_step_entry(
             )
         else:
             step.run_text = text
-    elif key == "working-directory":
+    elif key in SETTING_RES:
         open_end = val[:1] not in {"|", ">"} and goes_on(lines, idx, entry_indent)
-        step.directory = text if val and not open_end else UNKNOWN_DIRECTORY
+        apply_setting(step, key, text if val and not open_end else UNKNOWN_SETTING)
     return next_idx, refs, errors
 
 
@@ -600,6 +615,7 @@ def parse_steps_sequence(
         step, step_refs, idx, errs = parse_step_item(
             lines, idx, dash_indent, len(steps), display
         )
+        step.lines = range(step.lineno - 1, idx)
         steps.append(step)
         refs.extend(step_refs)
         errors.extend(errs)
@@ -646,22 +662,22 @@ def parse_outputs_mapping(
     return declared, refs, idx, errors
 
 
-def directory_on(line: str, flow: bool) -> str | None:
-    """Return the `working-directory` that LINE sets, in or outside a FLOW mapping."""
+def setting_on(line: str, name: str, flow: bool) -> str | None:
+    """Return the value that LINE gives the key NAME, in or outside a FLOW mapping."""
     if flow:
-        match = DIRECTORY_RE.search(line)
+        match = SETTING_RES[name].search(line)
         if match is None:
             return None
         value = (match.group(1) or "").strip()
     else:
         key, value = split_key_value(line.strip()) or ("", "")
-        if key != "working-directory":
+        if key != name:
             return None
-    return unquote_scalar(value) if value else UNKNOWN_DIRECTORY
+    return unquote_scalar(value) if value else UNKNOWN_SETTING
 
 
-def default_directory(lines: list[str], idx: int, indent: int) -> str | None:
-    """Return the `working-directory` in the `defaults:` block at line idx, if any.
+def default_setting(lines: list[str], idx: int, indent: int, name: str) -> str | None:
+    """Return the value of the key NAME in the `defaults:` block at line idx, if any.
 
     A comma or `}` ends an unquoted value only inside a flow mapping.
     """
@@ -672,10 +688,10 @@ def default_directory(lines: list[str], idx: int, indent: int) -> str | None:
         if number and line.strip() and depth <= indent:
             break
         flow = flow or FLOW_START_RE.match(line) is not None
-        found = directory_on(line, flow)
+        found = setting_on(line, name, flow)
         if found is not None:
             open_end = not flow and goes_on(lines, idx + number, depth)
-            return UNKNOWN_DIRECTORY if open_end else found
+            return UNKNOWN_SETTING if open_end else found
         flow = flow and not line.rstrip().endswith("}")
     return None
 
@@ -719,7 +735,8 @@ def parse_job_entry(
         scope.refs.extend(out_refs)
         return next_idx, errs, False
     if indent == prop_indent and kv is not None and kv[0] == "defaults":
-        scope.directory = default_directory(lines, idx, indent)
+        scope.directory = default_setting(lines, idx, indent, "working-directory")
+        scope.shell = default_setting(lines, idx, indent, "shell")
     val = kv[1] if kv is not None else stripped
     is_job_if = indent == prop_indent and kv is not None and kv[0] == "if"
     _, next_idx, pre_refs, errs = consume_value_lines(
@@ -798,7 +815,9 @@ def parse_jobs_mapping(
             )
         else:
             seen_jobs[kv[0]] = idx + 1
+        first = idx
         job_scope, idx, errs = parse_job_block(lines, idx + 1, indent, kv[0], display)
+        job_scope.lines = range(first, idx)
         scopes.append(job_scope)
         errors.extend(errs)
     return scopes, idx, errors
@@ -813,6 +832,7 @@ def parse_workflow_scopes(text: str, display: str) -> tuple[list[ScopeSpec], lis
     saw_jobs = False
     seen_content = False
     directory: str | None = None
+    shell: str | None = None
     idx = 0
 
     for _ in range(len(lines) + 1):
@@ -840,7 +860,8 @@ def parse_workflow_scopes(text: str, display: str) -> tuple[list[ScopeSpec], lis
             errors.extend(errs)
             continue
         if indent == 0 and kv is not None and kv[0] == "defaults":
-            directory = default_directory(lines, idx, indent)
+            directory = default_setting(lines, idx, indent, "working-directory")
+            shell = default_setting(lines, idx, indent, "shell")
         val = kv[1] if kv is not None else stripped
         _, idx, refs, errs = consume_value_lines(lines, idx, indent, val, display, -1)
         top_refs.extend(refs)
@@ -849,6 +870,8 @@ def parse_workflow_scopes(text: str, display: str) -> tuple[list[ScopeSpec], lis
     for scope in scopes:
         if scope.directory is None:
             scope.directory = directory
+        if scope.shell is None:
+            scope.shell = shell
     if top_refs:
         scopes.append(ScopeSpec(label="workflow top level", refs=top_refs))
     if not saw_jobs and not errors:
@@ -1141,6 +1164,25 @@ def verify_scope_refs(
     return findings
 
 
+def shell_command(
+    step: StepDef, scope: ScopeSpec, scopes: list[ScopeSpec], lines: list[str]
+) -> str:
+    """Return the shell that runs a step, and `SHELLOPTS` when a variable can set it.
+
+    A shell that is not known counts as one with `-P`. The variable counts in the
+    step, in its job outside the other steps, and in the workflow outside the jobs.
+    """
+    shell = (scope.shell if step.shell is None else step.shell) or ""
+    if shell == UNKNOWN_SETTING or "${{" in shell:
+        shell = "bash -P"
+    others = [item.lines for item in scopes if item is not scope]
+    others += [item.lines for item in scope.steps if item is not step]
+    plain = (YAML_ESCAPE_RE.sub(yaml_escape, line) for line in lines)
+    named = (at for at, line in enumerate(plain) if "SHELLOPTS" in line)
+    seen = any(all(at not in span for span in others) for at in named)
+    return f"{shell}\nSHELLOPTS" if seen else shell
+
+
 def check_text(
     text: str,
     display: str,
@@ -1155,10 +1197,11 @@ def check_text(
         scopes, errors = parse_workflow_scopes(text, display)
     findings = list(errors)
     action_cache: dict[str, tuple[set[str] | None, str | None]] = {}
-    # One `shell: bash -P {0}` counts for every step of the file.
-    for step in [step for item in scopes for step in item.steps]:
+    lines = plain_blanks(text).splitlines()
+    for scope, step in [(item, step) for item in scopes for step in item.steps]:
         if step.run_text is not None:
-            step.run_text = with_mode(step.run_text, text)
+            command = shell_command(step, scope, scopes, lines)
+            step.run_text = with_mode(step.run_text, command)
     for item in scopes:
         findings.extend(verify_scope_refs(item, display, repo_root, action_cache))
     return findings
@@ -2014,6 +2057,67 @@ YAML_CASES: tuple[tuple[str, str, str | None], ...] = (
         READS_V,
     ),
     (
+        "shell_physical_of_other_step",
+        f'    steps:\n      - shell: bash -P {{0}}\n        run: "a\\nb"\n        env:\n          SHELLOPTS: physical\n      - id: s\n{MOVED}',
+        None,
+    ),
+    (
+        "shell_physical_of_other_job",
+        f"    steps:\n      - id: s\n{MOVED}  c:\n    runs-on: x\n    env:\n      SHELLOPTS: physical\n"
+        "    defaults:\n      run:\n        shell: bash -P {0}\n    steps:\n      - run: ls\n",
+        None,
+    ),
+    (
+        "shell_physical_default_not_used",
+        f"    defaults:\n      run:\n        shell: bash -P {{0}}\n    steps:\n      - id: s\n        shell: bash\n{MOVED}",
+        None,
+    ),
+    (
+        "shell_physical_default_of_workflow",
+        f"    steps:\n      - id: s\n{MOVED}defaults:\n  run:\n    shell: bash -P {{0}}\n",
+        READS_V,
+    ),
+    (
+        "shell_job_default_before_workflow",
+        f"    defaults:\n      run:\n        shell: bash\n    steps:\n      - id: s\n{MOVED}defaults:\n  run:\n    shell: bash -P {{0}}\n",
+        None,
+    ),
+    (
+        "shell_physical_escaped",
+        f'    steps:\n      - id: s\n        shell: "bash -\\x50 {{0}}"\n{MOVED}',
+        READS_V,
+    ),
+    (
+        "shell_physical_escaped_default",
+        f'    defaults:\n      run: {{shell: "bash -\\x50 {{0}}"}}\n    steps:\n      - id: s\n{MOVED}',
+        READS_V,
+    ),
+    (
+        "shell_physical_folded",
+        f"    steps:\n      - id: s\n        shell: >-\n          bash\n          -P {{0}}\n{MOVED}",
+        READS_V,
+    ),
+    (
+        "shell_physical_next_line",
+        f"    steps:\n      - id: s\n        shell: bash\n          -P {{0}}\n{MOVED}",
+        READS_V,
+    ),
+    (
+        "shell_from_expression",
+        f"    steps:\n      - id: s\n        shell: ${{{{ matrix.shell }}}}\n{MOVED}",
+        READS_V,
+    ),
+    (
+        "shell_physical_variable_of_step",
+        f"    steps:\n      - id: s\n        env:\n          SHELLOPTS: physical\n{MOVED}",
+        READS_V,
+    ),
+    (
+        "shell_physical_variable_of_workflow",
+        f'    steps:\n      - id: s\n{MOVED}env:\n  "SHELL\\x4fPTS": physical\n',
+        READS_V,
+    ),
+    (
         "shell_physical_beside_uses",
         "    steps:\n      - id: s\n        uses: a/b@v1\n      - shell: bash -P {0}\n        run: a ${{ steps.s.outputs.v }}\n",
         None,
@@ -2472,9 +2576,9 @@ def flow_directory_failures() -> list[str]:
         r'run: {working-directory: "a\\", shell: bash}': "a\\",
     }
     return [
-        f"flow directory {line}: got {default_directory([line], 0, 0)!r}"
+        f"flow directory {line}: got {default_setting([line], 0, 0, 'working-directory')!r}"
         for line, value in wanted.items()
-        if default_directory([line], 0, 0) != value
+        if default_setting([line], 0, 0, "working-directory") != value
     ]
 
 
