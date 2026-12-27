@@ -234,6 +234,8 @@ SHELL_KEYS: tuple[str, ...] = (
     'printf \'%s\\n\' w "v=1" >> "$GITHUB_OUTPUT"',
     'bash scripts/prints.sh >> "$GITHUB_OUTPUT"',
     'python3 - <<E\nimport os\nopen(os.environ["GITHUB_OUTPUT"], "a").write("v=1")\nE',
+    'python3 - <<"E" >> "$GITHUB_OUTPUT"\nprint("\u00a0v=1".strip())\nE',
+    'python3 - <<"E" >> "$GITHUB_OUTPUT"\nprint("\U000f0000v=1".strip("\U000f0000"))\nE',
     'bash <<E >> "$GITHUB_OUTPUT"\necho "v=1"\nE',
     'case w in\nw) echo "v=1" ;;\nesac >> "$GITHUB_OUTPUT"',
     'cat <<\'E\' > x\nw\nE\necho "v=1" >> "$GITHUB_OUTPUT"',

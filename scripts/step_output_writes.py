@@ -1094,7 +1094,7 @@ def body_writes(
         runner, script = run_target(stage)
         if script or not reads_body(stage) or not INTERPRETER_RE.fullmatch(runner):
             continue
-        text = stage.bodies[-1].text
+        text = raw_blanks(stage.bodies[-1].text)
         if PYTHON_RE.fullmatch(runner):
             writes = python_writes(text, name, redirected=redirected)
         else:

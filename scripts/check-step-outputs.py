@@ -485,7 +485,7 @@ def apply_step_entry(
         if val[:1] in {"|", ">"} or "${{" in val or not text:
             errors.append(f"{display}:{lineno}: invalid or dynamic uses target {val!r}")
         else:
-            step.uses = text
+            step.uses = raw_blanks(text)
     elif key == "run":
         if not val:
             errors.append(
@@ -1368,6 +1368,24 @@ SELF_TEST_CASES: tuple[tuple[str, dict[str, str], str, str | None], ...] = (
                 "name: T\non: push\njobs:\n  b:\n    runs-on: ubuntu-26.04\n    steps:\n"
                 "      - id: act\n        uses: ./.github/actions/demo\n"
                 "      - run: echo ${{ steps.act.outputs.kNOWN }}\n"
+            ),
+        },
+        ".github/workflows/w.yml",
+        None,
+    ),
+    (
+        "clean_local_action_with_a_wide_blank",
+        {
+            ".github/actions/a\u00a0b/action.yml": (
+                "name: Demo\noutputs:\n  known:\n    value: x\n"
+                "runs:\n  using: composite\n  steps:\n"
+                "    - shell: bash\n      run: echo hi\n"
+            ),
+            ".github/workflows/w.yml": (
+                "name: T\non: push\njobs:\n  b:\n    runs-on: ubuntu-26.04\n    steps:\n"
+                "      - id: act\n        uses: ./.github/actions/a\u00a0b\n"
+                '      - id: esc\n        uses: "./.github/actions/a\\_b"\n'
+                "      - run: echo ${{ steps.act.outputs.known }} ${{ steps.esc.outputs.known }}\n"
             ),
         },
         ".github/workflows/w.yml",
@@ -2275,6 +2293,12 @@ YAML_CASES: tuple[tuple[str, str, str | None], ...] = (
     (
         "quoted_run_mark_and_its_escape",
         '    steps:\n      - id: s\n        run: "echo v=1 > \\"a\\U000f0000b\\"\\necho w=1 > \\"other\\"\\ncat \\"a\U000f0000b\\" >> $GITHUB_OUTPUT"\n      - run: a ${{ steps.s.outputs.v }}\n',
+        None,
+    ),
+    (
+        "wide_blank_in_python_text",
+        "    steps:\n      - id: s\n        run: |\n          python3 - <<'E' >> $GITHUB_OUTPUT\n"
+        "          print('\u00a0v=1'.strip())\n          E\n      - run: a ${{ steps.s.outputs.v }}\n",
         None,
     ),
     (
