@@ -31,7 +31,7 @@ says what works, what is measured and what is missing.
   [filter table](../README.md#modules) names what each one still needs.
 - Several measurements came out negative or mixed, and they are published as
   they are. Debanding at the default settings loses to the plain encode through
-  NVENC at the measured rates. See
+  NVENC at the measured rates, in a test on one short synthetic clip. See
   [benchmark results](development/bench-results.md).
 - NVENC motion hints work but brought no speed gain in the benchmark.
 

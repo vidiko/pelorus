@@ -62,6 +62,7 @@ docs-check:
 	python3 -I scripts/docs/render-counts.py --self-test
 	python3 -I scripts/docs/render-counts.py
 	python3 -I scripts/docs/site_hook.py --self-test
+	python3 -I scripts/docs/page_shape_hook.py --self-test
 	bash scripts/release/write-patch-notice.sh --self-test
 	python3 -I scripts/adr/check-status.py --self-test
 	python3 -I scripts/adr/check-status.py
@@ -105,6 +106,11 @@ docs-site:
 	python3 -m venv --clear "$(DOCS_VENV)"
 	"$(DOCS_VENV)/bin/pip" install --quiet --disable-pip-version-check --require-hashes -r .config/docs/requirements.txt
 	"$(DOCS_VENV)/bin/mkdocs" build --strict
+
+.PHONY: docs-layout
+docs-layout:
+	npm ci --prefix scripts/docs/layout --ignore-scripts --no-audit --no-fund
+	CHROME="$$(command -v google-chrome-stable || command -v google-chrome || command -v chromium)" && export CHROME && node scripts/docs/layout/check.mjs
 
 python-lint:
 	@bash scripts/check-python-lint.sh --ensure "$(PYTHON_LINT_ENV)" >/dev/null

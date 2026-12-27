@@ -68,8 +68,9 @@ export LD_LIBRARY_PATH="$PWD/../pelorus-ffmpeg/lib"
   -c:v hevc_vulkan -pix_fmt vulkan -qp 28 out.mkv
 ```
 
-This needs Vulkan Video decode for your input and HEVC encode. Every other
-encoder takes the frames in its own way:
+This needs Vulkan Video decode for your input and HEVC encode. For AV1, write
+`av1_vulkan` instead; the filters are the same. Every other encoder takes the
+frames in its own way:
 
 | Encoder | How the frames get there | Recipe |
 | --- | --- | --- |

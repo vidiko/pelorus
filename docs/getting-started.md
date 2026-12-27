@@ -8,11 +8,20 @@ the filters. One script builds it. It leaves your system FFmpeg alone.
 
 - Linux with a Vulkan driver for your GPU. For Windows, see the
   [Windows zip](usage/tester.md#windows-zip-x64).
-- Git, a C compiler, Meson, Ninja, Python 3, pkg-config, and `glslc` with the
-  Vulkan headers and loader. [Build](development/build.md) has the details.
-- `cosign`, and the GitHub CLI signed in with `gh auth login`. The script
+- Git, a C compiler, `make`, Meson, Ninja, Python 3, pkg-config, and `nasm` on an x86
+  computer. [Build](development/build.md) has the details.
+- The Vulkan headers and loader, and two shader compilers: `glslc` and
+  `glslangValidator`.
+- `curl`, `cosign`, and the GitHub CLI signed in with `gh auth login`. The script
   verifies the signatures of the shared FFmpeg fixes before it applies them, and
   stops if it cannot.
+- The development packages of the encoders you want to use: `ffnvcodec`
+  (nv-codec-headers) for NVENC, `libva` and `libdrm` for VAAPI, those two and
+  oneVPL (`vpl`) for QSV, `aom` for libaom, `SvtAv1Enc` for SVT-AV1. The script
+  leaves out an encoder whose package it does not find. Vulkan Video needs none.
+- For the tests that run after the build: `clang-tidy` and the development
+  packages of oneVPL (`vpl`) and dav1d. Without them you have to accept the
+  skipped tests, as described below.
 
 ## Build FFmpeg with the filters
 
@@ -28,10 +37,18 @@ The script builds `libpelorus`, applies both patch series to the pinned FFmpeg
 commit in a separate worktree, links FFmpeg and tests the result. `KEEP_DIR`
 must not exist yet; it receives the finished `ffmpeg` and its library.
 
-Some tests need particular hardware. A test that cannot run prints `SKIP`, and
-the script then stops. The comment at the top of
-[the script](../ffmpeg-patches/test/build-and-run.sh) names the variable that
-accepts each skip on a machine without the device.
+Some tests need a certain device or program. A test that cannot run prints
+`SKIP:` and its reason, and the script then stops with an error that names a
+variable. To accept that skip, set the variable to a part of the reason and start
+the script again. Leave out paths: they change with every run. Without dav1d, for
+example:
+
+```bash
+export GRAIN_SCORE_AV1_SMOKE_SKIP="no libdav1d decoder"
+```
+
+The comment at the top of
+[the script](../ffmpeg-patches/test/build-and-run.sh) has an example for each test.
 
 Check that the filters are there:
 
@@ -48,7 +65,7 @@ This decodes, debands and encodes on one GPU with Vulkan Video:
 ../pelorus-ffmpeg/ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk \
   -hwaccel vulkan -hwaccel_device vk \
   -hwaccel_output_format vulkan -i input.mkv \
-  -vf "pelorus_deband_vulkan=range=15:dither=bluenoise:dynamic=1" \
+  -vf "pelorus_deband_vulkan=range=15:thry=0.012" \
   -c:v hevc_vulkan -pix_fmt vulkan -qp 28 out.mkv
 ```
 
