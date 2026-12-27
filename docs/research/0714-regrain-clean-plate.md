@@ -7,7 +7,7 @@
 
 **Scope:** a survey of known methods with their licences, a check of six methods, plus the grain left in place and a planted failure for comparison, on synthetic grain with known values, and a calculation of how much grain the averaging in `pelorus_denoise_vulkan` leaves. No Pelorus filter was run, and no GPU, encoder or real film grain was measured.
 
-Script and output (local, not committed): `.workingdir/evidence/regrain-20261226/` (`sim4.py`, `out4.txt`, `denoise-floor.py`, `denoise-floor.txt`, `denoise-remedies.py`, `denoise-remedies.txt`, `two-pass.py`, `two-pass.txt`, `total-rest.py`, `total-rest.txt`).
+Script and output (local, not committed): `.workingdir/evidence/regrain-20261226/` (`sim4.py`, `out4.txt`, `denoise-floor.py`, `denoise-floor.txt`, `denoise-remedies.py`, `denoise-remedies.txt`, `two-pass.py`, `two-pass.txt`, `total-rest.py`, `total-rest.txt`, `total-region.py`, `total-region.txt`).
 
 ## Verdict
 
@@ -63,7 +63,8 @@ The check is kinder than the filter's task in these points:
 - It fits the strength curve against the true brightness, not against the imperfect clean plate.
 - It fits over the whole picture, the changed region included.
 - The picture stands still and has no texture, so the measured grain contains no picture detail.
-- The edited region is made from the perfect picture, so no old grain is left under the new grain.
+
+One more difference can work either way. The edited region is made from the perfect picture, as if everything in it had been painted new, so no old grain is left under the new grain. In this model, old grain would add strength at the low frequencies: about 0.1 % with 5 % left, 0.6 % with 10 % and 9 % with 30 %. What it does after a real average over frames is calculated [below](#why-todays-filter-misses-the-target).
 
 The methods:
 
@@ -146,13 +147,14 @@ FFmpeg 9.0.2 has the parts it needs: `framesync.h` lines up several inputs, and 
 1. **Measure.** One pass sums the squared grain and counts the pixels, per brightness step and channel, outside the changed area. The square root of sum divided by count is the strength of that step, with the mean of the grain taken as zero. Steps with no or few pixels take the value of their neighbours. The curve is smoothed over the frames of a shot.
 2. **Decide per pixel.** With a mask, the mask decides. Without one, a pixel is changed when the edited shot and the clean plate differ in any channel.
 3. **Unchanged:** copy the plate.
-4. **Changed:** read the plate's grain at the offset of the cell, for all channels at the same place. Divide by the strength at the source and multiply by the strength at the edited brightness. Where cells overlap, blend them with weights whose squares add up to one. This keeps the strength only for uncorrelated samples: with a correlation of ρ between the two samples, equal weights change the strength by the factor √(1 + ρ), so two cells that read the same place make the grain 41 % too strong. Overlapping cells therefore need offsets that differ by more than the distance over which the grain is correlated. The offsets are drawn again until they do. Add the result to the edited picture. Source cells stay out of the changed area.
+4. **Changed:** read the plate's grain at the offset of the cell, for all channels at the same place. Divide by the strength at the source and multiply by the strength at the edited brightness. Where cells overlap, blend them with weights whose squares add up to one. This keeps the strength only for uncorrelated samples: with a correlation of ρ between the two samples, equal weights change the strength by the factor √(1 + ρ), so two cells that read the same place make the grain up to 41 % too strong. Where four cells meet, it can be up to twice as strong. The offsets of every two cells that overlap, diagonal neighbours included, therefore have to differ by more than the distance over which the grain is correlated. They are drawn again until they do. Add the result to the edited picture. Source cells stay out of the changed area.
 5. **Time.** Cell offsets are fixed for a shot. The source grain changes with each frame, so the new grain does too. A frame that is repeated in the plate gets the same grain again.
 
 Still open, to be measured with the first code:
 
 - whether fixed cell borders become visible over time
 - what to do when the changed area leaves too few source cells, or too few with offsets far enough apart
+- what to do with old grain that is still in the edited shot: it adds to the new grain, in strength and in the link between frames
 - the distance over which real grain is correlated, which sets how far apart the offsets have to be
 - picture detail that the denoiser took out of the clean plate: it sits in plate minus clean plate, so a cell would carry it into the changed area
 - subsampled chroma, where the grain of a chroma sample covers more than one luma pixel
@@ -162,7 +164,7 @@ Still open, to be measured with the first code:
 The defaults of `pelorus_denoise_vulkan` are made for encoding ([options](../metrics/denoise.md#options)): `strength=0.30` and `strengthc=0.20` keep most of the grain. For a clean plate, the strength has to be 1 and the thresholds have to follow the noise of the shot. That alone is not enough, as the next section shows.
 
 - **Measure:** noise strength per brightness step for all channels, from flat areas, once per shot. Shot borders come from the scene-cut detection.
-- **Set:** `sigma`, `sigmac`, `sigmat` and `tcut` as multiples of that noise, `blend` and `tdecay` so that all frames count fully, and `prev` and `patch` for as many samples as possible. `lookahead` stays 0 unless a measurement shows that neighbouring frames still keep their limit; the calculation [below](#limits-of-this-digest) says they do not. One sweep on known grain finds the values.
+- **Set:** `sigma`, `sigmac`, `sigmat` and `tcut` as multiples of that noise, `blend` and `tdecay` so that all frames count fully, and `prev` and `patch` for as many samples as possible. `lookahead` has no clear answer yet: by the calculation [below](#why-todays-filter-misses-the-target) it helps in some cases and hurts in others. One sweep on known grain finds the values.
 - **Motion:** `pelorus_mc_vulkan` in front and `mc=1`, so that more frames can be averaged.
 - **Texture protection:** `protect=0`. It is on by default. It lowers the strength where the standard deviation of a 3×3 window is above `sigma`, down to nothing at three times `sigma`, so strong grain would stay in the clean plate. For the colour channels, `sigmac` takes the place of `sigma`.
 - **Target:** at every frequency `f`, at most `0.05 · exp(−(f / 0.10)²)` of the grain's amplitude is left. This curve met the limits at both grain sizes. With a cutoff of 0.20, coarse grain misses the strength limit. The curve covers only the grain of the current frame; what stays from the other frames is reported next to it.
@@ -190,15 +192,30 @@ At the low frequencies one pass misses the target by a factor of three or more. 
 
 Which one to take is open, and the preset may need a combination: more frames or passes for the low frequencies, blur for the higher ones. Feeding the filtered frame back does not help by itself. The current frame keeps its weight of 1/5, so the same share stays; only the grain of the other frames gets weaker.
 
-These shares count only the current frame's own grain. The clean plate also keeps some grain of the other frames in the average, so it is less clean than the share suggests. The edited picture starts from the clean plate, so this old grain also lies under the new grain. The next table gives all of it together, and the strength of the difference between plate and clean plate, from which the new grain would take its strength. Both are relative to the original grain, for a still picture with independent grain in each frame and without `lookahead`:
+These shares count only the current frame's own grain. The clean plate also keeps some grain of the other frames in the average, so it is less clean than the share suggests:
 
-| Change | Own grain left | All grain left | Strength of the difference |
-| --- | --- | --- | --- |
-| One pass, `blend=1` | 20 % | 45 % | 89 % |
-| Two passes, `blend=1` | 4 % | 37 % | 103 % |
-| Average over 20 frames | 5 % | 22 % | 97 % |
+| Change | Own grain left | All grain left |
+| --- | --- | --- |
+| One pass, `blend=1` | 20 % | 45 % |
+| Two passes, `blend=1` | 4 % | 37 % |
+| Average over 20 frames | 5 % | 22 % |
 
-One pass would make the new grain about 11 % too weak, more than the limit of 5 %. The other two stay inside that limit.
+What that means for the changed region depends on the edit:
+
+- **Painted new:** the region holds no old grain, only the new grain. Its strength is that of the difference between plate and clean plate.
+- **Clean plate kept,** for example with only its colour changed: the old grain is still there, and the new grain comes on top.
+
+The next table gives the strength relative to the original grain, and the correlation between neighbouring frames, for both kinds of region. It is calculated for a still picture with independent grain in each frame, `blend=1`, and new grain read from a distant place. The limits are 95 to 105 % and ±0.05. Values outside them are bold:
+
+| Change | Painted new: strength | Painted new: frames | Clean plate kept: strength | Clean plate kept: frames |
+| --- | --- | --- | --- | --- |
+| One pass | **89 %** | −0.050 | 100 % | **+0.120** |
+| One pass, `lookahead=1` | **91 %** | **−0.233** | 100 % | **−0.056** |
+| Two passes | 103 % | +0.045 | **109 %** | **+0.148** |
+| Two passes, `lookahead=1` | 97 % | **−0.062** | 103 % | +0.047 |
+| Average over 20 frames | 97 % | −0.003 | 100 % | +0.045 |
+
+Only the average over 20 frames stays inside both limits in both kinds of region, and with old grain it does so narrowly. One pass fails in both. Two passes without `lookahead` fail where the clean plate is kept, and with `lookahead` they fail where the region is painted new. So a preset has to be tested on both kinds of region. This table does not cover the spectrum.
 
 The filter has never been measured as a clean-plate tool.
 
@@ -222,7 +239,7 @@ Steps 1, 2 and 4 are one pull request each. Step 3 starts with a decision on how
 
 - The grain was synthetic, Gaussian and the same in every frame except for its seed. Real film grain has clumps and may depend on the picture.
 - The remaining grain in the clean plate was modelled as a low-pass share, not made by a denoiser. It is not rounded; a clean plate stored in whole code values loses a rest that is smaller than half a value.
-- Grain of neighbouring frames in the clean plate was not modelled. An average over several frames leaves some there, and the difference to the plate then links the frames. By calculation, an average of a frame with the four before it gives a correlation of −0.05 between neighbouring frames, right at the limit. With one later frame added (`lookahead=1`) it is −0.23, far above the limit of 0.05. Two passes give +0.045 without `lookahead`, just inside the limit, and −0.06 with it, outside. The effect on the strength is in the [table above](#why-todays-filter-misses-the-target).
+- The simulation behind the results tables has no grain of neighbouring frames in the clean plate and no old grain in the changed region. An average over several frames leaves both, which changes the strength and links the frames. That was calculated only for plain averages on a still picture, in the [table above](#why-todays-filter-misses-the-target).
 - The scores do not say how visible a difference is.
 - No commercial denoiser was tested, so this digest makes no statement about one.
 - Patents were not reviewed; that is [#174](https://github.com/vidiko/pelorus/issues/174).
