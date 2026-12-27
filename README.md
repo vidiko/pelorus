@@ -32,9 +32,9 @@ python3 scripts/run-meson-test.py -C build --suite=fast
 
 The last lines count the tests that passed. `Fail: 0` and no timeouts mean that
 all is well. On a slow or busy machine, add `-t 3` to give each test more time.
-Some tests need extra tools; without them they are counted as skipped. The script
-runs `meson test` without the passwords and tokens set in your shell, because
-Meson would write them to its logs.
+Some tests need extra tools; without them they are counted as skipped. Meson writes
+your shell's variables to its logs. The script first drops those whose names look like
+credentials, such as `GH_TOKEN`; unset any others yourself, such as `MYSQL_PWD`.
 
 ## Use the filters
 
@@ -160,14 +160,14 @@ make verify-all
 Questions and bugs: [open an issue](https://github.com/vidiko/pelorus/issues) or
 ask on [Discord](https://discord.gg/xrNmh56vb7). If Pelorus is useful to you, you
 can support it through [GitHub Sponsors](https://github.com/sponsors/lusoris) or
-[Ko-fi](https://ko-fi.com/lusoris).
+[Ko-fi](https://ko-fi.com/lusoris). Report security bugs [in private](SECURITY.md).
 
 ## Roadmap and releases
 
 Pre-1.0 (`v0.4.0`). That is the version in the build files on `master`; the
 latest release is v0.4.2. A release holds the signed patch stack, not a prebuilt
-FFmpeg. Options and the C API may change before 1.0 ([tunable options](docs/api/control-plane.md)
-only in step with VMAFx); the side-data format only ever gains fields and sections.
+FFmpeg. Options and the C API may change before 1.0 ([tunable options](docs/api/control-plane.md):
+breaking changes only together with VMAFx); side data only ever gains fields and sections.
 
 - [Roadmap](docs/roadmap.md): the next milestone is 0.5, zero-copy and live
   integration.
@@ -182,7 +182,7 @@ FFmpeg's terms:
 
 | Code | Licence | Text |
 | --- | --- | --- |
-| `libpelorus`, tools, scripts, docs, build and CI | EUPL-1.2 | [`LICENSE`](LICENSE) |
+| `libpelorus`, tools, scripts, docs (not the bundled fonts), build and CI | EUPL-1.2 | [`LICENSE`](LICENSE) |
 | Filters, bitstream filter, headers and shaders added to FFmpeg (`ffmpeg-patches/files/`), and the patches | LGPL-2.1-or-later | [`LICENSES/LGPL-2.1-or-later.txt`](LICENSES/LGPL-2.1-or-later.txt) |
 | Vendored superpowers skills and Praetor's interfig figure engine | MIT | [`LICENSES/MIT.txt`](LICENSES/MIT.txt) |
 
