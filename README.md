@@ -69,8 +69,9 @@ export LD_LIBRARY_PATH="$PWD/../pelorus-ffmpeg/lib"
 ```
 
 This needs Vulkan Video decode for your input and HEVC encode. For AV1, write
-`av1_vulkan` instead; the filters are the same. Every other encoder takes the
-frames in its own way:
+`av1_vulkan` instead, but play the result: on an RTX 4090 with driver 615.71.09
+it made files that [did not fully decode](docs/usage/ffmpeg.md#cross-vendor-via-vulkan-adr-0114-tier-2).
+Every other encoder takes the frames in its own way:
 
 | Encoder | How the frames get there | Recipe |
 | --- | --- | --- |
@@ -80,8 +81,8 @@ frames in its own way:
 | libaom, SVT-AV1, x265 | through system memory, which these encoders read | [Software encoders](docs/usage/ffmpeg.md#software-encoders-hwdownload-is-inherent) |
 | AMF | no path from Vulkan in FFmpeg n9.0.2 | [AMF](docs/usage/ffmpeg.md#amf-and-windows) |
 
-No time to build? The [tester images](docs/usage/tester.md#tester-images) run in a
-container.
+The [tester images](docs/usage/tester.md#tester-images) check in a container what
+works on your GPU, and write a report. They do not convert your videos.
 
 ## Architecture
 
@@ -130,7 +131,7 @@ recommended order. "Stance" says how far a filter is proven.
 The stack is 23 patches against FFmpeg n9.0.2, on top of the
 [shared FFmpeg fixes](docs/development/build.md#the-shared-ffmpeg-fix-series-comes-first).
 
-### Core library
+### Core library in `libpelorus/`
 
 | Module | Purpose | Key dep |
 |---|---|---|
