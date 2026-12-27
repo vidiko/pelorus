@@ -451,7 +451,8 @@ static HostPathBench make_host_bench(const int32_t *mvx, const int32_t *mvy, flo
 
 /* Fast-suite regression threshold: asserts linear scaling of the host path
  * between 1080p and 2160p bsize=8 grids (ratio <= 8 for a 4x grid) and an
- * absolute 100 ms ceiling at 2160p to prevent regression to O(n^2) (BUG-014). */
+ * absolute 100 ms ceiling at 2160p, both on the benchmark clock (bench_now), to
+ * prevent regression to O(n^2) (BUG-014). */
 static void test_host_path_linear(TestCtx *t)
 {
     enum { N1 = 32400, N2 = 129600 };

@@ -317,8 +317,9 @@ two values are two benchmark sessions on a shared host:
 Almost all of the old cost was host-side: the O(n²) p95 scan and element-wise
 reads of the mapped GPU buffers. The fast suite test `mc-stats` asserts linear
 scaling of the host path between the 1080p and 2160p `bsize=8` grids (ratio
-$\le 8$ for a 4× grid) and an absolute 100 ms ceiling at 2160p. It also proves
-the detector on the old quadratic scan each run.
+$\le 8$ for a 4× grid) and an absolute 100 ms ceiling at 2160p. On Linux and macOS
+it counts the CPU time of its own thread, on Windows elapsed time. It also
+proves the detector on the old quadratic scan each run.
 
 The mapped-read half is held by the fast test `vulkan-buffer-domain`, which
 requires bulk copy-out before element-wise host reads
