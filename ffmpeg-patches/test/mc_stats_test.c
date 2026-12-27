@@ -19,8 +19,8 @@
  * libavutil clip macros spelled out.
  */
 
-/* clock_gettime(CLOCK_MONOTONIC) is POSIX, not C11; Windows uses
- * QueryPerformanceCounter instead (see mono_now). */
+/* clock_gettime(CLOCK_THREAD_CPUTIME_ID) is POSIX, not C11; Windows uses
+ * QueryPerformanceCounter instead (see bench_now). */
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -341,9 +341,12 @@ static void test_bsize_log2_unnamed(TestCtx *t)
 
 typedef void (*bench_fn)(void *userdata);
 
-/* Reads a monotonic clock in seconds. Returns 0 when the clock cannot be read,
- * so a timing never rests on a failed read or on a wall clock that NTP steps. */
-static int mono_now(double *out)
+/* Reads the benchmark clock in seconds. POSIX: CPU time of this thread, so time
+ * spent waiting for a busy core does not count and cannot bend a scaling ratio.
+ * Windows: elapsed time, because GetThreadTimes moves on in scheduler ticks,
+ * which are longer than one 2 ms sample. Returns 0 when the clock cannot be read,
+ * so a timing never rests on a failed read. */
+static int bench_now(double *out)
 {
 #ifdef _WIN32
     LARGE_INTEGER freq;
@@ -356,7 +359,7 @@ static int mono_now(double *out)
 #else
     struct timespec ts;
 
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) {
         return 0;
     }
     *out = (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
@@ -364,9 +367,9 @@ static int mono_now(double *out)
     return 1;
 }
 
-/* Timing helper: measures the minimum elapsed time per call over R samples
- * on the monotonic clock (mono_now). Each sample loops fn() until at
- * least 2 ms has elapsed, then divides elapsed time by call count. Loops are
+/* Timing helper: measures the minimum time per call over R samples on the
+ * benchmark clock (bench_now). Each sample loops fn() until at least 2 ms
+ * have passed on it, then divides that time by the call count. Loops are
  * bounded by BENCH_MAX_CALLS per sample and BENCH_R_SAMPLES to satisfy HISS-02.
  * Taking the minimum over samples filters out latency spikes on shared runners.
  * Returns -1.0 when the clock cannot be read. */
@@ -383,13 +386,13 @@ static double measure_min_seconds(bench_fn fn, void *userdata)
         int calls = 0;
         double elapsed;
 
-        if (!mono_now(&t0)) {
+        if (!bench_now(&t0)) {
             return -1.0;
         }
         do {
             fn(userdata);
             calls++;
-            if (!mono_now(&t1)) {
+            if (!bench_now(&t1)) {
                 return -1.0;
             }
             elapsed = t1 - t0;
@@ -488,7 +491,7 @@ static void test_host_path_linear(TestCtx *t)
     (void)printf("host path: t(32400)=%.3f ms, t(129600)=%.3f ms, ratio=%.2f\n", t_n1 * 1000.0,
                  t_n2 * 1000.0, ratio);
 
-    CHECK(t_n1 > 0.0 && t_n2 > 0.0); /* -1.0 = monotonic clock unreadable */
+    CHECK(t_n1 > 0.0 && t_n2 > 0.0); /* -1.0 = benchmark clock unreadable */
     CHECK(ratio <= 8.0);
     CHECK(t_n2 <= 0.100);
 
@@ -563,7 +566,7 @@ static void test_quadratic_detector(TestCtx *t)
                       "(ratio=%.2f < %.1f)\n",
                       ratio, proof_floor);
     }
-    CHECK(t_m1 > 0.0 && t_m2 > 0.0); /* -1.0 = monotonic clock unreadable */
+    CHECK(t_m1 > 0.0 && t_m2 > 0.0); /* -1.0 = benchmark clock unreadable */
     CHECK(ratio >= proof_floor);
 
     free(v1);
