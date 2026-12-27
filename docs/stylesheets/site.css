@@ -70,8 +70,8 @@
   --md-text-font: "Inter";
   --md-code-font: "JetBrains Mono";
 
-  /* Prose measure: 33 em of Inter holds a median of about 65 characters. */
-  --vx-measure: 33em;
+  /* Use more of the article column while bounding lines on wide displays. */
+  --vx-measure: 39em;
 
   /* Spacing scale (rem; 1 rem is 20 px at the default width). */
   --vx-space-1: 0.2rem;
@@ -470,6 +470,16 @@ body {
 }
 
 /* ------------------------------------------------------- prose measure */
+
+.md-sidebar--secondary .md-nav__link .md-ellipsis {
+  text-wrap: balance;
+}
+
+.md-typeset p,
+.md-typeset li,
+.md-typeset td {
+  text-wrap: pretty;
+}
 
 /* Text blocks keep to the measure; tables, code blocks and figures use the
  * whole column. A list item that holds a code block or a table gives up the

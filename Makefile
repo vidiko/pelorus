@@ -107,6 +107,11 @@ docs-site:
 	"$(DOCS_VENV)/bin/pip" install --quiet --disable-pip-version-check --require-hashes -r .config/docs/requirements.txt
 	"$(DOCS_VENV)/bin/mkdocs" build --strict
 
+.PHONY: docs-layout
+docs-layout:
+	npm ci --prefix scripts/docs/layout --ignore-scripts --no-audit --no-fund
+	CHROME="$$(command -v google-chrome-stable || command -v google-chrome || command -v chromium)" && export CHROME && node scripts/docs/layout/check.mjs
+
 python-lint:
 	@bash scripts/check-python-lint.sh --ensure "$(PYTHON_LINT_ENV)" >/dev/null
 	PYTHON_LINT_ENV="$(PYTHON_LINT_ENV)" bash scripts/check-python-lint.sh --self-test
