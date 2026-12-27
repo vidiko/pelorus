@@ -1,1 +1,0 @@
-- The fast-suite test `mc-stats` could fail on a busy machine although the code was unchanged, because it timed the host path with elapsed time. On Linux and macOS it now reads the CPU time of its own thread, so waiting for a core no longer counts; the limits are the same, and a quadratic host path still fails. Windows keeps elapsed time.
