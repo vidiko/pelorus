@@ -1,4 +1,4 @@
-# Praetor bootstrap v1; selected source digest sha256:d8598d9d0a688cf8bbb9b28f5b8dfbd229c5fefc5e38bdcaa7dee3e3f61be5ae
+# Praetor bootstrap v1; selected source digest sha256:d6eb5a01abfa030dce2af6c7ed54bfa8d15057f4f7c41844a3d102d08a185810
 FROM docker.io/library/golang@sha256:eb61c3873c97416fff0116553fff65d67a3549f72e11d9758849a689cdd8b523 AS praetor_build
 WORKDIR /praetor-source
 COPY ["praetor-source.000.b64", "/tmp/praetor-source/000.b64"]
@@ -11,7 +11,7 @@ COPY ["praetor-source.006.b64", "/tmp/praetor-source/006.b64"]
 COPY ["praetor-source.007.b64", "/tmp/praetor-source/007.b64"]
 COPY ["praetor-source.008.b64", "/tmp/praetor-source/008.b64"]
 RUN cat /tmp/praetor-source/*.b64 > /tmp/praetor-source.b64 && base64 -d /tmp/praetor-source.b64 > /tmp/praetor-source.tar.gz
-RUN echo 'b1b1b969c06b857e2d0542910467c1b514c036306648f5b0b9dc3095c67abb2b  /tmp/praetor-source.tar.gz' > /tmp/praetor-source.sha256 && sha256sum -c /tmp/praetor-source.sha256 && tar -xzf /tmp/praetor-source.tar.gz -C /praetor-source
+RUN echo '8d1c7c6d8ce89dd5b3f275ef0af7e291144a76537239ffaf56776ccf099d2fec  /tmp/praetor-source.tar.gz' > /tmp/praetor-source.sha256 && sha256sum -c /tmp/praetor-source.sha256 && tar -xzf /tmp/praetor-source.tar.gz -C /praetor-source
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org
 RUN sha256sum go.mod go.sum > /tmp/praetor-modules.sha256 && /usr/local/go/bin/go mod download && /usr/local/go/bin/go mod verify && sha256sum -c /tmp/praetor-modules.sha256
 RUN /usr/local/go/bin/go build -mod=readonly -trimpath -buildvcs=false -o /out/praetorctl ./cmd/standardsctl

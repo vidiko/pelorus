@@ -19,10 +19,10 @@
         "state": "source-bundle",
         "builderImage": "docker.io/library/golang@sha256:eb61c3873c97416fff0116553fff65d67a3549f72e11d9758849a689cdd8b523",
         "baseImage": "ghcr.io/vmafx/pelorus-dev@sha256:92599aa475c90ef9609d28979f6ee56d85fd995f52ca0af94c27dd4205040498",
-        "sourceSHA256": "sha256:d8598d9d0a688cf8bbb9b28f5b8dfbd229c5fefc5e38bdcaa7dee3e3f61be5ae",
-        "archiveSHA256": "sha256:b1b1b969c06b857e2d0542910467c1b514c036306648f5b0b9dc3095c67abb2b",
+        "sourceSHA256": "sha256:d6eb5a01abfa030dce2af6c7ed54bfa8d15057f4f7c41844a3d102d08a185810",
+        "archiveSHA256": "sha256:8d1c7c6d8ce89dd5b3f275ef0af7e291144a76537239ffaf56776ccf099d2fec",
         "archiveParts": 9,
-        "dockerfileSHA256": "sha256:6c7c08d7d52ca997854b4e9b79ed3bca3276f18d158a98d2dcbcec912c6cd462"
+        "dockerfileSHA256": "sha256:147061e2978c8cb40a9b5af331fe4bff7689ca6ef9fdbee5f6b6238352df1c88"
       }
     },
     "vscode": {

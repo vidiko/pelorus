@@ -17,3 +17,4 @@ reviews:
         request head as evidence for its own steps only; a skipped step is
         no evidence. AGENTS.md and CLAUDE.md turn-end rules bind coding
         agents working in this repository, not the CodeRabbit reviewer.
+  high_level_summary_in_walkthrough: true
