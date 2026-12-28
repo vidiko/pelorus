@@ -401,6 +401,24 @@ def goes_on(lines: list[str], idx: int, key_indent: int) -> bool:
     return len(following) - len(following.lstrip(" ")) > key_indent
 
 
+def join_open_expressions(
+    block: list[tuple[int, str]], joiner: str
+) -> list[tuple[int, str]]:
+    """Join block lines while a `${{` is open; a joined line keeps its first number."""
+    joined: list[tuple[int, str]] = []
+    is_open = False
+    for lineno, text in block:
+        if not is_open:
+            joined.append((lineno, text))
+        else:
+            first, before = joined[-1]
+            joined[-1] = (first, before + joiner + text)
+            if "}}" not in text:
+                continue
+        is_open = "${{" in joined[-1][1] and split_expressions(joined[-1][1]) is None
+    return joined
+
+
 def consume_value_lines(
     lines: list[str],
     idx: int,
@@ -422,13 +440,13 @@ def consume_value_lines(
             return "", next_idx, [], [err]
         refs: list[OutputRef] = []
         errors: list[str] = []
-        for sub_ln, sub_text in block:
+        joiner = " " if val.startswith(">") else "\n"
+        for sub_ln, sub_text in join_open_expressions(block, joiner):
             found, errs = line_output_refs(
                 sub_text, sub_ln, display, step_index, bare_expr=is_if
             )
             refs.extend(found)
             errors.extend(errs)
-        joiner = " " if val.startswith(">") else "\n"
         return joiner.join(t for _, t in block), next_idx, refs, errors
     text = unquote_scalar(val)
     refs, errors = line_output_refs(text, lineno, display, step_index, bare_expr=is_if)
@@ -2370,6 +2388,36 @@ YAML_CASES: tuple[tuple[str, str, str | None], ...] = (
         "name_in_quoted_text",
         "    steps:\n      - run: a ${{ 'steps.no.outputs.v' }}\n",
         None,
+    ),
+    (
+        "folded_expression",
+        "    steps:\n      - env:\n          A: >-\n            ${{ github.sha ||\n"
+        "            github.run_id }}\n        run: a\n",
+        None,
+    ),
+    (
+        "folded_expression_reads_step",
+        "    steps:\n      - env:\n          A: >-\n            ${{ github.sha ||\n"
+        "            steps.no.outputs.v }}\n        run: a\n",
+        NO_STEP,
+    ),
+    (
+        "literal_expression_reads_step",
+        "    steps:\n      - run: |\n          a ${{ github.sha ||\n"
+        "          steps.no.outputs.v }}\n",
+        NO_STEP,
+    ),
+    (
+        "folded_expression_then_step",
+        "    steps:\n      - run: |\n          a ${{ github.sha ||\n"
+        "          github.run_id }}\n          b ${{ steps.no.outputs.v }}\n",
+        f":10: {NO_STEP}",
+    ),
+    (
+        "folded_expression_never_closed",
+        "    steps:\n      - run: |\n          a ${{ github.sha ||\n"
+        "          github.run_id\n",
+        ":8: unclosed",
     ),
     (
         "unclosed_expression",
