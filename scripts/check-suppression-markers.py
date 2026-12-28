@@ -79,8 +79,9 @@ JS_MARKER = re.compile(r"//[ \t]*(nosemgrep:[^\r\n]*)")
 # The reason separator of the engine-owned JavaScript files is a double hyphen.
 JS_REASON = re.compile(r"([ \t])--([ \t]+\S)")
 JS_COMMENT_START = ("//", "/*")
-# Semgrep honours a bare marker word anywhere on the line, prose included.
-JS_WORD = re.compile(r"\bnos(?:emgrep|em)\b", re.IGNORECASE)
+# Semgrep honours a bare marker word anywhere on the line, prose included, and
+# also with a suffix ("nosemgrep_reason", "nosemantics"): no trailing boundary.
+JS_WORD = re.compile(r"\bnosem", re.IGNORECASE)
 LOCAL_RULE_ID = re.compile(r"^\s*-\s*id:\s*([A-Za-z0-9_.-]+)\s*$", re.MULTILINE)
 # A registry id has the form <language>.<category>...<rule>: at least two dots.
 REGISTRY_MIN_DOTS = 2
