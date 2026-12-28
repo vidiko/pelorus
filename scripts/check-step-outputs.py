@@ -262,20 +262,23 @@ def line_output_refs(
     reading_step_index: int | None,
     *,
     bare_expr: bool = False,
+    in_block: bool = False,
 ) -> tuple[list[OutputRef], list[str]]:
     """Scan `${{ ... }}` spans (or an entire `if:` expression) in text from line LINENO.
 
-    A finding names the line on which its own span opens.
+    A finding in a block names the line on which its own span opens. Elsewhere a
+    newline in TEXT is a decoded escape, not a line of the file.
     """
+    newline_lines = 1 if in_block else 0
     refs: list[OutputRef] = []
     errors: list[str] = []
     if "${{" in text:
         spans, rest, open_at = split_expressions(text)
         if open_at >= 0:
-            line = lineno + text.count("\n", 0, open_at)
+            line = lineno + newline_lines * text.count("\n", 0, open_at)
             return [], [f"{display}:{line}: unclosed '${{{{' expression"]
         for start, body in spans:
-            line = lineno + text.count("\n", 0, start)
+            line = lineno + newline_lines * text.count("\n", 0, start)
             found, errs = extract_expr_refs(body, line, display, reading_step_index)
             refs.extend(found)
             errors.extend(errs)
@@ -449,7 +452,12 @@ def consume_value_lines(
         joiner = " " if val.startswith(">") else "\n"
         for sub_ln, sub_text in join_open_expressions(block):
             found, errs = line_output_refs(
-                sub_text, sub_ln, display, step_index, bare_expr=is_if
+                sub_text,
+                sub_ln,
+                display,
+                step_index,
+                bare_expr=is_if,
+                in_block=True,
             )
             refs.extend(found)
             errors.extend(errs)
@@ -2442,6 +2450,16 @@ YAML_CASES: tuple[tuple[str, str, str | None], ...] = (
         "    steps:\n      - run: |\n          a ${{ github.sha ||\n"
         "          github.run_id }} ${{ github.ref\n",
         ":9: unclosed",
+    ),
+    (
+        "escaped_newline_is_not_a_line",
+        '    steps:\n      - run: "a\\n${{ steps.no.outputs.v }}"\n',
+        f":7: {NO_STEP}",
+    ),
+    (
+        "escaped_newline_never_closed",
+        '    steps:\n      - run: "a\\n${{ steps.no.outputs.v"\n',
+        ":7: unclosed",
     ),
     (
         "unclosed_expression",
