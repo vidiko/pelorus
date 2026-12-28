@@ -4,16 +4,22 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 
-const guide = new URL("../../../build-docs/site/usage/ffmpeg/index.html", import.meta.url);
+const site = process.env.PAGES_SITE_URL;
+const guide = site === undefined
+  ? new URL("../../../build-docs/site/usage/ffmpeg/index.html", import.meta.url)
+  : new URL("usage/ffmpeg/", new URL(site.endsWith("/") ? site : site + "/"));
+if (site !== undefined) assert.equal(guide.protocol, "https:");
 
 function measureGuide() {
   const hardware = document.querySelector("#hardware-status-of-the-recipes");
   const article = hardware.closest("article");
   const intro = hardware.nextElementSibling;
   const results = [...article.querySelectorAll("#verified-hardware + ul > li")];
-  const anchor = document.querySelector(
-    '.md-sidebar--secondary a[href="#frames-the-filters-keep--extra_hw_frames"]',
-  );
+  // Instant navigation expands fragment links into absolute URLs.
+  const target = new URL("#frames-the-filters-keep--extra_hw_frames", location.href);
+  const links = document.querySelectorAll(".md-sidebar--secondary a[href]");
+  const anchor = [...links].find((link) => link.href === target.href);
+  if (!anchor) throw new Error("Missing same-page frame option link");
   const option = "-extra_hw_frames";
   const label = anchor.querySelector(".md-ellipsis");
   const node = [...label.childNodes].find((item) => item.textContent.includes(option));
@@ -42,8 +48,12 @@ try {
   for (const width of [320, 390, 1280, 1440, 1584, 1920]) {
     const page = await browser.newPage({ viewport: { width, height: 1010 } });
     try {
-      await page.route(/^https?:/, (route) => route.abort());
-      await page.goto(guide.href, { timeout: 15000 });
+      if (site === undefined) await page.route(/^https?:/, (route) => route.abort());
+      const response = await page.goto(guide.href, { timeout: 30000 });
+      if (site !== undefined) {
+        assert.equal(response?.status(), 200);
+        assert.equal(page.url(), guide.href);
+      }
       await page.evaluate(async () => { await document.fonts.ready; });
       const result = await page.evaluate(measureGuide);
       console.log(width, result);
