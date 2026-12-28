@@ -65,7 +65,7 @@
         "(?m)^[\\t ]*(PRAETOR_COMMIT)[\\t ]*[:=][\\t ]*[\"']?(?<currentDigest>[0-9a-f]{40})[\"']?[\\t ]*(#[^\\r\\n]*)?\\r?$",
         "(?m)^[\\t ]*(PRAETOR_REF)[\\t ]*[:=][\\t ]*[\"']?(?<currentDigest>[0-9a-fA-F]{7,40})[\"']?[\\t ]*(#[^\\r\\n]*)?\\r?$"
       ],
-      "packageNameTemplate": "https://github.com/cordanaLLM/praetor"
+      "packageNameTemplate": "https://github.com/tekmora/praetor"
     }
   ],
   "packageRules": [
@@ -89,6 +89,13 @@
         "zizmor"
       ],
       "groupName": "python lint tools"
+    },
+    {
+      "description": "Documentation site generator (ADR-0267): one pull request bumps the whole hashed lock",
+      "matchFileNames": [
+        ".config/docs/requirements.txt"
+      ],
+      "groupName": "documentation site"
     },
     {
       "description": "praetor-managed files: praetorctl adopt ships their updates and praetorctl audit locks them byte for byte",

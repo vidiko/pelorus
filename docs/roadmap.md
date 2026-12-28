@@ -25,8 +25,8 @@ say which vmafx milestone they serve.
 
 ## Where to start
 
-- **Using Pelorus now**: the latest final release is v0.4.0 with interop
-  ABI 1.5; see the [README](../README.md).
+- **Using Pelorus now**: the latest final release is v0.4.2 with interop
+  ABI 1.5; see [Status](status.md) and [Get started](getting-started.md).
 - **Checking what ships next**: [0.5](#05-zero-copy-and-live-integration)
   is the next milestone.
 - **Contributing**: take an issue from the lowest open milestone, preferring

@@ -14,8 +14,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 _cdr = __import__("importlib").import_module("check-doc-recipes")
 
-split_blocks = _cdr.split_blocks
+doc_lines = _cdr.doc_lines
+fences = _cdr.fences
 parse_block = _cdr.parse_block
+GateError = _cdr.GateError
 strip_comment = _cdr.strip_comment
 is_ffmpeg_start = _cdr.is_ffmpeg_start
 
@@ -131,7 +133,7 @@ def extract_boundary_anchors(text):
     """Return anchor set linked by the Section column in the zero-copy boundary table."""
     anchors = set()
     in_table = False
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if "| Encoder |" in line:
             in_table = True
             continue
@@ -144,9 +146,22 @@ def extract_boundary_anchors(text):
     return anchors
 
 
+def _fence_blocks(path, lines):
+    """The fences of a document as the recipe gate reads them: a dict of
+    {index of the opening line: (index of the first line, index after the last)}
+    and the set of indexes from each opening line to its closing line."""
+    blocks = {start - 1: (start, end) for start, end in fences(path, lines)}
+    inside = {at for start, end in blocks.values() for at in range(start - 1, end + 1)}
+    return blocks, inside
+
+
 def collect_marked_recipes(text):
-    """Return dict of {recipe_id: (marker_line_no, fence_line_no, command_str, nos)}."""
-    lines = text.splitlines()
+    """Return dict of {recipe_id: (marker_line_no, fence_line_no, command_str, nos)}.
+    ``text`` must have passed check_doc, which refuses a marker or fence that could
+    lead to the wrong block. A marker inside a code block has no
+    block of its own behind it and yields nothing."""
+    lines = doc_lines(text)
+    blocks, _ = _fence_blocks(DOC_PATH, lines)
     recipes = {}
     for idx, line in enumerate(lines):
         m = MARKER_RE.match(line.strip())
@@ -159,38 +174,27 @@ def collect_marked_recipes(text):
         k = idx + 1
         while k < len(lines) and not lines[k].strip():
             k += 1
-        if k >= len(lines) or not lines[k].startswith("```"):
+        if k not in blocks:
             continue
-        end = k + 1
-        while end < len(lines) and not lines[end].startswith("```"):
-            end += 1
-        _comments, commands = parse_block(lines, k + 1, end)
+        _comments, commands = parse_block(DOC_PATH, lines, *blocks[k])
         if commands:
             _first_no, cmd, nos = commands[0]
-            # keep the first: check_doc refuses a duplicate id
-            recipes.setdefault(raw_id, (idx + 1, k + 1, cmd, nos))
+            recipes[raw_id] = (idx + 1, k + 1, cmd, nos)
     return recipes
 
 
-def _fence_end(lines, start):
-    """Index of the closing fence line for a fence opened before `start`."""
-    end = start
-    while end < len(lines) and not lines[end].startswith("```"):
-        end += 1
-    return end
-
-
-def _marker_findings(path, lines, i, marker_id, seen_markers, anchor=None):
+def _marker_findings(path, lines, blocks, i, seen_markers, anchor=None):
     """Findings for one recipe-run marker at line index i under section anchor."""
+    marker_id = MARKER_RE.match(lines[i].strip()).group(1)
     findings = []
     k = i + 1
     while k < len(lines) and not lines[k].strip():
         k += 1
-    if k >= len(lines) or not lines[k].startswith("```"):
+    if k not in blocks:
         findings.append(
             (path, i + 1, "recipe-run marker is not followed by a code fence")
         )
-    elif not parse_block(lines, k + 1, _fence_end(lines, k + 1))[1]:
+    elif not parse_block(path, lines, *blocks[k])[1]:
         findings.append(
             (path, i + 1, "recipe-run marker fence contains no ffmpeg command")
         )
@@ -210,51 +214,57 @@ def _marker_findings(path, lines, i, marker_id, seen_markers, anchor=None):
     return findings
 
 
-def _unmarked_fence_finding(path, lines, fence_start, anchor):
+def _unmarked_fence_finding(path, lines, block, anchor):
     """Finding when an ffmpeg fence in a boundary section lacks a marker, else None."""
-    if not parse_block(lines, fence_start + 1, _fence_end(lines, fence_start + 1))[1]:
+    if not parse_block(path, lines, *block)[1]:
         return None
-    prev = fence_start - 1
+    prev = block[0] - 2
     while prev >= 0 and not lines[prev].strip():
         prev -= 1
     if prev >= 0 and MARKER_RE.match(lines[prev].strip()):
         return None
     msg = f"ffmpeg fence in boundary section '{anchor}' has no preceding recipe-run marker"
-    return (path, fence_start + 1, msg)
+    return (path, block[0], msg)
 
 
-def check_doc(path, text):
-    """Static gate for docs/usage/ffmpeg.md: exit 0 clean, 1 findings."""
-    lines = text.splitlines()
+def _doc_findings(path, text):
+    """Findings for the recipe-run markers in ``text``."""
+    lines = doc_lines(text)
+    blocks, inside = _fence_blocks(path, lines)
     findings = []
     boundary_anchors = extract_boundary_anchors(text)
     cur_anchor = None
-    in_fence = False
     seen_markers = set()
     for i, line in enumerate(lines):
-        if line.startswith("## ") and not in_fence:
-            cur_anchor = heading_to_anchor(line[3:].strip())
-            continue
-        m = MARKER_RE.match(line.strip())
-        if m:
-            findings += _marker_findings(
-                path, lines, i, m.group(1), seen_markers, cur_anchor
-            )
-        # Track fence state so a closing fence is never read as an opening one
-        opening = False
-        if line.startswith("```"):
-            in_fence = not in_fence
-            opening = in_fence
-        if opening and cur_anchor in boundary_anchors:
-            finding = _unmarked_fence_finding(path, lines, i, cur_anchor)
+        if i in blocks and cur_anchor in boundary_anchors:
+            finding = _unmarked_fence_finding(path, lines, blocks[i], cur_anchor)
             if finding:
                 findings.append(finding)
+        if i in inside:
+            continue
+        if line.startswith("## "):
+            cur_anchor = heading_to_anchor(line[3:].strip())
+        elif MARKER_RE.match(line.strip()):
+            findings += _marker_findings(
+                path, lines, blocks, i, seen_markers, cur_anchor
+            )
     for spec_id in sorted(SPEC):
         if SPEC[spec_id]["section"] not in boundary_anchors:
             msg = f"SPEC id '{spec_id}' section is not linked by the boundary table"
             findings.append((path, 1, msg))
         if spec_id not in seen_markers:
             findings.append((path, 1, f"SPEC id '{spec_id}' has no marker in doc"))
+    return findings
+
+
+def check_doc(path, text):
+    """Static gate for docs/usage/ffmpeg.md: exit 0 clean, 1 findings, 2 when the
+    text cannot be read as sh reads it."""
+    try:
+        findings = _doc_findings(path, text)
+    except GateError as exc:
+        print(f"doc-recipes-smoke --check-doc: {exc}")
+        return 2
     for p, line_no, msg in findings:
         print(f"{p}:{line_no}: [check-doc] {msg}")
     if findings:

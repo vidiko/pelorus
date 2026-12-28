@@ -151,9 +151,12 @@ row says otherwise:
 The attestation API still serves the attestation by the owner that made it,
 but no longer by repository after the move. The script now looks it up by the
 owner part of `FFMPEG_SERIES_REPO`. The signer workflow, source ref and source
-commit stay pinned, so an attestation that another repository of the same
-owner made is still refused, and `--self-test` still refuses a wrong commit at
-this check.
+commit stay pinned, so an attestation by another signer workflow is still
+refused, and `--self-test` still refuses a wrong commit at this check.
+
+The `v0.2.0` tarball, which the `lts-0.4` branch pins, behaves the same
+(2026-12-24, gh 2.108.0): `--repo` with the old name rc 1 with HTTP 404,
+`--owner` with the old owner rc 0.
 
 The alternative, `--bundle` with the provenance file each release publishes,
 also passes with the same pins. It was not taken because it adds a second

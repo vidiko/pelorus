@@ -1,0 +1,1 @@
+- The interop conformance fixture counts a failed `CHECK` in one function instead of an expanded branch, so no test function in it exceeds a 15-branch limit and VMAFx can lint its mirrored copy without an exception. The checks themselves are unchanged.

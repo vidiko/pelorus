@@ -5,19 +5,18 @@
 #
 # self-repository: zizmor 1.32.0 asks for the `uses: $/...` form, but the
 # pinned actionlint 1.7.12 (ci.yml) refuses it as a malformed reusable
-# workflow call (rhysd/actionlint#711, open on 2026-11-04). Revisit when an
+# workflow call (rhysd/actionlint#711, open on 2026-12-24). Revisit when an
 # actionlint release accepts `$/`; then switch both calls and drop this entry.
 rules:
   self-repository:
     ignore:
-      - release.yml:18
-      - release.yml:29
       # #501: the same actionlint refusal holds for a step `uses: $/...`
       # (tested with 1.7.12: "ref is missing"), so the callers of
       # .github/actions/load-build-config keep `./`.
       - ci.yml
       - codeql.yml
       - devcontainer-image.yml
+      - release.yml
       - release-build.yml
       - reuse.yml
       - standards-gate.yml

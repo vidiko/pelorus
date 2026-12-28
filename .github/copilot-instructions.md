@@ -147,5 +147,5 @@ Canonical cross-tool context. Read scoped `AGENTS.md` before edits. Rationale: `
 
 - Non-trivial PR: ADR, surface docs, changelog fragment, research digest, runnable verification. FFmpeg-impacting PR: rebase note + regenerated stack.
 - New module: scoped `AGENTS.md`; new top-level package: layout row in the reference.
-- Every commit: `.workingdir/STATE.md` log entry; README "Landed so far" row per landed build-order step. Truth: `docs/adr/`, `docs/roadmap.md`, `.workingdir/OPEN.md`.
+- Every commit: `.workingdir/STATE.md` log entry; `docs/development/landed.md` row per landed build-order step. Truth: `docs/adr/`, `docs/roadmap.md`, `.workingdir/OPEN.md`.
 - Unsure: verify `docs/principles.md`, scoped `AGENTS.md`, current source, executable help.

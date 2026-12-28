@@ -115,6 +115,7 @@ before touching that patch, header or smoke.
 17. Mc predictors (ADR-0260): `pelorus_mc_pred.comp.glsl` stays bit-exact with
     `pel_mc_build_predictors()`; `PelorusMcPrefix` handoff offset
     `static_assert` stays valid.
+    `meta=1` (ADR-0262): submit first, wait oldest fence, publish at emit only.
 
 ## Required checks
 

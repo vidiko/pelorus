@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # vf_pelorus_grain_estimate_vulkan
 
-**Stance:** `experimental` — Available to estimate film-grain parameters today; on synthetic AV1 grain its error is within that of noise_model and grav1synth at about 50 times their speed ([bench #203](https://github.com/VMAFx/pelorus/issues/203)); promotion requires pinned-corpus BD-rate evidence on real film grain ([milestone 14](https://github.com/VMAFx/pelorus/milestone/14)).
+**Stance:** `experimental` — Available to estimate film-grain parameters today; on synthetic AV1 grain its error is within that of noise_model and grav1synth at about 50 times their speed ([bench #203](https://github.com/vidiko/pelorus/issues/203)); promotion requires pinned-corpus BD-rate evidence on real film grain ([milestone 14](https://github.com/vidiko/pelorus/milestone/14)).
 
 A film-grain-synthesis (FGS) parameter **estimator**, run as a zero-copy
 pass-through pass in VRAM. It is the dual of the denoise lever

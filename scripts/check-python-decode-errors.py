@@ -35,6 +35,12 @@ import shutil
 import subprocess  # nosec B404 - fixed git argv, no shell, explicit deadline
 import sys
 
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from cli_args import parse_mixed_args  # noqa: E402
+
 DESCRIPTION = "Check that a try block guarding read_text() also catches UnicodeDecodeError."
 
 OS_ERRORS = frozenset({"OSError", "IOError", "FileNotFoundError", "PermissionError"})
@@ -317,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--self-test", action="store_true", help="Run the planted cases")
     parser.add_argument("paths", nargs="*", type=pathlib.Path,
                         help="Python files to check (default: git-tracked *.py)")
-    args = parser.parse_args(argv)
+    args = parse_mixed_args(parser, argv)
     if args.self_test:
         return run_self_test()
     repo_root = pathlib.Path(__file__).resolve().parent.parent

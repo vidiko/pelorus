@@ -18,8 +18,10 @@ A file's own `SPDX-License-Identifier` line, where it has one, says the same.
 | The patches: `ffmpeg-patches/0*.patch` and `ffmpeg-patches/files/*.patch` | LGPL-2.1-or-later | 2000-2026 the FFmpeg developers, 2026 Lusoris |
 | `.claude/skills/superpowers/`, vendored from [obra/superpowers](https://github.com/obra/superpowers) (its `NOTICE.md` is Pelorus's, EUPL-1.2) | MIT ([`LICENSE`](../.claude/skills/superpowers/LICENSE)) | 2025 Jesse Vincent |
 | `tools/figures/third_party/interfig/upstream/`, Praetor's vendored interfig | MIT | 2025 Vectorize AI, Inc. |
-| `tools/figures/dist/`, the figure player (Praetor's loader with interfig and React) | EUPL-1.2 AND MIT ([`THIRD-PARTY-LICENSES.txt`](../tools/figures/dist/THIRD-PARTY-LICENSES.txt)) | Lusoris, Vectorize AI, Meta Platforms |
+| `tools/figures/dist/`, the figure player (Praetor's loader with interfig and React) | EUPL-1.2 AND MIT (texts in its `THIRD-PARTY-LICENSES.txt`) | Lusoris, Vectorize AI, Meta Platforms |
 | `.devcontainer/praetor-source.*.b64`, the Praetor source the dev container builds | EUPL-1.2 AND MIT | Lusoris, Vectorize AI, Meta Platforms |
+| `docs/assets/fonts/inter/`, the Inter subset the documentation site serves (its `vendor.json` is Pelorus's, EUPL-1.2) | OFL-1.1 ([`LICENSE.txt`](assets/fonts/inter/LICENSE.txt)) | 2016 The Inter Project Authors |
+| `docs/assets/fonts/jetbrains-mono/`, the JetBrains Mono subset the documentation site serves (its `vendor.json` is Pelorus's, EUPL-1.2) | OFL-1.1 ([`OFL.txt`](assets/fonts/jetbrains-mono/OFL.txt)) | 2020 The JetBrains Mono Project Authors |
 
 [`LICENSES/`](../LICENSES/) holds the text of each licence named here. The root
 [`LICENSE`](../LICENSE) is the EUPL-1.2 text, the same bytes as

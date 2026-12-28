@@ -6,17 +6,20 @@
 ``pelorus_mc_vulkan`` hands its motion grids to a direct
 ``pelorus_denoise_vulkan`` neighbour through a small ring (ADR-0260). This test
 extracts the shipped ring header and the handoff path of both filters, from output
-configuration to uninit, compiles them against FFmpeg shims and checks three contracts:
+configuration to uninit, compiles them against FFmpeg shims and checks four contracts:
 
 * Binding: denoise binds the grids that the pack pass filled for the same occurrence of the
   frame on the link, also when neighbours share AVVkFrame and pts, with or without lookahead.
 * Fallback: a failed pack pass (setup or grid allocation) never fails or drops a frame. Denoise
   gets no grids for it, later sequence numbers stay aligned, and it warns once for all misses.
 * Ring: a full ring drops its oldest grids; closing the graph frees all, also queued grids.
+* Refusal: an input that mc refuses costs none of the frames submitted before it, and its
+  error waits for an output request and either new input or its end (ADR-0262).
 
-Only bsize 16 and meta 0 run. Not covered: the init of denoise, barriers, exec dependencies,
-descriptors, shaders, submit faults, frames that mc must fail, links or grids to refuse,
-a ring entry whose surface or pts differs, the side data path.
+Only bsize 16 runs, with meta 0 except for the refusal. Not covered: the init of denoise,
+barriers, exec dependencies, descriptors, shaders, submit faults, a readback fault while held
+frames go out, an output closed by its consumer, links or grids to refuse, a ring entry whose
+surface or pts differs, the content of the side data.
 
 The extracted code compiles with ``-Wall -Wextra -Werror``. ``--self-test``
 plants defects and requires the check named next to each one to reject it.
@@ -35,14 +38,19 @@ RING = "pelorus_mc_handoff.h"
 MC = "vf_pelorus_mc_vulkan.c"
 DENOISE = "vf_pelorus_denoise_vulkan.c"
 LIMITS = (FILES / "pelorus_sidedata.h", ROOT / "libpelorus/include/pelorus/denoise.h")
-DEFINES = r"PEL_(?:SLICES|DENOISE_(?:STATS|MAX_\w+)|MC_PRED_MAX_BLOCKS|SD_MC_BSIZE_\w+)"
-MC_STRUCTS = ("PelorusMcPush", "PelorusMcVulkanContext", "PelorusMcFrameBufs")
+DEFINES = r"PEL_(?:SLICES|DENOISE_(?:STATS|MAX_\w+)|MC_(?:PRED_MAX_BLOCKS|MAX_ASYNC_DEPTH)|SD_MC_BSIZE_\w+)"
+MC_STRUCTS = (
+    "PelorusMcPush",
+    "PelorusMcFrameBufs",
+    "PelorusMcPending",
+    "PelorusMcVulkanContext",
+)
 MC_FUNCTIONS = (
     "mc_init_pack_shader mc_init_handoff init_filter mc_alloc_dispatch_buffers mc_prepare_entry "
     "mc_update_buf mc_bind_buffers mc_bind_pred_buffers mc_record_search mc_record_predictors "
-    "mc_record_pack mc_add_exec_deps mc_record mc_dispatch mc_alloc_persistent "
-    "mc_ensure_predictor_state mc_prepare_frame mc_run mc_vulkan_filter_frame mc_vulkan_uninit "
-    "mc_config_output"
+    "mc_record_pack mc_add_exec_deps mc_record mc_release_search mc_dispatch mc_alloc_persistent "
+    "mc_ensure_predictor_state mc_prepare_frame mc_submit mc_readback mc_finish_oldest "
+    "mc_finish_ready mc_drop_input mc_vulkan_activate mc_vulkan_uninit mc_config_output"
 ).split()
 DENOISE_STRUCTS = ("PelorusDenoiseBuf", "PelorusDenoiseVulkanContext")
 DENOISE_FUNCTIONS = (
@@ -65,7 +73,9 @@ SHIMS = r"""
 #define av_cold
 #define AVERROR(e) (-(e))
 enum { FFERROR_NOT_READY = -1000 };
+#define AVERROR_BUG (-1001)
 #define FFMIN(a, b) ((a) < (b) ? (a) : (b))
+#define FFMAX(a, b) ((a) > (b) ? (a) : (b))
 enum { AV_LOG_ERROR = 16, AV_LOG_WARNING = 24, AV_LOG_VERBOSE = 40 };
 #define av_err2str(e) ((void)(e), "error")
 #define RET(x) do { if ((err = (x)) < 0) goto fail; } while (0)
@@ -73,7 +83,8 @@ enum { AV_LOG_ERROR = 16, AV_LOG_WARNING = 24, AV_LOG_VERBOSE = 40 };
 #define SPEC_LIST_ADD(name, id, bits, val)
 
 /* Injected faults, and what the harness counts. */
-enum Fault { NO_FAULT, MC_OPTION_OFF, PACK_POOL, PACK_LOAD, PACK_PUSH, PACK_LINK, PACK_REGISTER };
+enum Fault { NO_FAULT, MC_OPTION_OFF, PACK_POOL, PACK_LOAD, PACK_PUSH, PACK_LINK, PACK_REGISTER,
+             INPUT_REFUSED };
 static enum Fault fault;
 static int grid_fail_at;    /* the n-th grid allocation from now on fails; -1: all of them */
 static int producing = -1;  /* index of the frame mc works on; -1: denoise runs */
@@ -223,7 +234,7 @@ typedef struct FFVkExecContext {
     AVBufferRef *deps[32];
     FFVkBuffer *bound[10]; /* per binding */
 } FFVkExecContext;
-typedef struct FFVkExecPool { FFVkExecContext context; } FFVkExecPool;
+typedef struct FFVkExecPool { FFVkExecContext context; int pool_size; } FFVkExecPool;
 
 static int shader_load(FFVulkanShader *shd) {
     static uint32_t packs;
@@ -325,18 +336,19 @@ static void cmd_dispatch(int buf, uint32_t x, uint32_t y, uint32_t z) {
     }
 }
 
-/* libavfilter: the link from mc to denoise is a plain queue. */
+/* libavfilter: the link from mc to denoise is a plain queue, the one into mc holds three frames. */
 typedef struct AVFilterContext AVFilterContext;
 typedef struct AVFilterLink { AVFilterContext *src, *dst; int w, h; } AVFilterLink;
 typedef struct AVFilter { const char *name; } AVFilter;
 struct AVFilterContext { void *priv; AVFilterLink **inputs, **outputs; const AVFilter *filter; };
 #define QUEUE_MAX 64
-static AVFrame *queue[QUEUE_MAX];
-static int queue_head, queue_tail, queue_eof, out_status, nb_out;
+static AVFrame *queue[QUEUE_MAX], *mc_input[3];
+static int queue_head, queue_tail, queue_eof, mc_eof, out_status, out_wanted, in_asked, nb_out;
 static AVVulkanDeviceQueueFamily family = {3};
 
 static int ff_filter_frame(AVFilterLink *link, AVFrame *frame) {
     if (link->dst) {
+        out_wanted = 0;
         queue[queue_tail++] = frame;
     } else {
         av_frame_free(&frame);
@@ -346,6 +358,13 @@ static int ff_filter_frame(AVFilterLink *link, AVFrame *frame) {
 }
 
 static int ff_inlink_consume_frame(AVFilterLink *link, AVFrame **frame) {
+    if (!link->src) {
+        *frame = mc_input[0];
+        mc_input[0] = mc_input[1];
+        mc_input[1] = mc_input[2];
+        mc_input[2] = NULL;
+        return *frame != NULL;
+    }
     if (queue_head == queue_tail)
         return 0;
     *frame = queue[queue_head++];
@@ -355,17 +374,23 @@ static int ff_inlink_consume_frame(AVFilterLink *link, AVFrame **frame) {
 static int ff_inlink_acknowledge_status(AVFilterLink *link, int *status, int64_t *pts) {
     *status = -1;
     *pts = 0;
-    return queue_eof;
+    return link->src ? queue_eof : mc_eof;
 }
 
+/* Only mc asks, and only about its input. */
+#define ff_inlink_queued_frames(link) \
+    ((void)(link), (size_t)!!mc_input[0] + !!mc_input[1] + !!mc_input[2])
+
 #define ff_outlink_set_status(link, status, pts) ((void)(pts), out_status = (status))
+#define ff_outlink_frame_wanted(link) ((void)(link), out_wanted)
 #define ff_filter_set_ready(ctx, priority) (void)(ctx)
 #define FF_FILTER_FORWARD_STATUS_BACK(outlink, inlink) (void)(outlink)
-#define FF_FILTER_FORWARD_WANTED(outlink, inlink) (void)(outlink)
+#define FF_FILTER_FORWARD_WANTED(outlink, inlink) \
+    do { if (ff_outlink_frame_wanted(outlink)) { in_asked++; return 0; } } while (0)
 #define av_pix_fmt_count_planes(format) 1
-#define pel_vk_refuse_interlaced(ctx, frame) 0
+#define pel_vk_refuse_interlaced(ctx, frame) step(INPUT_REFUSED)
 #define pel_vk_sample_scale(format) ((void)(format), 1.0f)
-#define pel_vk_init_compute_exec(ctx, vkctx, qf, e) (*(qf) = &family, 0)
+#define pel_vk_init_compute_exec(ctx, vkctx, qf, e) (*(qf) = &family, (e)->pool_size = 4, 0)
 #define pel_vk_pool_config_output(link, pool) 0
 #define ff_vk_filter_config_output(link) 0
 """
@@ -381,8 +406,8 @@ MC_STUBS = r"""
 #define mc_pred_barrier(s, exec, fb) (void)(fb)
 #define mc_post_dispatch_barrier(s, exec, fb) (void)(fb)
 #define mc_reserve_scratch(s, nblocks) 0
-#define mc_snapshot(s, mvx, mvy, sad, nblocks) (void)(s)
-#define attach_motion(s, frame, mvx, mvy, sad, nblocks) 0
+#define mc_snapshot(s, mvx, mvy, sad, nblocks) (void)(mvx)
+#define attach_motion(s, pending) 0
 """
 
 # The denoise shader reads the grids at 6 and 7 when grid_cols is not 0.
@@ -418,7 +443,7 @@ static struct {
     PelorusDenoiseVulkanContext dn;
     AVFilterContext mc_ctx, dn_ctx;
     AVFilterLink in, mid, out;
-    AVFilterLink *mc_out[1], *dn_in[1], *dn_out[1];
+    AVFilterLink *mc_in[1], *mc_out[1], *dn_in[1], *dn_out[1];
     AVHWFramesContext frames;
 } g;
 static AVVkFrame surfaces[QUEUE_MAX];
@@ -429,16 +454,17 @@ static void graph_open(const char *name, int lookahead, int mc) {
     memset(&g, 0, sizeof(g));
     live_objects = live_pack_shaders = warnings = grid_fail_at = 0;
     fault = NO_FAULT;
-    queue_head = queue_tail = queue_eof = out_status = nb_out = nb_got = 0;
+    queue_head = queue_tail = queue_eof = mc_eof = out_status = out_wanted = in_asked = nb_out = nb_got = 0;
     g.frames.device_ref = av_buffer_create((uint8_t *)&graph_device, 0, NULL, NULL, 0);
     g.mc = (PelorusMcVulkanContext){.vkctx.mprops = 1, .shd_pack.is_pack = 1, .bsize = 16};
     g.mc.vkctx.frames = &g.frames;
     g.mc.vkctx.vkfn.CmdDispatch = cmd_dispatch;
     g.dn = (PelorusDenoiseVulkanContext){
         .initialized = 1, .mc = mc, .n_prev = 2, .lookahead = lookahead};
+    g.mc_in[0] = &g.in;
     g.mc_out[0] = g.dn_in[0] = &g.mid;
     g.dn_out[0] = &g.out;
-    g.mc_ctx = (AVFilterContext){&g.mc, NULL, g.mc_out, &mc_filter};
+    g.mc_ctx = (AVFilterContext){&g.mc, g.mc_in, g.mc_out, &mc_filter};
     g.dn_ctx = (AVFilterContext){&g.dn, g.dn_in, g.dn_out, NULL};
     g.in = (AVFilterLink){NULL, &g.mc_ctx, 60, 31};
     g.mid = (AVFilterLink){&g.mc_ctx, &g.dn_ctx, 60, 31};
@@ -454,7 +480,8 @@ static int produce(int index, int repeated) {
     int err;
 
     producing = index;
-    err = mc_vulkan_filter_frame(&g.in, av_frame_clone(&frame));
+    mc_input[0] = av_frame_clone(&frame);
+    err = mc_vulkan_activate(&g.mc_ctx);
     producing = -1;
     return err;
 }
@@ -555,6 +582,52 @@ static void test_stranded_entry(void) {
     graph_close();
 }
 
+/* An input that mc refuses must not cost the frames submitted before it. A returned
+ * error or an error status stops the reader before it sees them, so with frames held
+ * mc sends them and succeeds. The error needs an output request and new input: within
+ * the same push split can ask again, and fps can send a repeated frame. */
+static void test_held_error(void) {
+    out_wanted = 1;
+    check("request without input", mc_vulkan_activate(&g.mc_ctx), 0);
+    check("upstream asked", in_asked, 1);
+    out_wanted = 0;
+    check("input without request", produce(4, 0), FFERROR_NOT_READY);
+    out_wanted = 1;
+    check("request and input", mc_vulkan_activate(&g.mc_ctx), AVERROR(EIO));
+    av_frame_free(&mc_input[0]);
+    mc_eof = 1;
+    check("request and end of input", mc_vulkan_activate(&g.mc_ctx), AVERROR(EIO));
+    check("frames sent after", queue_tail, 3);
+}
+
+static void test_refused_input(const char *name, int depth) {
+    const int held = depth > 1;
+
+    graph_open(name, 0, 1);
+    g.mc.meta = 1;
+    g.mc.async_depth = depth;
+    for (int i = 0; i < 3; i++)
+        check("mc status", produce(i, 0), 0);
+    check("frames sent before", queue_tail, held ? 0 : 3);
+    fault = INPUT_REFUSED;
+    out_wanted = 1; /* the output already waits; the held frames answer that request */
+    for (int i = 1; held && i < 3; i++)
+        mc_input[i] = av_frame_clone(&(AVFrame){.pts = 8 + i}); /* came in the same push */
+    check("refusal returned", produce(3, 0), held ? 0 : AVERROR(EIO));
+    check("frames sent", queue_tail, 3);
+    for (int i = 0; i < queue_tail; i++)
+        check("order", (long)queue[i]->pts, i);
+    check("frames still held", g.mc.count, 0);
+    check("output link status", out_status, 0);
+    fault = NO_FAULT;
+    check("inputs left", (long)ff_inlink_queued_frames(&g.in), 0);
+    if (held)
+        test_held_error();
+    for (; queue_head < queue_tail; queue_head++)
+        av_frame_free(&queue[queue_head]);
+    graph_close();
+}
+
 int main(void) {
     signal(SIGSEGV, crashed);
     for (size_t i = 0; i < sizeof(streams) / sizeof(streams[0]); i++) {
@@ -562,6 +635,8 @@ int main(void) {
         test_stream(&streams[i], 1);
     }
     test_stranded_entry();
+    test_refused_input("refused input, nothing held", 1);
+    test_refused_input("refused input, frames held", 4);
     if (!failures)
         puts("mc handoff fallback: all checks passed");
     return failures != 0;
@@ -616,6 +691,19 @@ mc option off: handoff still on | if (s->mc && !strcmp ==> if (!strcmp
 mc option off: pack shaders loaded | if (s->handoff.registered)\n        mc_init_handoff ==> mc_init_handoff
 mv grid fails: warnings | "Grid allocation failed ==> "Pack setup failed
 warnings | s->mv_fallbacks++ == 0 ==> s->mv_fallbacks++ < 99
+frames held: refusal returned | return mc_drop_input(ctx, &in, ret); ==> { av_frame_free(&in); return ret; }
+frames held: frames sent | s->input_err = err;\n    return mc_finish_ready(ctx, 1); ==> s->input_err = err;\n    return 0;
+nothing held: refusal returned | if (!s->count)\n        return err; ==> if (!s->count)\n        return 0;
+frames held: output link status | s->input_err = err; ==> s->input_err = err;\n    ff_outlink_set_status(ctx->outputs[0], err, 0);
+frames held: request and input | s->input_err = err; ==>
+frames held: input without request | if (ff_outlink_frame_wanted(outlink) &&\n            (ff_inlink ==> if ((ff_inlink
+frames held: request without input | if (ff_outlink_frame_wanted(outlink) && ==> if (ff_outlink_frame_wanted(outlink) ||
+frames held: request and input | (ff_inlink_queued_frames(inlink) || ==> (
+frames held: request and end of input | (ff_inlink_queued_frames(inlink) ||\n             ff_inlink_acknowledge_status(inlink, &status, &pts)) ==> ff_inlink_queued_frames(inlink)
+frames held: upstream asked | FF_FILTER_FORWARD_WANTED(outlink, inlink);\n        return FFERROR_NOT_READY; ==> return 0;
+frames held: inputs left | i < queued && ==> i < queued && !queued &&
+frames held: inputs left | i < queued && ==> i < queued && i < 1 &&
+allocations left | av_frame_free(in);\n    if (!s->count) ==> if (!s->count)
 """
 
 

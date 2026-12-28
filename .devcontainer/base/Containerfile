@@ -17,7 +17,7 @@
 #   docker build -f .devcontainer/base/Containerfile --build-arg PELORUS_COMMIT=$(git rev-parse HEAD) .
 #
 # .github/workflows/devcontainer-image.yml builds it on pull requests and
-# publishes ghcr.io/vmafx/pelorus-dev from master. The bundle names the
+# publishes ghcr.io/vidiko/pelorus-dev from master. The bundle names the
 # published digest only after a separate re-render (docs/development/build.md#dev-container).
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS assembled
 

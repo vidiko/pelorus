@@ -48,6 +48,81 @@ def _with_pipe_stdin(fn, *args, **kwargs):
             os.close(fd)
 
 
+def _self_test_line_ends(clean_doc):
+    """U+2028 ends no line in Markdown: it moves no line number, table or section."""
+    failures = 0
+    header = "| Encoder |"
+    marker = "<!-- recipe-run: vulkan-hevc -->"
+    plant = clean_doc.replace(header, header + " a\u2028b |", 1)
+    plant = plant.replace(marker, "a\u2028## b\n\n" + marker, 1)
+    if _quiet(R.check_doc, "test.md", plant) != 0:
+        print("self-test FAIL: U+2028 ends a line for check-doc")
+        failures += 1
+    want = {
+        name: (at + 1, fence + 1, command, [n + 1 for n in lines])
+        for name, (at, fence, command, lines) in R.collect_marked_recipes(
+            clean_doc
+        ).items()
+    }
+    if not want or R.collect_marked_recipes("a\u2028b\n" + clean_doc) != want:
+        print("self-test FAIL: U+2028 moves the line numbers of the recipes")
+        failures += 1
+    return failures
+
+
+def _self_test_other_blank(clean_doc):
+    """A no-break space in a recipe splits no words in sh: check-doc refuses it."""
+    failures = 0
+    marker = "<!-- recipe-run: vulkan-hevc -->"
+    recipe = "```sh\nffmpeg -i a\u00a0#b o.mkv\n```\n"
+    for name, plant in (
+        ("with a marker", clean_doc.replace(marker, f"{marker}\n\n{recipe}", 1)),
+        ("without a marker", clean_doc.replace(marker, f"{recipe}\n{marker}", 1)),
+    ):
+        rc = _quiet(R.check_doc, "test.md", plant)
+        if rc != 2:
+            print(f"self-test FAIL: no-break space {name}: rc {rc}, want 2")
+            failures += 1
+    return failures
+
+
+def _self_test_fence_rule(clean_doc):
+    """check-doc finds the same fences as the recipe gate: each form of fence is
+    read to its own closer, and a line the gate cannot place is refused."""
+    failures = 0
+    marker = "<!-- recipe-run: vulkan-hevc -->"
+    recipe = "ffmpeg -i a b"
+    tick = "`" * 3
+    for name, block, want in (
+        ("tilde fence", ("~~~sh", recipe, "~~~"), 1),
+        (
+            "indented fence",
+            ("- a", "", "  " + tick + "sh", "  " + recipe, "  " + tick),
+            1,
+        ),
+        ("four backticks", (tick + "`sh", recipe, tick + "`"), 1),
+        ("text after the closer", (tick + "sh", "a", tick + " b", recipe, tick), 2),
+        ("fence behind a list marker", ("- " + tick + "sh", recipe, tick), 2),
+        ("fence that is never closed", ("~~~sh", recipe), 2),
+        ("a heading in a tilde fence", ("~~~text", "## b", "~~~"), 0),
+        ("a marker in a fence", (tick + "text", marker, tick), 0),
+    ):
+        plant = clean_doc.replace(marker, "\n".join((*block, "", marker)), 1)
+        rc = _quiet(R.check_doc, "test.md", plant)
+        if rc != want:
+            print(f"self-test FAIL: {name}: check-doc rc {rc}, want {want}")
+            failures += 1
+    tilde = clean_doc.replace(marker + "\n\n" + tick, marker + "\n\n~~~", 1)
+    head, _, tail = tilde.partition(marker + "\n\n~~~")
+    tilde = head + marker + "\n\n~~~" + tail.replace("\n" + tick, "\n~~~", 1)
+    if tilde == clean_doc or (
+        R.collect_marked_recipes(tilde) != R.collect_marked_recipes(clean_doc)
+    ):
+        print("self-test FAIL: a marked recipe in a tilde fence is not collected")
+        failures += 1
+    return failures
+
+
 def _self_test_doc(clean_doc):
     """Doc plants for --check-doc. Return the failure count."""
     failures = 0
@@ -83,6 +158,9 @@ def _self_test_doc(clean_doc):
             ),
         ),
     ]
+    failures += _self_test_line_ends(clean_doc)
+    failures += _self_test_other_blank(clean_doc)
+    failures += _self_test_fence_rule(clean_doc)
     for name, ptext in plants_doc:
         rc = _quiet(R.check_doc, "test.md", ptext)
         if rc != 1:
@@ -138,6 +216,50 @@ def _self_test_exec_runs(stub_path, stub_dir):
     return failures
 
 
+def _doc_plants(clean_doc, recipe):
+    """(name, guide, exit code of a run of ``recipe``) for _self_test_exec_doc."""
+    tick = "`" * 3
+    marker = f"<!-- recipe-run: {recipe} -->"
+    other = "<!-- recipe-run: vulkan-hevc -->"
+    command = R.collect_marked_recipes(clean_doc)[recipe][2]
+    example = f"{marker}\n\n~~~sh\n{command}\n~~~\n"
+    fault = f"{tick}sh\nffmpeg -i a \\ \nb\n{tick}\n"
+    unmarked = clean_doc.replace(marker, "")
+    return (
+        ("example only", f"{tick}\n{example}{tick}\n\n{unmarked}", 1),
+        ("example in a text block", f"{tick}text\n{marker}\n{tick}\n\n{clean_doc}", 0),
+        ("recipe marked twice", f"{clean_doc}\n{example}", 1),
+        ("no marker", unmarked, 1),
+        ("open block at the end", f"{clean_doc}\n{tick}sh\na\n", 1),
+        ("fault in it", clean_doc.replace(marker, f"{marker}\n\n{fault}", 1), 1),
+        ("fault elsewhere", clean_doc.replace(other, f"{other}\n\n{fault}", 1), 1),
+    )
+
+
+def _self_test_exec_doc(stub_path, stub_dir):
+    """run_smoke starts no recipe of a guide that check-doc refuses."""
+    failures = 0
+    recipe = "nvenc-nvdec-derived"
+    clean_path = R.DOC_PATH
+    clean_doc = clean_path.read_text(encoding="utf-8")
+    os.environ["STUB_PLANT"] = "clean"
+    for at, (name, guide, want) in enumerate(_doc_plants(clean_doc, recipe)):
+        out = Path(stub_dir) / f"out-doc-{at}"
+        R.DOC_PATH = Path(stub_dir) / f"guide-{at}.md"
+        R.DOC_PATH.write_text(guide, encoding="utf-8")
+        try:
+            rc = _quiet(R.run_smoke, stub_path, output_root=out, recipes_filter=recipe)
+        except R._cdr.GateError:
+            rc = "GateError"
+        finally:
+            R.DOC_PATH = clean_path
+        # run_smoke makes the output directory once it has accepted the guide
+        if rc != want or out.exists() != (want == 0):
+            print(f"self-test FAIL: run of a guide with {name}: rc {rc}, want {want}")
+            failures += 1
+    return failures
+
+
 def _self_test_exec():
     """Execution plants through a stub ffmpeg. Return the failure count."""
     failures = 0
@@ -180,6 +302,7 @@ def _self_test_exec():
                     f"self-test: execution plant '{name}' correctly refused (rc {rc})"
                 )
         failures += _self_test_exec_runs(stub_path, stub_dir)
+        failures += _self_test_exec_doc(stub_path, stub_dir)
     return failures
 
 
