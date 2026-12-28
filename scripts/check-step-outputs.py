@@ -231,12 +231,15 @@ def extract_expr_refs(
     return refs, errors
 
 
-def split_expressions(text: str) -> tuple[list[str], str] | None:
-    """Return the `${{ }}` bodies and the text with '' in their place; None if one is open.
+def split_expressions(text: str) -> tuple[list[tuple[int, str]], str, int]:
+    """Return the `${{ }}` spans, the text with '' in their place and the open offset.
+
+    A span is its offset and its body. The open offset is that of a `${{` without an
+    end, or -1.
 
     It stops at the first span without an end, so the time grows with the text only.
     """
-    bodies: list[str] = []
+    spans: list[tuple[int, str]] = []
     rest: list[str] = []
     at = 0
     for _ in range(text.count("${{")):
@@ -245,11 +248,11 @@ def split_expressions(text: str) -> tuple[list[str], str] | None:
             break
         match = EXPR_BODY_RE.match(text, start + 3)
         if match is None:
-            return None
-        bodies.append(match.group(1))
+            return spans, "".join(rest) + text[at:], start
+        spans.append((start, match.group(1)))
         rest += [text[at:start], "''"]
         at = match.end()
-    return bodies, "".join(rest) + text[at:]
+    return spans, "".join(rest) + text[at:], -1
 
 
 def line_output_refs(
@@ -260,20 +263,25 @@ def line_output_refs(
     *,
     bare_expr: bool = False,
 ) -> tuple[list[OutputRef], list[str]]:
-    """Scan `${{ ... }}` spans (or an entire `if:` expression) on one line."""
+    """Scan `${{ ... }}` spans (or an entire `if:` expression) in text from line LINENO.
+
+    A finding names the line on which its own span opens.
+    """
     refs: list[OutputRef] = []
     errors: list[str] = []
     if "${{" in text:
-        spans = split_expressions(text)
-        if spans is None:
-            return [], [f"{display}:{lineno}: unclosed '${{{{' expression"]
-        for body in spans[0]:
-            found, errs = extract_expr_refs(body, lineno, display, reading_step_index)
+        spans, rest, open_at = split_expressions(text)
+        if open_at >= 0:
+            line = lineno + text.count("\n", 0, open_at)
+            return [], [f"{display}:{line}: unclosed '${{{{' expression"]
+        for start, body in spans:
+            line = lineno + text.count("\n", 0, start)
+            found, errs = extract_expr_refs(body, line, display, reading_step_index)
             refs.extend(found)
             errors.extend(errs)
         if not bare_expr:
             return refs, errors
-        text = spans[1]
+        text = rest
     if bare_expr:
         found, errs = extract_expr_refs(text, lineno, display, reading_step_index)
         refs.extend(found)
@@ -401,10 +409,8 @@ def goes_on(lines: list[str], idx: int, key_indent: int) -> bool:
     return len(following) - len(following.lstrip(" ")) > key_indent
 
 
-def join_open_expressions(
-    block: list[tuple[int, str]], joiner: str
-) -> list[tuple[int, str]]:
-    """Join block lines while a `${{` is open; a joined line keeps its first number."""
+def join_open_expressions(block: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """Join block lines while a `${{` is open, with the newlines that count the lines."""
     joined: list[tuple[int, str]] = []
     is_open = False
     for lineno, text in block:
@@ -412,10 +418,10 @@ def join_open_expressions(
             joined.append((lineno, text))
         else:
             first, before = joined[-1]
-            joined[-1] = (first, before + joiner + text)
+            joined[-1] = (first, before + "\n" + text)
             if "}}" not in text:
                 continue
-        is_open = "${{" in joined[-1][1] and split_expressions(joined[-1][1]) is None
+        is_open = split_expressions(joined[-1][1])[2] >= 0
     return joined
 
 
@@ -441,7 +447,7 @@ def consume_value_lines(
         refs: list[OutputRef] = []
         errors: list[str] = []
         joiner = " " if val.startswith(">") else "\n"
-        for sub_ln, sub_text in join_open_expressions(block, joiner):
+        for sub_ln, sub_text in join_open_expressions(block):
             found, errs = line_output_refs(
                 sub_text, sub_ln, display, step_index, bare_expr=is_if
             )
@@ -2418,6 +2424,24 @@ YAML_CASES: tuple[tuple[str, str, str | None], ...] = (
         "    steps:\n      - run: |\n          a ${{ github.sha ||\n"
         "          github.run_id\n",
         ":8: unclosed",
+    ),
+    (
+        "expression_opens_on_a_joined_line",
+        "    steps:\n      - run: |\n          a ${{ github.sha ||\n"
+        "          github.run_id }} ${{ steps.no.outputs.v }}\n",
+        f":9: {NO_STEP}",
+    ),
+    (
+        "folded_expression_opens_on_a_joined_line",
+        "    steps:\n      - env:\n          A: >-\n            ${{ github.sha ||\n"
+        "            github.run_id }} ${{ steps.no.outputs.v }}\n        run: a\n",
+        f":10: {NO_STEP}",
+    ),
+    (
+        "second_expression_never_closed",
+        "    steps:\n      - run: |\n          a ${{ github.sha ||\n"
+        "          github.run_id }} ${{ github.ref\n",
+        ":9: unclosed",
     ),
     (
         "unclosed_expression",

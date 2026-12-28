@@ -121,6 +121,7 @@ def javascript_self_test(findings: Callable[[str, str], list[str]]) -> list[str]
         ("after a bare opener", f"/*/\n// {rule} - why\ncall();\n*/\n", "is inside"),
         ("nosem alias", "call(); // nosem: javascript.lang.a.b -- why\n", "must open"),
         ("second marker", f"call(); // {rule} - why nosemgrep\n", "more than one"),
+        ("second, suffix", f"call(); // {rule} - why nosemgrep_x\n", "more than one"),
         ("before a blank line", f"// {rule} -- why\n\ncall();\n", "code line"),
         ("before a comment", f"// {rule} -- why\n// text\ncall();\n", "code line"),
         ("at the end of the file", f"call();\n// {rule} -- why", "code line"),

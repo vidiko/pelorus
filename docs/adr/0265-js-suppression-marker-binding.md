@@ -35,7 +35,7 @@ ADR-0241 stays in force for Python, where a marker on the line before the code i
 ## Consequences
 
 - An engine update can carry a well-formed JavaScript marker without a local exception.
-- Mutation evidence (2026-12-23): eleven mutants (block-comment state ignored, `/*/` read as closed, a leading `*` read as a comment, no binding, blank line accepted, comment line accepted, second marker word accepted, rule id and reason unchecked, ` -- ` refused, comment opener optional, JavaScript rule applied to every file) each fail the self-test. A twelfth (2026-12-28, marker words outside a marker comment ignored) and a thirteenth (a suffixed marker word ignored) fail it too.
+- Mutation evidence (2026-12-23): eleven mutants (block-comment state ignored, `/*/` read as closed, a leading `*` read as a comment, no binding, blank line accepted, comment line accepted, second marker word accepted, rule id and reason unchecked, ` -- ` refused, comment opener optional, JavaScript rule applied to every file) each fail the self-test. A twelfth (2026-12-28, marker words outside a marker comment ignored), a thirteenth (a suffixed marker word ignored) and a fourteenth (2026-12-29, a suffixed second word in an accepted comment ignored) fail it too.
 
 ## References
 

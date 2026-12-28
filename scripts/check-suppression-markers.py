@@ -248,7 +248,7 @@ def js_marker_findings(text: str, start: int, local_ids: frozenset[str]) -> list
     if match is None:
         return ["JavaScript marker must open a // comment as 'nosemgrep: <rule id>'"]
     segment = match.group(1).rstrip()
-    if len(MARKER_WORD.findall(segment)) != 1:
+    if len(MARKER_WORD.findall(segment)) != 1 or len(JS_WORD.findall(segment)) != 1:
         return ["more than one marker word in a JavaScript comment"]
     problems = segment_findings(JS_REASON.sub(r"\1-\2", segment, count=1), local_ids)
     before = text[text.rfind("\n", 0, start) + 1 : start].strip()
