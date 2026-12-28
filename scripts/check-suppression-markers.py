@@ -79,6 +79,8 @@ JS_MARKER = re.compile(r"//[ \t]*(nosemgrep:[^\r\n]*)")
 # The reason separator of the engine-owned JavaScript files is a double hyphen.
 JS_REASON = re.compile(r"([ \t])--([ \t]+\S)")
 JS_COMMENT_START = ("//", "/*")
+# Semgrep honours a bare marker word anywhere on the line, prose included.
+JS_WORD = re.compile(r"\bnos(?:emgrep|em)\b", re.IGNORECASE)
 LOCAL_RULE_ID = re.compile(r"^\s*-\s*id:\s*([A-Za-z0-9_.-]+)\s*$", re.MULTILINE)
 # A registry id has the form <language>.<category>...<rule>: at least two dots.
 REGISTRY_MIN_DOTS = 2
@@ -259,6 +261,19 @@ def js_marker_findings(text: str, start: int, local_ids: frozenset[str]) -> list
     return problems
 
 
+def js_stray_words(text: str) -> list[int]:
+    """Return offsets of marker words that no checked marker comment covers."""
+    covered = [
+        (match.start(), (text + "\n").index("\n", match.end()))
+        for match in NON_PYTHON_MARKER.finditer(text)
+    ]
+    return [
+        word.start()
+        for word in JS_WORD.finditer(text)
+        if not any(start <= word.start() < end for start, end in covered)
+    ]
+
+
 def other_findings(
     name: str, text: str, local_ids: frozenset[str] = frozenset()
 ) -> list[str]:
@@ -273,6 +288,9 @@ def other_findings(
         )
         line = text.count("\n", 0, match.start()) + 1
         found.extend(f"{name}:{line}: {problem}" for problem in problems)
+    for offset in js_stray_words(text) if javascript else ():
+        line = text.count("\n", 0, offset) + 1
+        found.append(f"{name}:{line}: JavaScript marker word outside a marker comment")
     return found
 
 
