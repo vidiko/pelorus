@@ -667,7 +667,9 @@ def main() -> int:
     for failure in failures:
         print(f"FAIL: {failure}", file=sys.stderr)
     if not bounds:
-        print("fetch-corpus.sh: no ffmpeg on PATH, crop bounds NOT checked")
+        print(
+            "fetch-corpus.sh: no ffmpeg on PATH, crop bounds and packed crop NOT checked"
+        )
     if not failures:
         print(
             "fetch-corpus.sh: ranges, crop and scale arguments, 404, corrupt body, stalled server, extract failures, "

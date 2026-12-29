@@ -419,25 +419,31 @@ rules:
     # command; grep; its words up to the quiet option. `--` ends the options,
     # and the word after -e, -f, -m, -A, -B, -C, -d or -D is no option:
     # `grep -eq x` and `grep -- -q` search for a text, they are not quiet.
+    # A comment behind a command is skipped up to a quote or closing brace:
+    # the # of `echo "a # b" | grep -q b` or of `${x/ #/z}` must not hide
+    # the pipe.
     pattern-regex: |-
       (?mx)
       ^[ \t]*\#[^\n]*(*SKIP)(*F)
       |
+      (?<=[ \t])(?<!\\[ \t])\#[^\n"'`}]*(*SKIP)(*F)
+      |
       (?<!\|)\|&?(?:\s|\\\r?\n|\#[^\n]*\n)*+
-      (?:(?:[!{(]|(?:command|exec|env|sudo|time|nice|timeout[ \t]+[^\s|;&]+)(?=\s)|[A-Za-z_]\w*=(?:[^\s|;&()"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')*+)\s*+)*+
+      (?:(?:[!{(]|(?:command|exec|env|sudo|time|nice|stdbuf|timeout)(?:[ \t]+(?!\S*grep[ \t\\])(?:[-0-9."'$][^\s|;&]*|inf\w*))*+(?=\s)|[A-Za-z_]\w*=(?:[^\s|;&()"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')*+)\s*+)*+
       \\?(?:[\w.~$\{\}-]*/)*+[efz]?grep(?=[ \t\\])
       (?>(?:
-        (?:[ \t]|\\\r?\n)++
+        (?:[ \t]|\\\r?\n)++(?!\#)
         (?:
           [0-9]*(?:[<>]{1,3}&?|&>{1,2})[ \t]*(?:[^\s|;&<>()"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')++
           |
           ["']?(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories))["']?
           (?:[ \t]|\\\r?\n)++
-          (?:[^\s|;&<>()"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*'|\$\([^()]*\))++
+          (?:\$\([^()]*\)|[^\s|;&<>()"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')++
           |
           (?!["']?(?:-[abcg-ln-pr-zE-Z0-9]*q|--q|--si|--["']?(?:\s|$)))
-          (?:[^\s|;&<>()"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*'|\$\([^()]*\))++
+          (?:\$\([^()]*\)|[^\s|;&<>()"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')++
         )
+        (?:(?:[<>]{1,3}&?|&>{1,2})[ \t]*(?:[^\s|;&<>()"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')++)*+
       )*)
       (?:[ \t]|\\\r?\n)++
       ["']?(?:-[abcg-ln-pr-zE-Z0-9]*q[A-Za-z0-9]*|--q(?:u(?:i(?:e(?:t)?)?)?)?|--si(?:l(?:e(?:n(?:t)?)?)?)?)["']?(?=[\s;|&)<>`]|$)

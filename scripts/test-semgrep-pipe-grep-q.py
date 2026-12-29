@@ -5,7 +5,7 @@
 
 Checks that `pelorus-shell-pipe-into-grep-q` in `.semgrep.yml`:
 (a) reports grep -q behind a pipe in every spelling the planted script holds,
-    and leaves grep on a file, a here-string, `||`, grep -c, a comment line
+    and leaves grep on a file, a here-string, `||`, grep -c, a comment
     and a -q that is a search text alone;
 (b) reports ffmpeg-patches/test/grain-score-smoke.sh once when its psnr
     lookup goes back to awk piped into grep -qx;
@@ -69,6 +69,30 @@ printf '%s\n' q | grep -eq
 printf '%s\n' -q | grep --regexp -q
   # an old line: printf x | grep -q x
 case $x in a|grep) y -q ;; esac
+printf '%s\n' x | grep $(cat pattern.txt) -q  # hit
+printf '%s\n' x | grep -e $(cat pattern.txt) -q  # hit
+printf '%s\n' x | grep x>/dev/null -q  # hit
+printf '%s\n' x | exec grep -q x  # hit
+printf '%s\n' x | env -i grep -q x  # hit
+printf '%s\n' x | timeout -k 1 5 grep -q x  # hit
+printf '%s\n' x | stdbuf -o0 grep -q x  # hit
+printf '%s\n' x | time -p grep -q x  # hit
+printf '%s\n' x | nice -n 5 grep -q x  # hit
+printf '%s\n' x | timeout "$LIMIT" grep -q x  # hit
+printf '%s\n' x | timeout ${LIMIT}s grep -q x  # hit
+printf '%s\n' x | timeout infinity grep -q x  # hit
+printf '%s\n' x | env $BIN/grep -q x  # hit
+printf '%s\n' "a # b" | grep -q b  # hit
+printf '%s\n' 'a # b' | grep -q b  # hit
+echo `echo a # b` | grep -q a  # hit
+echo $# | grep -q 1  # hit
+echo ${x:-no #} | grep -q no  # hit
+echo ${x/ #/z} | grep -q z  # hit
+echo a\ #b | grep -q b  # hit
+case $x in *\ #*) printf x | grep -q x ;; esac  # hit
+printf '%s\n' x | grep '#' -q  # hit
+printf '%s\n' x | grep -c x # use -q only with a file
+grep -c x list.txt # not: cat list.txt | grep -q x
 """
 CONTINUED_LINE = 11
 
