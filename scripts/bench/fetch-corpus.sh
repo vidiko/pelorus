@@ -142,7 +142,7 @@ download() {
     status="$(curl --fail --show-error --silent --location \
         --connect-timeout "$CURL_STALL_TIME" --speed-time "$CURL_STALL_TIME" \
         --max-time "$CURL_MAX_TIME" --retry 6 --retry-max-time "$CURL_RETRY_WINDOW" \
-        "${options[@]}" --output "$dest" -- "$url")" || return 1
+        ${options[@]+"${options[@]}"} --output "$dest" -- "$url")" || return 1
     [[ -z "$range" || "$status" == 206 ]] && valid_size "$dest" "$size"
 }
 

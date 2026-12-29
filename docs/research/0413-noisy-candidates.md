@@ -42,7 +42,7 @@ Controls: `bbb` (clean animation) drops from 0.0131 to 0.0128 (−2 %); `bbb` wi
 
 The licence column quotes the terms read on 2026-10-19: the copyright file next to each AOM CTC download, the SVT 2006 terms page (svt.github.io), and the SVT Open Content Video Test Suite 2022 PDF. `smoke_sauna` was measured on the first 4 GB of its 42.7 GB master; its crop has almost no flat-area residual, so the noise in the scaled run is texture brought into flat areas by scaling. The AOM CTC noise classes (`Noise_Ocean`, `Noise_Soccer`, `Noise_Animation*`) were left out: they are game captures and animation, not camera noise.
 
-Even a passing SVT 2006 clip could not be pinned: its terms limit use to developing and testing standards. Netflix Open Content masters (CC BY 4.0, Sparks low light) were not measured: each is several gigabytes or more, and Nocturne's grain is added in post, not captured.
+Even a passing SVT 2006 clip could not be pinned: its terms limit use to developing and testing standards. Netflix Open Content masters (CC BY 4.0; Sparks, low light, is CC BY-NC-ND 4.0) were not measured: each is several gigabytes or more, and Nocturne's grain is added in post, not captured.
 
 ## Reproduce
 
@@ -100,7 +100,7 @@ A CPU estimate of flat-area noise ranked the native tiles of the fetched windows
 
 Other copies of Chimera scenes carry an older notice: the Xiph collection and `Netflix_test_conditions/` state CC BY-NC-ND 4.0, dated 2015. The set is measured locally and nothing made from it is published, which both texts allow.
 
-The README also corrects the first search above: it lists Sparks under CC BY-NC-ND 4.0, not CC BY 4.0.
+The first search had recorded Sparks as CC BY 4.0. The README lists it under CC BY-NC-ND 4.0, and the text above is corrected.
 
 ### Reproduce the set
 

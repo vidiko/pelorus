@@ -567,8 +567,7 @@ def main() -> int:
     check_range_failures(port, failures)
     check_invalid_pins(port, failures)
     check_geometry(port, failures)
-    if not check_crop_bounds(failures):
-        print("fetch-corpus.sh: no ffmpeg on PATH, crop bounds NOT checked")
+    bounds = check_crop_bounds(failures)
     check_generated(port, failures)
     check_licences(port, failures)
     check_categories(failures)
@@ -576,9 +575,11 @@ def main() -> int:
     server.shutdown()
     for failure in failures:
         print(f"FAIL: {failure}", file=sys.stderr)
+    if not bounds:
+        print("fetch-corpus.sh: no ffmpeg on PATH, crop bounds NOT checked")
     if not failures:
         print(
-            "fetch-corpus.sh: ranges, crop, scale, 404, corrupt body, stalled server, extract failures, "
+            "fetch-corpus.sh: ranges, crop and scale arguments, 404, corrupt body, stalled server, extract failures, "
             "unpinned/mismatched generated clips, licence column, and category coverage all verified"
         )
     return 1 if failures else 0
