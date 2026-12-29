@@ -16,7 +16,7 @@ A raw `.y4m` file stores its frames one after another at a fixed size, so its fi
 ## Decision
 
 1. The `url` column of `corpus.lock` may end in `#bytes=<first>-<last>`. `fetch-corpus.sh` then requests only that range, and the sha256 column pins the bytes of the range. A server that ignores the range fails the download.
-2. The `scale` column may read `<w>x<h>+<x>+<y>`. The clip is then cropped to that rectangle at native resolution and not scaled.
+2. The `scale` column may read `<w>x<h>+<x>+<y>`. The clip is then cropped to that rectangle at native resolution and not scaled. A rectangle outside the frame or off the chroma grid fails the extraction, because ffmpeg would otherwise move or round it without an error.
 3. `noisy` is covered by `chimera-dinner`: frames 0 to 47 of `Chimera-ep02` from Netflix Open Content, cropped to 640x360 at 200,300. Its estimated noise drops by 42 % under the temporal denoiser. This ends the parked state set in ADR-0232, decision 3; the `parked #<issue>` syntax stays.
 4. The licence column records `CC-BY-4.0`, from the licence text in the directory that serves the file. Other hosts serve Chimera scenes with a 2015 notice that says CC BY-NC-ND 4.0. The bench rule of ADR-0228 satisfies both: the clip is measured locally, and no frame, crop or encode of it is committed or published.
 

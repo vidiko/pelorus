@@ -89,7 +89,7 @@ maps every class to the pinned sets that cover it ([ADR-0228](../adr/0228-bench-
 [#135](https://github.com/VMAFx/pelorus/issues/135)). Every set is downloaded by the person
 who runs the bench and checked against its sha256; the extracted YUV stays local and is
 never redistributed. The licence column quotes the copyright file next to each download,
-read on 2026-10-19.
+read on 2026-10-19 unless the row says otherwise.
 
 | category | pinned set | licence (source) | used by |
 | --- | --- | --- | --- |
@@ -124,7 +124,8 @@ forms of the lock syntax:
   the sha256 pins the bytes of the range. It suits raw `.y4m` files, whose frames have a
   fixed size. A server that ignores the range fails the download.
 - **Native crop**: a `scale` value of `<w>x<h>+<x>+<y>` crops that rectangle and does not
-  scale, because scaling averages sensor noise away.
+  scale, because scaling averages sensor noise away. A rectangle that leaves the frame, or
+  that is not aligned to the chroma grid (even values for 4:2:0), fails the extraction.
 
 The download is 1.7 GB. On a link slower than about 23 Mbit/s, raise `CURL_MAX_TIME` (600 s per
 attempt by default). The clips that did not qualify are listed in

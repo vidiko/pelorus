@@ -14,6 +14,7 @@
 # For large sources, append #bytes=N-M to an HTTP URL to fetch and hash just
 # those M-N+1 bytes (both endpoints inclusive). Other URLs fetch the whole file.
 # WxH scales to that size. WxH+X+Y crops at native resolution from offset X,Y.
+# A crop outside the frame or off the chroma grid fails the extraction.
 # Dimensions are positive. Offsets and byte positions may be zero. All use
 # decimal integers of at most 18 digits without leading zeros. Generated
 # lavfi:gradients clips take a WxH size only, with no byte range.
@@ -184,7 +185,11 @@ while IFS='|' read -r name url sha seek scale pixfmt frames fps licence; do
     fi
     w="${BASH_REMATCH[1]}"; h="${BASH_REMATCH[2]}"
     if [[ -n "${BASH_REMATCH[3]:-}" ]]; then
-        filter="crop=$w:$h:${BASH_REMATCH[4]}:${BASH_REMATCH[5]}"
+        x="${BASH_REMATCH[4]}"; y="${BASH_REMATCH[5]}"
+        # ffmpeg moves a crop that leaves the frame and rounds one off the chroma
+        # grid, both without an error. Size -1 makes it refuse them instead.
+        filter="crop='if(gte(iw,$x+$w)*not(mod($x,hsub))*not(mod($w,hsub)),$w,-1)'"
+        filter+=":'if(gte(ih,$y+$h)*not(mod($y,vsub))*not(mod($h,vsub)),$h,-1)':$x:$y"
     else
         filter="scale=$w:$h:flags=bicubic"
     fi
@@ -244,7 +249,7 @@ while IFS='|' read -r name url sha seek scale pixfmt frames fps licence; do
             -vf "${filter},format=${pixfmt}" \
             -frames:v "$frames" -an -f rawvideo "$yuv"; then
             rm -f -- "$yuv"
-            echo "  EXTRACT FAILED: $name (ffmpeg extraction failed)" >&2
+            echo "  EXTRACT FAILED: $name (ffmpeg extraction failed, geometry $scale)" >&2
             exit 1
         fi
     fi

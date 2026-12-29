@@ -42,7 +42,7 @@ Controls: `bbb` (clean animation) drops from 0.0131 to 0.0128 (−2 %); `bbb` wi
 
 The licence column quotes the terms read on 2026-10-19: the copyright file next to each AOM CTC download, the SVT 2006 terms page (svt.github.io), and the SVT Open Content Video Test Suite 2022 PDF. `smoke_sauna` was measured on the first 4 GB of its 42.7 GB master; its crop has almost no flat-area residual, so the noise in the scaled run is texture brought into flat areas by scaling. The AOM CTC noise classes (`Noise_Ocean`, `Noise_Soccer`, `Noise_Animation*`) were left out: they are game captures and animation, not camera noise.
 
-Even a passing SVT 2006 clip could not be pinned: its terms limit use to developing and testing standards. Netflix Open Content masters (CC BY 4.0, Sparks low light) were not measured: each is hundreds of gigabytes, and Nocturne's grain is added in post, not captured.
+Even a passing SVT 2006 clip could not be pinned: its terms limit use to developing and testing standards. Netflix Open Content masters (CC BY 4.0, Sparks low light) were not measured: each is several gigabytes or more, and Nocturne's grain is added in post, not captured.
 
 ## Reproduce
 
@@ -96,7 +96,7 @@ A CPU estimate of flat-area noise ranked the native tiles of the fetched windows
 
 ### Licence
 
-`aom_test_materials/`, the directory that serves the file, holds `creative-commons-attribution-4-intl-public-license.txt`: "Our open source content is available under the Creative Commons Attribution 4.0 International Public License." The Netflix Open Content site says the same. The README of that directory names CC BY-NC-ND 4.0 for Sparks and Meridian only.
+`aom_test_materials/`, the directory that serves the file, holds `creative-commons-attribution-4-intl-public-license.txt`: "Our open source content is available under the Creative Commons Attribution 4.0 International Public License." The Netflix Open Content site says the same. The README of that directory names CC BY-NC-ND 4.0 for Sparks, Meridian, Sol Levante and Nocturne; it does not list Chimera.
 
 Other copies of Chimera scenes carry an older notice: the Xiph collection and `Netflix_test_conditions/` state CC BY-NC-ND 4.0, dated 2015. The set is measured locally and nothing made from it is published, which both texts allow.
 

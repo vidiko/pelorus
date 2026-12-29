@@ -10,7 +10,8 @@ come from a broken harness).
 
 Range pins must cache exactly the requested bytes, separately from whole files.
 Invalid pins must fail before transfer. The ffmpeg arguments and metadata must
-match the requested scale or native crop.
+match the requested scale or native crop. A crop outside the frame or off the
+chroma grid must fail; that check needs a real ffmpeg and says so when it has none.
 
 A generated clip (lavfi:gradients) must match its pinned sha256: a wrong pin,
 a missing pin and a failed generation each fail, name the clip in stderr, and
@@ -34,6 +35,7 @@ import hashlib
 import http.server
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -348,12 +350,62 @@ def check_invalid_pins(port: int, failures: list[str]) -> None:
             failures.append(f"{url} {geometry}: HTTP request before validation")
 
 
+def crop_filter(w: int, h: int, x: int, y: int) -> str:
+    """Return the crop that refuses a rectangle ffmpeg would move or round."""
+    return (
+        f"crop='if(gte(iw,{x}+{w})*not(mod({x},hsub))*not(mod({w},hsub)),{w},-1)'"
+        f":'if(gte(ih,{y}+{h})*not(mod({y},vsub))*not(mod({h},vsub)),{h},-1)':{x}:{y}"
+    )
+
+
+def check_crop_bounds(failures: list[str]) -> bool:
+    """Crop a 64x64 4:2:0 frame with a real ffmpeg; return False without one."""
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        return False
+    luma = bytes((3 * col + 5 * row) % 256 for row in range(64) for col in range(64))
+    clip = b"YUV4MPEG2 W64 H64 F30:1 C420jpeg\nFRAME\n" + luma + bytes([128]) * 2048
+    sha = hashlib.sha256(clip).hexdigest()
+    stub = f'#!/bin/sh\nexec "{ffmpeg}" "$@"\n'
+    for x, y, valid in (
+        (48, 48, True),
+        (4, 8, True),
+        (50, 0, False),
+        (0, 50, False),
+        (1000, 1000, False),
+        (3, 0, False),
+        (0, 3, False),
+    ):
+        geometry = f"16x16+{x}+{y}"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = pathlib.Path(tmp)
+            corpus = tmpdir / "corpus"
+            corpus.mkdir()
+            # A cached file with the pinned sha256 needs no transfer.
+            (corpus / "clip.y4m").write_bytes(clip)
+            row = lock_row("http://127.0.0.1:1/clip.y4m", sha, geometry)
+            proc, _ = fetch_in(tmpdir, row, stub)
+            out = corpus / "clip.yuv"
+            if not valid:
+                if proc.returncode == 0 or "EXTRACT FAILED: clip" not in proc.stderr:
+                    failures.append(f"{geometry}: bad crop accepted: {proc.stderr!r}")
+                if out.exists():
+                    failures.append(f"{geometry}: clip left behind")
+                continue
+            want = b"".join(
+                luma[r * 64 + x : r * 64 + x + 16] for r in range(y, y + 16)
+            )
+            if proc.returncode or out.read_bytes()[:256] != want:
+                failures.append(f"{geometry}: wrong region: {proc.stderr!r}")
+    return True
+
+
 def check_geometry(port: int, failures: list[str]) -> None:
     """Verify native crop and bicubic scale arguments and output dimensions."""
     url = f"http://127.0.0.1:{port}/good.bin"
     for geometry, expected in (
-        ("16x16+4+8", "crop=16:16:4:8,format=yuv420p"),
-        ("16x16+0+0", "crop=16:16:0:0,format=yuv420p"),
+        ("16x16+4+8", f"{crop_filter(16, 16, 4, 8)},format=yuv420p"),
+        ("16x16+0+0", f"{crop_filter(16, 16, 0, 0)},format=yuv420p"),
         ("16x16", "scale=16:16:flags=bicubic,format=yuv420p"),
     ):
         row = lock_row(url, GOOD_SHA, geometry)
@@ -515,6 +567,8 @@ def main() -> int:
     check_range_failures(port, failures)
     check_invalid_pins(port, failures)
     check_geometry(port, failures)
+    if not check_crop_bounds(failures):
+        print("fetch-corpus.sh: no ffmpeg on PATH, crop bounds NOT checked")
     check_generated(port, failures)
     check_licences(port, failures)
     check_categories(failures)
