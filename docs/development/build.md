@@ -731,8 +731,8 @@ a whole fail closed with `file:line`. So does a workflow, an action or a local
 `uses:` path that leads out of the repository through a link or `..`, whether or not a
 step reads an output of that action; a file named on the command line may be anywhere.
 In a `|` or `>` block an expression may run over several lines; a finding names the
-line that opens it. `step-outputs-self-test` runs the planted
-cases on every platform.
+line it stands on, and an expression without an end the line that opens it.
+`step-outputs-self-test` runs the planted cases on every platform.
 
 No call may name a keyword argument and also forward its function's `**kw`
 unless the function removes that keyword from `kw` first. In
