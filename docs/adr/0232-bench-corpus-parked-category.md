@@ -4,6 +4,7 @@
 - **Status**: Accepted
 - **Date**: 2026-10-19
 - **Deciders**: Lusoris
+- **Amended by**: [ADR-0269](0269-noisy-corpus-byte-range.md): `noisy` has a pinned set, so decision 3 no longer applies
 - **Tags**: `bench`, `corpus`, `quality`
 - **Related**: [ADR-0228](0228-bench-corpus-categories.md), [ADR-0223](0223-noisy-source-bench-method.md)
 

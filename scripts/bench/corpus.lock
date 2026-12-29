@@ -16,6 +16,8 @@
 #
 # Pinned benchmark corpus — repeatable proof inputs. One clip per line:
 #   name | url | sha256 | ffmpeg-input-seek-args | scale | pixfmt | frames | fps | licence
+# url may end in #bytes=<first>-<last>: only that range is downloaded and hashed.
+# scale is <w>x<h>, or <w>x<h>+<x>+<y> for a crop at native resolution without scaling.
 # licence: SPDX identifier of the set's licence, `no-copyright` (the copyright file
 # disclaims copyright) or `generated` (made by fetch-corpus.sh, no source file).
 # fetch-corpus.sh refuses any other value. Every set is measured locally only:
@@ -42,8 +44,9 @@ bbb | https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/360/Big_Buck_Bunny_36
 #     grain_sigma 0.0124 vs 0.0131  -- NOT grainier; see below
 # It is deliberately NOT pinned as a grain source: this .webm is a VP9 distribution
 # copy (~6.9 Mbit/s for 4K) and the encode removed most of the grain. The ungraded
-# .y4m original does retain it but is 29.6 GB, which is not pinnable. For a grain
-# axis use run-bench.py's `--synth noise`, or inject seeded noise into real content --
+# .y4m original does retain it but is 29.6 GB. For captured noise use `chimera-dinner`
+# (a byte range of a raw master, below). For a grain axis use
+# run-bench.py's `--synth noise`, or inject seeded noise into real content --
 # both give a monotonic grain response (verified: grain_sigma 0.0132 -> 0.0214 as
 # injected noise goes 0 -> 20, with grain_flat 0.331 -> 0.005).
 # Host durability was the other reason to add it: media.xiph.org is a foundation-run
@@ -76,3 +79,10 @@ sintel-trailer | https://download.blender.org/durian/trailer/sintel_trailer-480p
 # highmotion: SVT Open Content 2022 "waterfall" proxy (AV1, 2.6 s, 50 fps).
 # SVT_Open_Content_Video_Test_Suite_2022_Natural_Complexity_v1-2-reduced.pdf: CC BY 4.0, SVT.
 svt-waterfall | https://media.xiph.org/svt/2022/ctc/proxy/svt_waterfall_3840x2160_50_10bit_420p.y4m-proxy.mp4 | 760e9df6e8f52c634ce3b4990a8998a5e68736b0040cf78559c00923c172c7fa | -ss 0.3 -t 2 | 640x360 | yuv420p | 48 | 50 | CC-BY-4.0
+
+# noisy: Netflix Open Content "Chimera" dinner scene, frames 0-47 of the raw 10-bit 4:2:2 master
+# (4096x2160 although the file name says 3840x2160), native 640x360 crop: sensor noise in a dark
+# interior with a slow pan (#413, ADR-0269). A 64-byte header and 48 frames of 35389446 bytes =
+# 1698693472 bytes (1.7 GB). Licence: creative-commons-attribution-4-intl-public-license.txt in
+# aom_test_materials/ (read 2026-12-29), CC BY 4.0, Netflix.
+chimera-dinner | https://s3.amazonaws.com/download.opencontent.netflix.com/aom_test_materials/Chimera/Chimera-ep02_3840x2160_2997fps_10bit_422.y4m#bytes=0-1698693471 | 9a6fc0f6a4d28332e364f422d8011c7625c00c9fbb64508d75c50520f368604f | -ss 0 | 640x360+200+300 | yuv420p | 48 | 30 | CC-BY-4.0

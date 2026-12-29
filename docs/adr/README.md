@@ -177,3 +177,4 @@ sibling keep vmafx's number (e.g. 0100, 0108) for an easy cross-walk.
 | [0266](0266-release-tag-identity.md) | A release tag names the declared tagger and the forge reads it as verified | Accepted |
 | [0267](0267-docs-site.md) | The documentation is served as a website from the repository | Accepted |
 | [0268](0268-site-commonmark-comparison.md) | The site build compares every page with a CommonMark rendering | Proposed |
+| [0269](0269-noisy-corpus-byte-range.md) | The `noisy` corpus set is a byte range of a raw master, cropped at native resolution | Accepted |
