@@ -191,8 +191,10 @@ while IFS='|' read -r name url sha seek scale pixfmt frames fps licence; do
         # grid, both without an error. Size -1 makes it refuse them instead.
         # The leading format fixes the order: without it ffmpeg converts before
         # the crop only when the row has a seek, and the grid depends on that.
+        # The trailing format is for packed formats such as yuyv422: crop cannot
+        # take them, so ffmpeg crops another layout and would write that one.
         filter="format=$pixfmt,crop='if(gte(iw,$x+$w)*not(mod($x,hsub))*not(mod($w,hsub)),$w,-1)'"
-        filter+=":'if(gte(ih,$y+$h)*not(mod($y,vsub))*not(mod($h,vsub)),$h,-1)':$x:$y"
+        filter+=":'if(gte(ih,$y+$h)*not(mod($y,vsub))*not(mod($h,vsub)),$h,-1)':$x:$y,format=$pixfmt"
     else
         filter="scale=$w:$h:flags=bicubic,format=$pixfmt"
     fi

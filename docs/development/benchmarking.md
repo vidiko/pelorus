@@ -126,7 +126,7 @@ forms of the lock syntax:
 - **Native crop**: a `scale` value of `<w>x<h>+<x>+<y>` crops that rectangle and does not
   scale, because scaling averages sensor noise away. A rectangle that leaves the frame, or
   that is not aligned to the chroma grid of the row's `pixfmt` (even values for `yuv420p`),
-  fails the extraction. The clip is converted to `pixfmt` before the crop.
+  fails the extraction. The clip is converted to `pixfmt` before the crop and written in `pixfmt`.
 
 The download is 1.7 GB. On a link slower than about 23 Mbit/s, raise `CURL_MAX_TIME` (600 s per
 attempt by default). The clips that did not qualify are listed in

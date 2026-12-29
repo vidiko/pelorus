@@ -5,7 +5,8 @@
 
 Checks that `pelorus-shell-pipe-into-grep-q` in `.semgrep.yml`:
 (a) reports grep -q behind a pipe in every spelling the planted script holds,
-    and leaves grep on a file, a here-string, `||` and grep -c alone;
+    and leaves grep on a file, a here-string, `||`, grep -c, a comment line
+    and a -q that is a search text alone;
 (b) reports ffmpeg-patches/test/grain-score-smoke.sh once when its psnr
     lookup goes back to awk piped into grep -qx;
 (c) finds nothing in the real tree, and the scan did read that script.
@@ -51,6 +52,23 @@ false || grep -q psnr list.txt
 awk '{print $2}' list.txt | grep -c psnr
 awk '{print $2}' list.txt | grep -v -- psnr
 awk '{print $2}' list.txt | sort; grep -q psnr list.txt
+printf '%s\n' x | grep '-q' x  # hit
+printf '%s\n' x | grep "--quiet" x  # hit
+printf '%s\n' x | grep -m 1 -q x  # hit
+printf '%s\n' x | grep x >/dev/null 2>&1 -q  # hit
+printf '%s\n' x | LC_ALL=C grep -q x  # hit
+printf '%s\n' x | /usr/bin/grep -q x  # hit
+printf '%s\n' x | \grep -q x  # hit
+printf '%s\n' x | sudo grep -q x  # hit
+printf '%s\n' x | ! grep -q x  # hit
+printf '%s\n' x | { grep -q x; }  # hit
+printf '%s\n' x | (grep -q x)  # hit
+printf '%s\n' -q | grep -- -q
+printf '%s\n' -q | grep -e -q
+printf '%s\n' q | grep -eq
+printf '%s\n' -q | grep --regexp -q
+  # an old line: printf x | grep -q x
+case $x in a|grep) y -q ;; esac
 """
 CONTINUED_LINE = 11
 

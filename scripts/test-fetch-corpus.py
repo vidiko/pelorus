@@ -125,9 +125,11 @@ def lock_row(
     name: str = "clip",
     licence: str = DEFAULT_LICENCE,
     seek: str = "-ss 0",
+    pixfmt: str = "yuv420p",
 ) -> str:
     """Build a fixture row, allowing an omitted licence column."""
-    return f"{name} | {url} | {sha} | {seek} | {geometry} | yuv420p | 1 | 30{licence}\n"
+    row = f"{name} | {url} | {sha} | {seek} | {geometry} | {pixfmt} | 1 | 30"
+    return f"{row}{licence}\n"
 
 
 def fetch_in(
@@ -436,6 +438,27 @@ def crop_problem(
     return ""
 
 
+def packed_crop_problem(stub: str) -> str:
+    """Crop to yuyv422, where every second output byte is luma."""
+    luma, clip = y4m_clip("422")
+    with tempfile.TemporaryDirectory() as tmp:
+        tmpdir = pathlib.Path(tmp)
+        corpus = tmpdir / "corpus"
+        corpus.mkdir()
+        (corpus / "clip.y4m").write_bytes(clip)
+        sha = hashlib.sha256(clip).hexdigest()
+        url = "http://127.0.0.1:1/clip.y4m"
+        row = lock_row(url, sha, "16x8+4+6", pixfmt="yuyv422")
+        proc, _ = fetch_in(tmpdir, row, stub)
+        if proc.returncode:
+            return f"yuyv422 crop failed: {proc.stderr!r}"
+        want = b"".join(luma[r * 64 + 4 : r * 64 + 20] for r in range(6, 14))
+        got = (corpus / "clip.yuv").read_bytes()
+        if len(got) != 2 * len(want) or got[::2] != want:
+            return "yuyv422 crop written in another pixel layout"
+    return ""
+
+
 def check_crop_bounds(failures: list[str]) -> bool:
     """Crop 64x64 frames to yuv420p with a real ffmpeg; return False without one."""
     ffmpeg = shutil.which("ffmpeg")
@@ -460,6 +483,9 @@ def check_crop_bounds(failures: list[str]) -> bool:
             problem = crop_problem(stub, chroma, seek, rect, valid)
             if problem:
                 failures.append(f"{rect} from {chroma}, seek {seek!r}: {problem}")
+    problem = packed_crop_problem(stub)
+    if problem:
+        failures.append(problem)
     return True
 
 
@@ -468,8 +494,8 @@ def check_geometry(port: int, failures: list[str]) -> None:
     url = f"http://127.0.0.1:{port}/good.bin"
     # Width and height differ, so a swap of the two cannot pass.
     for geometry, expected in (
-        ("16x8+4+6", f"format=yuv420p,{crop_filter(16, 8, 4, 6)}"),
-        ("16x8+0+0", f"format=yuv420p,{crop_filter(16, 8, 0, 0)}"),
+        ("16x8+4+6", f"format=yuv420p,{crop_filter(16, 8, 4, 6)},format=yuv420p"),
+        ("16x8+0+0", f"format=yuv420p,{crop_filter(16, 8, 0, 0)},format=yuv420p"),
         ("16x8", "scale=16:8:flags=bicubic,format=yuv420p"),
     ):
         row = lock_row(url, GOOD_SHA, geometry)
