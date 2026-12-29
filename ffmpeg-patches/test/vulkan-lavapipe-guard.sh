@@ -87,8 +87,8 @@ check_text()
         problem "expected exactly one Vulkan device (set VK_DRIVER_FILES to the lavapipe ICD), found $count"
     fi
     if rule_on device_type &&
-        grep '^[[:space:]]*deviceType[[:space:]]*=' "$text_file" |
-        grep -qv 'PHYSICAL_DEVICE_TYPE_CPU'; then
+        awk '/^[[:space:]]*deviceType[[:space:]]*=/ && !/PHYSICAL_DEVICE_TYPE_CPU/ { other = 1 }
+            END { exit !other }' "$text_file"; then
         problem "a device is not PHYSICAL_DEVICE_TYPE_CPU; the lane is software-Vulkan only"
     fi
     if rule_on driver &&

@@ -41,6 +41,14 @@ pel_fail()
     exit 1
 }
 
+# Whether column 2 of an `ffmpeg -decoders` or `-filters` listing names $1. awk
+# reads the whole file: grep -q behind a pipe leaves at the first match, the
+# writer dies of SIGPIPE and pipefail turns the match into "not found".
+pel_listed()
+{
+    awk -v name="$1" '$2 == name { found = 1 } END { exit !found }' "$2"
+}
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 FIXTURE="$HERE/fixtures/grain-av1-fgs.ivf"
@@ -55,11 +63,11 @@ GRAIN_SCORE_SCRIPT="${GRAIN_SCORE_SCRIPT_OVERRIDE:-$ROOT/scripts/grain-score.sh}
 "$PEL_FFMPEG" -nostdin -hide_banner -decoders >"$PEL_OUT/decoders.txt" 2>&1 || pel_fail "ffmpeg -decoders failed"
 "$PEL_FFMPEG" -nostdin -hide_banner -filters >"$PEL_OUT/filters.txt" 2>&1 || pel_fail "ffmpeg -filters failed"
 
-if ! awk '{print $2}' "$PEL_OUT/decoders.txt" | grep -qx "libdav1d"; then
+if ! pel_listed libdav1d "$PEL_OUT/decoders.txt"; then
     pel_skip "no libdav1d decoder in $PEL_FFMPEG"
 fi
 
-if ! awk '{print $2}' "$PEL_OUT/filters.txt" | grep -qx "psnr"; then
+if ! pel_listed psnr "$PEL_OUT/filters.txt"; then
     pel_skip "no psnr filter in $PEL_FFMPEG"
 fi
 

@@ -397,6 +397,27 @@ rules:
         - /scripts/**/*.sh
     pattern-regex: >-
       \bpel_(?:skip|fail)\b(?:[^\n"';\\]|\\\r?\n|"(?:[^\n"\\$]|\\.|\$(?!\()|\$\([^\n)]*\))*"|'[^'\n]*')*?(?:"(?:[^\n"\\$]|\\.|\$(?!\()|\$\([^\n)]*\))*?)?\$\([^\n)]*?\bhead\s+(?:[^\n)|]*?\s)?(?:-n\s*1|-1)\b[^\n)]*?\)
+  - id: pelorus-shell-pipe-into-grep-q
+    # grep -q leaves at the first match. A writer that still has output then
+    # dies of SIGPIPE, and under `set -o pipefail` the pipeline reports 141:
+    # a match reads as "not found", now and then, by scheduling. The arm64 job
+    # of CI run 52601228127 skipped the grain score smoke that way with "no
+    # psnr filter" on a build that has one. Read the file with grep or one awk
+    # program, or hand a variable over with a here-string or [[ ]].
+    # scripts/test-semgrep-pipe-grep-q.py plants each case.
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      Do not pipe into grep -q: grep leaves at the first match, the writer can
+      die of SIGPIPE, and pipefail then reports the match as a failure. Give
+      grep the file or a here-string, or use one awk program.
+    paths:
+      include:
+        - "*.sh"
+        - "**/*.sh"
+    pattern-regex: >-
+      (?<!\|)\|&?\s*(?:(?:\\\r?\n|\#[^\n]*\n)\s*)*(?:command\s+)?[efz]?grep\b(?:[^\n|;&"'\\]|\\\r?\n|\\.|"(?:[^"\\]|\\.)*"|'[^']*')*?\s(?:-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)\b
+
   - id: pelorus-shell-splice-into-inline-source
     # Splicing a shell expansion directly into inline interpreter source
     # code by closing and reopening the outer single quote (`'"$var"'`,

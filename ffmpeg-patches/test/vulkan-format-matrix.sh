@@ -199,7 +199,7 @@ pel_check_validation "$PEL_OUTPUT_ROOT/device-probe.stdout" \
     echo "FFmpeg: $PEL_FFMPEG_BIN"
     echo "Device: ${PEL_VULKAN_DEVICE:-default}"
     echo "Validation: $PEL_VALIDATION_ENABLED"
-    "$PEL_FFMPEG_BIN" -version | head -n 1
+    "$PEL_FFMPEG_BIN" -version | sed -n 1p
 } >"$PEL_OUTPUT_ROOT/environment.txt"
 
 # Analyzer values must remain in the same logical sample domain across 8-bit,

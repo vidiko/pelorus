@@ -41,6 +41,14 @@ pel_fail()
     exit 1
 }
 
+# Whether column 2 of an `ffmpeg -decoders` or `-filters` listing names $1. awk
+# reads the whole file: grep -q behind a pipe leaves at the first match, the
+# writer dies of SIGPIPE and pipefail turns the match into "not found".
+pel_listed()
+{
+    awk -v name="$1" '$2 == name { found = 1 } END { exit !found }' "$2"
+}
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 FIXTURE="$HERE/fixtures/grain-h274-fgc.hevc"
@@ -53,11 +61,11 @@ GRAIN_SCORE_SCRIPT="$ROOT/scripts/grain-score.sh"
 "$PEL_FFMPEG" -nostdin -hide_banner -decoders >"$PEL_OUT/decoders.txt" 2>&1 || pel_fail "ffmpeg -decoders failed"
 "$PEL_FFMPEG" -nostdin -hide_banner -filters >"$PEL_OUT/filters.txt" 2>&1 || pel_fail "ffmpeg -filters failed"
 
-if ! awk '{print $2}' "$PEL_OUT/decoders.txt" | grep -qx "hevc"; then
+if ! pel_listed hevc "$PEL_OUT/decoders.txt"; then
     pel_skip "no HEVC decoder in $PEL_FFMPEG"
 fi
 
-if ! awk '{print $2}' "$PEL_OUT/filters.txt" | grep -qx "psnr"; then
+if ! pel_listed psnr "$PEL_OUT/filters.txt"; then
     pel_skip "no psnr filter in $PEL_FFMPEG"
 fi
 
@@ -170,7 +178,7 @@ else
 fi
 
 # c5: --metric vmaf on binary without libvmaf -> exit 1 naming libvmaf (only when -filters lacks libvmaf; else skip case by name)
-if awk '{print $2}' "$PEL_OUT/filters.txt" | grep -qx "libvmaf"; then
+if pel_listed libvmaf "$PEL_OUT/filters.txt"; then
     echo "SKIP: c5 --metric vmaf on binary without libvmaf (binary has libvmaf)"
 else
     c5_out="$PEL_OUT/c5"
