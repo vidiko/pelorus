@@ -59,7 +59,7 @@ The measurements need the local harness above and a Vulkan device; the clips dow
 
 The first search left out the Netflix Open Content masters because of their size. A raw `.y4m` stores frames of a fixed size one after another, and the host answers HTTP range requests, so a window of frames can be fetched alone. The search fetched 8 to 48 frames per clip and looked at native 640x360 crops, with the denoiser settings and the 30 % bar of the first search.
 
-`Chimera-ep02`, frames 0 to 47, passes with a crop at 200,300: 0.0114 to 0.0066 (−42 %). It is pinned as `chimera-dinner`.
+`Chimera-ep02`, frames 0 to 47, passes with a crop at 200,300: 0.0114 to 0.0066 (−42 %). It is pinned as `chimera-dinner`. The runs in this section cropped the 4:2:2 source before the conversion to 4:2:0, while `fetch-corpus.sh` converts first. The luma of the pinned clip is the same in both orders; chroma differs by at most 2 code values.
 
 ### Selection
 

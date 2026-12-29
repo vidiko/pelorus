@@ -14,8 +14,8 @@
 # For large sources, append #bytes=N-M to an HTTP URL to fetch and hash just
 # those M-N+1 bytes (both endpoints inclusive). Other URLs fetch the whole file.
 # WxH scales to that size. WxH+X+Y crops at native resolution from offset X,Y.
-# A crop outside the frame or off the chroma grid of pixfmt fails the extraction
-# (with a seek, ffmpeg converts to pixfmt before it crops).
+# A crop row is converted to pixfmt first. A crop outside the frame or off the
+# chroma grid of pixfmt fails the extraction.
 # Dimensions are positive. Offsets and byte positions may be zero. All use
 # decimal integers of at most 18 digits without leading zeros. Generated
 # lavfi:gradients clips take a WxH size only, with no byte range.
@@ -189,10 +189,12 @@ while IFS='|' read -r name url sha seek scale pixfmt frames fps licence; do
         x="${BASH_REMATCH[4]}"; y="${BASH_REMATCH[5]}"
         # ffmpeg moves a crop that leaves the frame and rounds one off the chroma
         # grid, both without an error. Size -1 makes it refuse them instead.
-        filter="crop='if(gte(iw,$x+$w)*not(mod($x,hsub))*not(mod($w,hsub)),$w,-1)'"
+        # The leading format fixes the order: without it ffmpeg converts before
+        # the crop only when the row has a seek, and the grid depends on that.
+        filter="format=$pixfmt,crop='if(gte(iw,$x+$w)*not(mod($x,hsub))*not(mod($w,hsub)),$w,-1)'"
         filter+=":'if(gte(ih,$y+$h)*not(mod($y,vsub))*not(mod($h,vsub)),$h,-1)':$x:$y"
     else
-        filter="scale=$w:$h:flags=bicubic"
+        filter="scale=$w:$h:flags=bicubic,format=$pixfmt"
     fi
     yuv="$CORPUS/$name.yuv"
 
@@ -247,7 +249,7 @@ while IFS='|' read -r name url sha seek scale pixfmt frames fps licence; do
         echo "  sha256 OK; extracting pinned segment $seek -> $yuv"
         # shellcheck disable=SC2086
         if ! "$FFMPEG" -hide_banner -loglevel error -y $seek -i "$local_dl" \
-            -vf "${filter},format=${pixfmt}" \
+            -vf "$filter" \
             -frames:v "$frames" -an -f rawvideo "$yuv"; then
             rm -f -- "$yuv"
             echo "  EXTRACT FAILED: $name (ffmpeg extraction failed, geometry $scale)" >&2

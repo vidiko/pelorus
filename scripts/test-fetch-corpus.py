@@ -124,9 +124,10 @@ def lock_row(
     *,
     name: str = "clip",
     licence: str = DEFAULT_LICENCE,
+    seek: str = "-ss 0",
 ) -> str:
     """Build a fixture row, allowing an omitted licence column."""
-    return f"{name} | {url} | {sha} | -ss 0 | {geometry} | yuv420p | 1 | 30{licence}\n"
+    return f"{name} | {url} | {sha} | {seek} | {geometry} | yuv420p | 1 | 30{licence}\n"
 
 
 def fetch_in(
@@ -210,11 +211,13 @@ def run_check_categories(
 
 def check_downloads(port: int, failures: list[str]) -> None:
     """Check HTTP errors, deadlines, checksum failures and extraction cleanup."""
-    for name, sha, label in (
-        ("missing.bin", GOOD_SHA, "404"),
-        ("corrupt.bin", GOOD_SHA, "checksum mismatch"),
+    for name, sha, label, error in (
+        ("missing.bin", GOOD_SHA, "404", "DOWNLOAD FAILED"),
+        ("corrupt.bin", GOOD_SHA, "checksum mismatch", "SHA MISMATCH"),
     ):
         rc, _elapsed, left, err = run_fetch(port, name, sha)
+        if f"  {error}{NAMED}" not in err:
+            failures.append(f"{label}: expected {error}: {err!r}")
         if rc == 0:
             failures.append(f"{label}: fetch exited 0")
         if left:
@@ -318,15 +321,31 @@ def check_range_failures(port: int, failures: list[str]) -> None:
             )
 
     # A cached copy with the pinned SHA must still have the requested length.
+    for span, error in (("0-99", "DOWNLOAD FAILED"), ("0-2", "SHA MISMATCH")):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = pathlib.Path(tmp)
+            corpus = tmpdir / "corpus"
+            corpus.mkdir()
+            (corpus / f"ranged.bin.{span}").write_bytes(GOOD_BODY)
+            url = f"http://127.0.0.1:{port}/ranged.bin#bytes={span}"
+            proc, _ = fetch_in(tmpdir, lock_row(url, GOOD_SHA))
+            if proc.returncode != 1 or f"{error}: clip" not in proc.stderr:
+                failures.append(
+                    f"cached range {span}: {proc.returncode}, {proc.stderr!r}"
+                )
+
+
+def check_corrupt_cache(port: int, failures: list[str]) -> None:
+    """Replace a cached file whose content does not match the pin."""
     with tempfile.TemporaryDirectory() as tmp:
         tmpdir = pathlib.Path(tmp)
-        corpus = tmpdir / "corpus"
-        corpus.mkdir()
-        (corpus / "ranged.bin.0-99").write_bytes(GOOD_BODY)
-        url = f"http://127.0.0.1:{port}/ranged.bin#bytes=0-99"
-        proc, _ = fetch_in(tmpdir, lock_row(url, GOOD_SHA))
-        if proc.returncode != 1 or "DOWNLOAD FAILED: clip" not in proc.stderr:
-            failures.append(f"short cached range: {proc.returncode}, {proc.stderr!r}")
+        cached = tmpdir / "corpus" / "good.bin"
+        cached.parent.mkdir()
+        cached.write_bytes(b"x" * len(GOOD_BODY))
+        row = lock_row(f"http://127.0.0.1:{port}/good.bin", GOOD_SHA)
+        proc, _ = fetch_in(tmpdir, row)
+        if proc.returncode or cached.read_bytes() != GOOD_BODY:
+            failures.append(f"corrupt cache: {proc.returncode}, {proc.stderr!r}")
 
 
 def check_invalid_pins(port: int, failures: list[str]) -> None:
@@ -382,45 +401,65 @@ def crop_filter(w: int, h: int, x: int, y: int) -> str:
     )
 
 
+def y4m_clip(chroma: str) -> tuple[bytes, bytes]:
+    """Return the luma plane and the one-frame 64x64 file for a chroma format."""
+    luma = bytes((3 * col + 5 * row) % 256 for row in range(64) for col in range(64))
+    size = {"420jpeg": 2048, "422": 4096}[chroma]
+    header = f"YUV4MPEG2 W64 H64 F30:1 C{chroma}\nFRAME\n".encode()
+    return luma, header + luma + bytes([128]) * size
+
+
+def crop_problem(
+    stub: str, chroma: str, seek: str, rect: tuple[int, int, int, int], valid: bool
+) -> str:
+    """Crop one cached clip and return what is wrong, or an empty string."""
+    w, h, x, y = rect
+    luma, clip = y4m_clip(chroma)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmpdir = pathlib.Path(tmp)
+        corpus = tmpdir / "corpus"
+        corpus.mkdir()
+        # A cached file with the pinned sha256 needs no transfer.
+        (corpus / "clip.y4m").write_bytes(clip)
+        sha = hashlib.sha256(clip).hexdigest()
+        url = "http://127.0.0.1:1/clip.y4m"
+        row = lock_row(url, sha, f"{w}x{h}+{x}+{y}", seek=seek)
+        proc, _ = fetch_in(tmpdir, row, stub)
+        out = corpus / "clip.yuv"
+        if not valid:
+            if proc.returncode == 0 or "EXTRACT FAILED: clip" not in proc.stderr:
+                return f"bad crop accepted: {proc.stderr!r}"
+            return "clip left behind" if out.exists() else ""
+        want = b"".join(luma[r * 64 + x : r * 64 + x + w] for r in range(y, y + h))
+        if proc.returncode or out.read_bytes()[: w * h] != want:
+            return f"wrong region: {proc.stderr!r}"
+    return ""
+
+
 def check_crop_bounds(failures: list[str]) -> bool:
-    """Crop a 64x64 4:2:0 frame with a real ffmpeg; return False without one."""
+    """Crop 64x64 frames to yuv420p with a real ffmpeg; return False without one."""
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         return False
-    luma = bytes((3 * col + 5 * row) % 256 for row in range(64) for col in range(64))
-    clip = b"YUV4MPEG2 W64 H64 F30:1 C420jpeg\nFRAME\n" + luma + bytes([128]) * 2048
-    sha = hashlib.sha256(clip).hexdigest()
     stub = f'#!/bin/sh\nexec "{ffmpeg}" "$@"\n'
-    for w, h, x, y, valid in (
-        (16, 8, 48, 56, True),
-        (16, 8, 4, 6, True),
-        (16, 16, 50, 0, False),
-        (16, 16, 0, 50, False),
-        (16, 16, 1000, 1000, False),
-        (16, 16, 3, 0, False),
-        (16, 16, 0, 3, False),
-        (15, 16, 0, 0, False),
-        (16, 15, 0, 0, False),
+    # 4:2:2 allows odd rows, yuv420p does not. The result must not depend on the
+    # seek, which moves the conversion that ffmpeg inserts on its own.
+    sources = [(c, s) for c in ("420jpeg", "422") for s in ("-ss 0", "")]
+    for rect, valid in (
+        ((16, 8, 48, 56), True),
+        ((16, 8, 4, 6), True),
+        ((16, 16, 50, 0), False),
+        ((16, 16, 0, 50), False),
+        ((16, 16, 1000, 1000), False),
+        ((16, 16, 3, 0), False),
+        ((16, 16, 0, 3), False),
+        ((15, 16, 0, 0), False),
+        ((16, 15, 0, 0), False),
     ):
-        geometry = f"{w}x{h}+{x}+{y}"
-        with tempfile.TemporaryDirectory() as tmp:
-            tmpdir = pathlib.Path(tmp)
-            corpus = tmpdir / "corpus"
-            corpus.mkdir()
-            # A cached file with the pinned sha256 needs no transfer.
-            (corpus / "clip.y4m").write_bytes(clip)
-            row = lock_row("http://127.0.0.1:1/clip.y4m", sha, geometry)
-            proc, _ = fetch_in(tmpdir, row, stub)
-            out = corpus / "clip.yuv"
-            if not valid:
-                if proc.returncode == 0 or "EXTRACT FAILED: clip" not in proc.stderr:
-                    failures.append(f"{geometry}: bad crop accepted: {proc.stderr!r}")
-                if out.exists():
-                    failures.append(f"{geometry}: clip left behind")
-                continue
-            want = b"".join(luma[r * 64 + x : r * 64 + x + w] for r in range(y, y + h))
-            if proc.returncode or out.read_bytes()[: w * h] != want:
-                failures.append(f"{geometry}: wrong region: {proc.stderr!r}")
+        for chroma, seek in sources:
+            problem = crop_problem(stub, chroma, seek, rect, valid)
+            if problem:
+                failures.append(f"{rect} from {chroma}, seek {seek!r}: {problem}")
     return True
 
 
@@ -429,8 +468,8 @@ def check_geometry(port: int, failures: list[str]) -> None:
     url = f"http://127.0.0.1:{port}/good.bin"
     # Width and height differ, so a swap of the two cannot pass.
     for geometry, expected in (
-        ("16x8+4+6", f"{crop_filter(16, 8, 4, 6)},format=yuv420p"),
-        ("16x8+0+0", f"{crop_filter(16, 8, 0, 0)},format=yuv420p"),
+        ("16x8+4+6", f"format=yuv420p,{crop_filter(16, 8, 4, 6)}"),
+        ("16x8+0+0", f"format=yuv420p,{crop_filter(16, 8, 0, 0)}"),
         ("16x8", "scale=16:8:flags=bicubic,format=yuv420p"),
     ):
         row = lock_row(url, GOOD_SHA, geometry)
@@ -590,6 +629,7 @@ def main() -> int:
     check_downloads(port, failures)
     check_range_cache(port, failures)
     check_range_failures(port, failures)
+    check_corrupt_cache(port, failures)
     check_invalid_pins(port, failures)
     check_geometry(port, failures)
     bounds = check_crop_bounds(failures)
