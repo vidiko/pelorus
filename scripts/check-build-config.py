@@ -115,7 +115,6 @@ WINDOWS_MSVC_TOKENS = WINDOWS_MSVC_BLOCK_TOKENS + WINDOWS_MSVC_COMMANDS
 PIN_PROJECTIONS = (
     ROOT / "README.md",
     ROOT / "AGENTS.md",
-    ROOT / "CLAUDE.md",
     ROOT / "ffmpeg-patches" / "README.md",
     ROOT / "ffmpeg-patches" / "series.txt",
 )
@@ -570,7 +569,7 @@ def validate_current_surfaces(values: dict[str, str]) -> list[str]:
         errors.append("meson.build: project version not found")
     else:
         release = f"v{version_match.group(1)}"
-        for path in (ROOT / "README.md", ROOT / "CLAUDE.md"):
+        for path in (ROOT / "README.md", ROOT / "AGENTS.md"):
             relative = path.relative_to(ROOT).as_posix()
             source, read_errors = read_tracked_text(path)
             errors.extend(read_errors)

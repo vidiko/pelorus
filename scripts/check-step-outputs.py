@@ -209,34 +209,52 @@ def is_action_path(path: pathlib.Path) -> bool:
     return path.name in {"action.yml", "action.yaml"}
 
 
+def with_newlines(short: str, replaced: str) -> str:
+    """Return SHORT with the newlines of REPLACED, so later text keeps its line."""
+    return short + "\n" * replaced.count("\n")
+
+
 def extract_expr_refs(
     expr: str,
     lineno: int,
     display: str,
     reading_step_index: int | None,
+    newline_lines: int,
 ) -> tuple[list[OutputRef], list[str]]:
-    """Extract `steps.ID.outputs.NAME` references and reject dynamic indexing."""
-    scrubbed = STRING_RE.sub(lambda m: m[0] if m[1] else "''", expr)
+    """Extract `steps.ID.outputs.NAME` references and reject dynamic indexing.
+
+    A finding names the line it stands on: LINENO and NEWLINE_LINES for each newline
+    before it.
+    """
+    scrubbed = STRING_RE.sub(
+        lambda m: m[0] if m[1] else with_newlines("''", m[0]), expr
+    )
     refs: list[OutputRef] = []
     for match in STEP_OUTPUT_RE.finditer(scrubbed):
         step_id = match.group(1) or match.group(2) or match.group(3) or ""
         output = match.group(4) or match.group(5) or match.group(6) or ""
-        refs.append(OutputRef(step_id, output, lineno, reading_step_index))
-    remainder = STEP_OUTPUT_RE.sub("", scrubbed)
+        line = lineno + newline_lines * scrubbed.count("\n", 0, match.start())
+        refs.append(OutputRef(step_id, output, line, reading_step_index))
+    remainder = STEP_OUTPUT_RE.sub(lambda m: with_newlines("", m[0]), scrubbed)
     errors: list[str] = []
-    if UNREAD_STEPS_RE.search(remainder):
+    unread = UNREAD_STEPS_RE.search(remainder)
+    if unread is not None:
+        line = lineno + newline_lines * remainder.count("\n", 0, unread.start())
         errors.append(
-            f"{display}:{lineno}: unsupported dynamic steps output expression in {expr.strip()!r}"
+            f"{display}:{line}: unsupported dynamic steps output expression in {expr.strip()!r}"
         )
     return refs, errors
 
 
-def split_expressions(text: str) -> tuple[list[str], str] | None:
-    """Return the `${{ }}` bodies and the text with '' in their place; None if one is open.
+def split_expressions(text: str) -> tuple[list[tuple[int, str]], str, int]:
+    """Return the `${{ }}` spans, the text with '' in their place and the open offset.
+
+    A span is its offset and its body. The '' keeps the newlines of its span. The open
+    offset is that of a `${{` without an end, or -1.
 
     It stops at the first span without an end, so the time grows with the text only.
     """
-    bodies: list[str] = []
+    spans: list[tuple[int, str]] = []
     rest: list[str] = []
     at = 0
     for _ in range(text.count("${{")):
@@ -245,11 +263,11 @@ def split_expressions(text: str) -> tuple[list[str], str] | None:
             break
         match = EXPR_BODY_RE.match(text, start + 3)
         if match is None:
-            return None
-        bodies.append(match.group(1))
-        rest += [text[at:start], "''"]
+            return spans, "".join(rest) + text[at:], start
+        spans.append((start, match.group(1)))
+        rest += [text[at:start], with_newlines("''", match.group())]
         at = match.end()
-    return bodies, "".join(rest) + text[at:]
+    return spans, "".join(rest) + text[at:], -1
 
 
 def line_output_refs(
@@ -259,23 +277,36 @@ def line_output_refs(
     reading_step_index: int | None,
     *,
     bare_expr: bool = False,
+    in_block: bool = False,
 ) -> tuple[list[OutputRef], list[str]]:
-    """Scan `${{ ... }}` spans (or an entire `if:` expression) on one line."""
+    """Scan `${{ ... }}` spans (or an entire `if:` expression) in text from line LINENO.
+
+    A finding in a block names the line it stands on, and an unclosed span the line
+    that opens it. Elsewhere a newline in TEXT is a decoded escape, not a line of the
+    file.
+    """
+    newline_lines = 1 if in_block else 0
     refs: list[OutputRef] = []
     errors: list[str] = []
     if "${{" in text:
-        spans = split_expressions(text)
-        if spans is None:
-            return [], [f"{display}:{lineno}: unclosed '${{{{' expression"]
-        for body in spans[0]:
-            found, errs = extract_expr_refs(body, lineno, display, reading_step_index)
+        spans, rest, open_at = split_expressions(text)
+        if open_at >= 0:
+            line = lineno + newline_lines * text.count("\n", 0, open_at)
+            return [], [f"{display}:{line}: unclosed '${{{{' expression"]
+        for start, body in spans:
+            line = lineno + newline_lines * text.count("\n", 0, start)
+            found, errs = extract_expr_refs(
+                body, line, display, reading_step_index, newline_lines
+            )
             refs.extend(found)
             errors.extend(errs)
         if not bare_expr:
             return refs, errors
-        text = spans[1]
+        text = rest
     if bare_expr:
-        found, errs = extract_expr_refs(text, lineno, display, reading_step_index)
+        found, errs = extract_expr_refs(
+            text, lineno, display, reading_step_index, newline_lines
+        )
         refs.extend(found)
         errors.extend(errs)
     return refs, errors
@@ -401,6 +432,22 @@ def goes_on(lines: list[str], idx: int, key_indent: int) -> bool:
     return len(following) - len(following.lstrip(" ")) > key_indent
 
 
+def join_open_expressions(block: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """Join block lines while a `${{` is open, with the newlines that count the lines."""
+    joined: list[tuple[int, str]] = []
+    is_open = False
+    for lineno, text in block:
+        if not is_open:
+            joined.append((lineno, text))
+        else:
+            first, before = joined[-1]
+            joined[-1] = (first, before + "\n" + text)
+            if "}}" not in text:
+                continue
+        is_open = split_expressions(joined[-1][1])[2] >= 0
+    return joined
+
+
 def consume_value_lines(
     lines: list[str],
     idx: int,
@@ -422,13 +469,18 @@ def consume_value_lines(
             return "", next_idx, [], [err]
         refs: list[OutputRef] = []
         errors: list[str] = []
-        for sub_ln, sub_text in block:
+        joiner = " " if val.startswith(">") else "\n"
+        for sub_ln, sub_text in join_open_expressions(block):
             found, errs = line_output_refs(
-                sub_text, sub_ln, display, step_index, bare_expr=is_if
+                sub_text,
+                sub_ln,
+                display,
+                step_index,
+                bare_expr=is_if,
+                in_block=True,
             )
             refs.extend(found)
             errors.extend(errs)
-        joiner = " " if val.startswith(">") else "\n"
         return joiner.join(t for _, t in block), next_idx, refs, errors
     text = unquote_scalar(val)
     refs, errors = line_output_refs(text, lineno, display, step_index, bare_expr=is_if)
@@ -2370,6 +2422,95 @@ YAML_CASES: tuple[tuple[str, str, str | None], ...] = (
         "name_in_quoted_text",
         "    steps:\n      - run: a ${{ 'steps.no.outputs.v' }}\n",
         None,
+    ),
+    (
+        "folded_expression",
+        "    steps:\n      - env:\n          A: >-\n            ${{ github.sha ||\n"
+        "            github.run_id }}\n        run: a\n",
+        None,
+    ),
+    (
+        "folded_expression_reads_step",
+        "    steps:\n      - env:\n          A: >-\n            ${{ github.sha ||\n"
+        "            steps.no.outputs.v }}\n        run: a\n",
+        NO_STEP,
+    ),
+    (
+        "literal_expression_reads_step",
+        "    steps:\n      - run: |\n          a ${{ github.sha ||\n"
+        "          steps.no.outputs.v }}\n",
+        NO_STEP,
+    ),
+    (
+        "folded_expression_then_step",
+        "    steps:\n      - run: |\n          a ${{ github.sha ||\n"
+        "          github.run_id }}\n          b ${{ steps.no.outputs.v }}\n",
+        f":10: {NO_STEP}",
+    ),
+    (
+        "folded_expression_never_closed",
+        "    steps:\n      - run: |\n          a ${{ github.sha ||\n"
+        "          github.run_id\n",
+        ":8: unclosed",
+    ),
+    (
+        "expression_opens_on_a_joined_line",
+        "    steps:\n      - run: |\n          a ${{ github.sha ||\n"
+        "          github.run_id }} ${{ steps.no.outputs.v }}\n",
+        f":9: {NO_STEP}",
+    ),
+    (
+        "folded_expression_opens_on_a_joined_line",
+        "    steps:\n      - env:\n          A: >-\n            ${{ github.sha ||\n"
+        "            github.run_id }} ${{ steps.no.outputs.v }}\n        run: a\n",
+        f":10: {NO_STEP}",
+    ),
+    (
+        "second_expression_never_closed",
+        "    steps:\n      - run: |\n          a ${{ github.sha ||\n"
+        "          github.run_id }} ${{ github.ref\n",
+        ":9: unclosed",
+    ),
+    (
+        "bare_if_text_after_a_joined_expression",
+        "    steps:\n      - if: |\n          ${{ github.sha ||\n"
+        "          github.run_id }} && steps.no.outputs.v == '1'\n        run: a\n",
+        f":9: {NO_STEP}",
+    ),
+    (
+        "bare_if_text_after_a_string_over_two_lines",
+        "    steps:\n      - if: |\n          ${{ github.sha == 'a\n"
+        "          b' }} && steps[github.x].outputs.v\n        run: a\n",
+        ":9: unsupported dynamic",
+    ),
+    (
+        "bare_if_text_on_one_line",
+        "    steps:\n      - if: ${{ github.sha }} && steps.no.outputs.v == '1'\n"
+        "        run: a\n",
+        f":7: {NO_STEP}",
+    ),
+    (
+        "reference_after_a_string_over_two_lines",
+        "    steps:\n      - run: |\n          ${{ github.sha == 'a\n"
+        "          b' && steps.no.outputs.v }}\n",
+        f":9: {NO_STEP}",
+    ),
+    (
+        "dynamic_reference_after_a_reference_over_two_lines",
+        "    steps:\n      - id: x\n        run: |\n          v=1\n"
+        "          ${{ steps['no'\n          ].outputs.v &&\n"
+        "          steps[github.x].outputs.v }}\n",
+        ":12: unsupported dynamic",
+    ),
+    (
+        "escaped_newline_is_not_a_line",
+        '    steps:\n      - run: "a\\n${{ steps.no.outputs.v }}"\n',
+        f":7: {NO_STEP}",
+    ),
+    (
+        "escaped_newline_never_closed",
+        '    steps:\n      - run: "a\\n${{ steps.no.outputs.v"\n',
+        ":7: unclosed",
     ),
     (
         "unclosed_expression",

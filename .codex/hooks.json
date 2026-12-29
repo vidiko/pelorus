@@ -14,6 +14,16 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "matcher": "^request_user_input$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "praetorctl hook codex pre-tool",
+            "timeout": 15
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -43,6 +53,16 @@
             "command": "\"$(git rev-parse --show-toplevel)/.codex/hooks/session-start.sh\""
           }
         ]
+      },
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "praetorctl hook codex compact-restore",
+            "timeout": 20
+          }
+        ]
       }
     ],
     "Stop": [
@@ -51,6 +71,28 @@
           {
             "type": "command",
             "command": "\"$(git rev-parse --show-toplevel)/.codex/hooks/stop.sh\""
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "praetorctl hook codex pre-compact",
+            "timeout": 25
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "praetorctl hook codex post-compact",
+            "timeout": 20
           }
         ]
       }

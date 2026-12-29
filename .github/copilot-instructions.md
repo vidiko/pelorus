@@ -1,9 +1,9 @@
-<!-- markdownlint-disable MD013 -->
+<!-- markdownlint-disable MD013 MD041 -->
 <!-- Compiled automatically by praetorctl compile-context from AGENTS.md. DO NOT EDIT DIRECTLY. -->
 
 <!-- markdownlint-capture -->
 <!-- markdownlint-disable MD013 -->
-# VMAFx/pelorus Agent Operating Harness
+# vidiko/pelorus Agent Operating Harness
 
 Before concluding any turn:
 
@@ -16,7 +16,7 @@ Pass = exit 0. Signed Ed25519 Exit-0 receipt only from `praetorctl gate run`; re
 
 ## Core Directives & Invariants
 
-Adopted check = coverage state + catalog path; else audit scanner; else `unknown`. Gates = (none: no generated `make verify-all`, no praetor `lefthook.yml`); edits not reflected.
+Adopted check = coverage state + catalog path; else audit scanner; else `unknown`. Gates = (repository-owned `make verify-all` (unread) + repository-owned `lefthook.yml` (unread)); edits not reflected. Adopted-check cells credit generated gates only.
 
 | Invariant | Rule | Adopted check | On fail |
 | :--- | :--- | :--- | :--- |

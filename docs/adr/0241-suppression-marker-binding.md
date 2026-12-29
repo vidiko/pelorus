@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # ADR-0241: Bind every nosemgrep and nosec marker to its start line, rule id and reason
 
-- **Status**: Accepted; amended by [ADR-0256](0256-mc-sad-gain-wall-time-threshold.md) (formatter suppression comments refused)
+- **Status**: Accepted; amended by [ADR-0256](0256-mc-sad-gain-wall-time-threshold.md) (formatter suppression comments refused) and [ADR-0265](0265-js-suppression-marker-binding.md) (JavaScript and TypeScript markers bound)
 - **Date**: 2026-11-02
 - **Deciders**: Lusoris
 - **Tags**: testing, security, static-analysis, ci

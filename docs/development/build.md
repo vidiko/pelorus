@@ -607,7 +607,11 @@ which refuses a misplaced, bare or reasonless marker, plus formatter comments
 tree; `suppression-markers-self-test` runs the planted cases alone
 (`--self-test-only`) on every platform, Windows included. Each Python file is
 read in its declared encoding (PEP 263), and one that does not decode is a
-finding.
+finding. In JavaScript and TypeScript a marker reads
+`// nosemgrep: <full rule id> - <reason>` (` -- ` also separates the reason) and
+sits behind the code or on the line directly before it
+([ADR-0265](../adr/0265-js-suppression-marker-binding.md)). Markers in other
+languages are refused.
 
 Every Python `except` clause with a bare `pass` body must carry an explanatory
 comment documenting why ignoring the exception is safe. The fast-suite test
@@ -721,12 +725,14 @@ that option and takes such a `cd` as not moving the script. A `cd` that never ru
 as in `true || cd sub`, is followed all the same. A path that starts with a
 variable counts as absolute unless the script gives the variable a relative path;
 `$PWD/t.out` is `t.out` in the current directory.
-Unrecognised YAML, an `if:` or `run:` over several lines without `|` or `>`, an
-expression over several lines, dynamic `steps[...]` forms and `steps` passed as
+Unrecognised YAML, an `if:` or `run:` over several lines without `|` or `>`, any other
+expression over several lines outside such a block, dynamic `steps[...]` forms and `steps` passed as
 a whole fail closed with `file:line`. So does a workflow, an action or a local
 `uses:` path that leads out of the repository through a link or `..`, whether or not a
-step reads an output of that action; a file named on the command line may be anywhere. `step-outputs-self-test` runs the planted
-cases on every platform.
+step reads an output of that action; a file named on the command line may be anywhere.
+In a `|` or `>` block an expression may run over several lines; a finding names the
+line it stands on, and an expression without an end the line that opens it.
+`step-outputs-self-test` runs the planted cases on every platform.
 
 No call may name a keyword argument and also forward its function's `**kw`
 unless the function removes that keyword from `kw` first. In
