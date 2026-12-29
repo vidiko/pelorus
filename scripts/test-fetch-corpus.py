@@ -11,7 +11,8 @@ come from a broken harness).
 Range pins must cache exactly the requested bytes, separately from whole files.
 Invalid pins must fail before transfer. The ffmpeg arguments and metadata must
 match the requested scale or native crop. A crop outside the frame or off the
-chroma grid must fail; that check needs a real ffmpeg and says so when it has none.
+chroma grid of the output format must fail; that check needs a real ffmpeg and says
+so when it has none.
 
 A generated clip (lavfi:gradients) must match its pinned sha256: a wrong pin,
 a missing pin and a failed generation each fail, name the clip in stderr, and
@@ -286,6 +287,8 @@ def check_range_cache(port: int, failures: list[str]) -> None:
 
         # A cache entry linked from shared storage counts by the size of its target.
         for number, name in enumerate(expected):
+            if name not in cached:
+                continue  # Already reported above; keep the other checks running.
             target = tmpdir / f"shared-{number}"
             (corpus / name).rename(target)
             (corpus / name).symlink_to(target)

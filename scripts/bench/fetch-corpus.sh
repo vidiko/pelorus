@@ -14,7 +14,8 @@
 # For large sources, append #bytes=N-M to an HTTP URL to fetch and hash just
 # those M-N+1 bytes (both endpoints inclusive). Other URLs fetch the whole file.
 # WxH scales to that size. WxH+X+Y crops at native resolution from offset X,Y.
-# A crop outside the frame or off the chroma grid fails the extraction.
+# A crop outside the frame or off the chroma grid of pixfmt fails the extraction
+# (with a seek, ffmpeg converts to pixfmt before it crops).
 # Dimensions are positive. Offsets and byte positions may be zero. All use
 # decimal integers of at most 18 digits without leading zeros. Generated
 # lavfi:gradients clips take a WxH size only, with no byte range.
