@@ -125,7 +125,7 @@ forms of the lock syntax:
   fixed size. A server that ignores the range fails the download.
 - **Native crop**: a `scale` value of `<w>x<h>+<x>+<y>` crops that rectangle and does not
   scale, because scaling averages sensor noise away. A rectangle that leaves the frame, or
-  that is not aligned to the chroma grid (even values for 4:2:0), fails the extraction.
+  that is not aligned to the chroma grid of the source (even values for 4:2:0), fails the extraction.
 
 The download is 1.7 GB. On a link slower than about 23 Mbit/s, raise `CURL_MAX_TIME` (600 s per
 attempt by default). The clips that did not qualify are listed in

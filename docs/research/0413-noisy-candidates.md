@@ -90,7 +90,7 @@ A CPU estimate of flat-area noise ranked the native tiles of the fetched windows
 
 - **The build matters for the noisy control.** All rows use the patch stack of `66884ca`. The first search used a build of 2026-10-17, before the grain fixes [#410](https://github.com/VMAFx/pelorus/pull/410), [#415](https://github.com/VMAFx/pelorus/pull/415) and [#416](https://github.com/VMAFx/pelorus/pull/416), where the noisy control dropped by 38 %. The pinned crop gives −42 % on both builds. The clips of the first search were not measured again.
 - **`FoodMarket` was rejected although one crop passed.** Eight crops were tried on frames 0 to 47 and one reached −33 %. On three windows that were not used for the choice, the same crop moved by +1 %, +7 %, +4 % (frames 150, 300 and 450 onwards).
-- **`Chimera-ep02` repeats.** The crop at 0,0 was chosen on frames 100 to 107 and then measured on frames 0 to 7 and 40 to 47: −43 %, −42 %, −43 %. The pinned crop at 200,300 was chosen on frames 0 to 47 and gives −41 % on frames 100 to 107.
+- **`Chimera-ep02` repeats.** The crop at 0,0 was chosen on frames 100 to 107 (−43 %) and then measured on frames 0 to 7 (−42 %) and 40 to 47 (−43 %). The pinned crop at 200,300 was chosen on frames 0 to 47 and gives −41 % on frames 100 to 107.
 - **The pinned crop was chosen for its content.** The crop at 0,0 shows almost only wall. Four crops with visible content were measured on the pinned range; the one with a face, hair and wall has the largest drop. The scene pans slowly, which weakens a temporal denoiser on the detailed crops.
 - **Scaling still removes the noise.** The same 48 frames scaled to 640x360 give a sigma of 0.0068 to 0.0051 (−25 %), so the set needs the native crop.
 

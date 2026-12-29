@@ -376,16 +376,18 @@ def check_crop_bounds(failures: list[str]) -> bool:
     clip = b"YUV4MPEG2 W64 H64 F30:1 C420jpeg\nFRAME\n" + luma + bytes([128]) * 2048
     sha = hashlib.sha256(clip).hexdigest()
     stub = f'#!/bin/sh\nexec "{ffmpeg}" "$@"\n'
-    for x, y, valid in (
-        (48, 48, True),
-        (4, 8, True),
-        (50, 0, False),
-        (0, 50, False),
-        (1000, 1000, False),
-        (3, 0, False),
-        (0, 3, False),
+    for w, h, x, y, valid in (
+        (16, 8, 48, 56, True),
+        (16, 8, 4, 6, True),
+        (16, 16, 50, 0, False),
+        (16, 16, 0, 50, False),
+        (16, 16, 1000, 1000, False),
+        (16, 16, 3, 0, False),
+        (16, 16, 0, 3, False),
+        (15, 16, 0, 0, False),
+        (16, 15, 0, 0, False),
     ):
-        geometry = f"16x16+{x}+{y}"
+        geometry = f"{w}x{h}+{x}+{y}"
         with tempfile.TemporaryDirectory() as tmp:
             tmpdir = pathlib.Path(tmp)
             corpus = tmpdir / "corpus"
@@ -401,10 +403,8 @@ def check_crop_bounds(failures: list[str]) -> bool:
                 if out.exists():
                     failures.append(f"{geometry}: clip left behind")
                 continue
-            want = b"".join(
-                luma[r * 64 + x : r * 64 + x + 16] for r in range(y, y + 16)
-            )
-            if proc.returncode or out.read_bytes()[:256] != want:
+            want = b"".join(luma[r * 64 + x : r * 64 + x + w] for r in range(y, y + h))
+            if proc.returncode or out.read_bytes()[: w * h] != want:
                 failures.append(f"{geometry}: wrong region: {proc.stderr!r}")
     return True
 
@@ -412,10 +412,11 @@ def check_crop_bounds(failures: list[str]) -> bool:
 def check_geometry(port: int, failures: list[str]) -> None:
     """Verify native crop and bicubic scale arguments and output dimensions."""
     url = f"http://127.0.0.1:{port}/good.bin"
+    # Width and height differ, so a swap of the two cannot pass.
     for geometry, expected in (
-        ("16x16+4+8", f"{crop_filter(16, 16, 4, 8)},format=yuv420p"),
-        ("16x16+0+0", f"{crop_filter(16, 16, 0, 0)},format=yuv420p"),
-        ("16x16", "scale=16:16:flags=bicubic,format=yuv420p"),
+        ("16x8+4+6", f"{crop_filter(16, 8, 4, 6)},format=yuv420p"),
+        ("16x8+0+0", f"{crop_filter(16, 8, 0, 0)},format=yuv420p"),
+        ("16x8", "scale=16:8:flags=bicubic,format=yuv420p"),
     ):
         row = lock_row(url, GOOD_SHA, geometry)
         with tempfile.TemporaryDirectory() as tmp:
@@ -430,7 +431,7 @@ def check_geometry(port: int, failures: list[str]) -> None:
             if "+" in geometry and any("scale=" in arg for arg in args):
                 failures.append(f"{geometry}: unexpected scaling: {args}")
             meta = (tmpdir / "corpus" / "clip.meta").read_text().splitlines()
-            if "width=16" not in meta or "height=16" not in meta:
+            if "width=16" not in meta or "height=8" not in meta:
                 failures.append(f"{geometry}: incorrect dimensions: {meta}")
 
 
