@@ -284,6 +284,18 @@ def check_range_cache(port: int, failures: list[str]) -> None:
                 f"{Handler.requests - before} new requests: {proc.stderr!r}"
             )
 
+        # A cache entry linked from shared storage counts by the size of its target.
+        for number, name in enumerate(expected):
+            target = tmpdir / f"shared-{number}"
+            (corpus / name).rename(target)
+            (corpus / name).symlink_to(target)
+        proc, _ = fetch_in(tmpdir, rows)
+        if proc.returncode or Handler.requests != before:
+            failures.append(
+                f"linked range cache: exit {proc.returncode}, "
+                f"{Handler.requests - before} new requests: {proc.stderr!r}"
+            )
+
 
 def check_range_failures(port: int, failures: list[str]) -> None:
     """Reject ignored and short ranges before SHA verification or publication."""

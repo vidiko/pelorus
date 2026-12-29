@@ -25,7 +25,7 @@ A raw `.y4m` file stores its frames one after another at a fixed size, so its fi
 | Option | Pros | Cons | Why not chosen |
 | --- | --- | --- | --- |
 | `Dancers` or `DinnerScene` from the Xiph collection | Drops of −54 % and −46 % on 12 frames | Copyright files state CC BY-NC-ND 4.0 | A set of equal strength exists under CC BY 4.0 |
-| `FoodMarket` from the Netflix `ElFuente` directory | CC BY 4.0, daylight content | One crop of eight reached −33 %; the same crop gave +1 %, +7 %, +4 % on three other windows | The pass does not repeat |
+| `FoodMarket` from the Netflix `ElFuente` directory | CC BY 4.0, daylight content | One crop of eight reached −33 %; the same crop gave +1 %, +7 %, +4 % on three other windows (tabulated in research 0413) | The pass does not repeat |
 | The crop at 0,0 of the same range | Largest drop, −54 % | Almost only bare wall | Cannot show whether a denoiser removes detail |
 | Request only the rows of the crop | About 0.3 GB instead of 1.7 GB | 144 requests per clip and a frame layout in the fetch script | Complexity |
 | Keep the category parked | No download cost | The denoise proof on real noise stays blocked | A passing set exists |
@@ -41,3 +41,4 @@ A raw `.y4m` file stores its frames one after another at a fixed size, so its fi
 - Issue: VMAFx/pelorus#413; milestone item VMAFx/pelorus#135.
 - Research: [docs/research/0413-noisy-candidates.md](../research/0413-noisy-candidates.md).
 - Tests: `scripts/test-fetch-corpus.py` (range, ignored range, short range, crop and refused syntax).
+- Source: `req` (paraphrased, 2026-12-29, controller order `rank-dispatch-20261229-0910-pelorus`): take the next unit of the milestone "Ongoing — Proven filters"; issue #413 has the open item for a captured-noise set.

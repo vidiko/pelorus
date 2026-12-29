@@ -76,6 +76,9 @@ A CPU estimate of flat-area noise ranked the native tiles of the fetched windows
 | `Chimera-ep02` | CC BY 4.0 | 0,0 | 0-47 | 0.0112 | 0.0051 | −54 % |
 | `Chimera-ep02` | CC BY 4.0 | scaled | 0-47 | 0.0068 | 0.0051 | −25 % |
 | `Chimera-ep02` | CC BY 4.0 | 200,300 | 100-107 | 0.0114 | 0.0068 | −41 % |
+| `Chimera-ep02` | CC BY 4.0 | 0,0 | 0-7 | 0.0114 | 0.0065 | −42 % |
+| `Chimera-ep02` | CC BY 4.0 | 0,0 | 40-47 | 0.0112 | 0.0064 | −43 % |
+| `Chimera-ep02` | CC BY 4.0 | 0,0 | 100-107 | 0.0114 | 0.0065 | −43 % |
 | `FoodMarket` | CC BY 4.0 | 3200,1440 | 0-47 | 0.0099 | 0.0067 | −33 % |
 | `FoodMarket` | CC BY 4.0 | 3200,1800 | 0-47 | 0.0097 | 0.0077 | −21 % |
 | `FoodMarket` | CC BY 4.0 | 2560,1800 | 0-47 | 0.0118 | 0.0120 | +1 % |
@@ -84,12 +87,17 @@ A CPU estimate of flat-area noise ranked the native tiles of the fetched windows
 | `FoodMarket` | CC BY 4.0 | 0,1800 | 0-47 | 0.0085 | 0.0091 | +7 % |
 | `FoodMarket` | CC BY 4.0 | 2560,1440 | 0-47 | 0.0120 | 0.0129 | +7 % |
 | `FoodMarket` | CC BY 4.0 | 640,1800 | 0-47 | 0.0092 | 0.0096 | +4 % |
+| `FoodMarket` | CC BY 4.0 | 3200,1440 | 150-161 | 0.0087 | 0.0088 | +1 % |
+| `FoodMarket` | CC BY 4.0 | 3200,1440 | 300-311 | 0.0088 | 0.0093 | +7 % |
+| `FoodMarket` | CC BY 4.0 | 3200,1440 | 450-461 | 0.0100 | 0.0103 | +4 % |
 | `Dancers` | CC BY-NC-ND 4.0 | 2560,1800 | 12 frames | 0.0122 | 0.0060 | −51 % |
 | `Dancers` | CC BY-NC-ND 4.0 | 1920,1800 | 12 frames | 0.0127 | 0.0059 | −54 % |
 | `DinnerScene` | CC BY-NC-ND 4.0 | 3200,0 | 12 frames | 0.0118 | 0.0064 | −46 % |
 
+Each sigma is the median over the frames of the row. The drop comes from the unrounded medians, so it can differ by a point or two from the rounded sigmas shown.
+
 - **The build matters for the noisy control.** All rows use the patch stack of `66884ca`. The first search used a build of 2026-10-17, before the grain fixes [#410](https://github.com/VMAFx/pelorus/pull/410), [#415](https://github.com/VMAFx/pelorus/pull/415) and [#416](https://github.com/VMAFx/pelorus/pull/416), where the noisy control dropped by 38 %. The pinned crop gives −42 % on both builds. The clips of the first search were not measured again.
-- **`FoodMarket` was rejected although one crop passed.** Eight crops were tried on frames 0 to 47 and one reached −33 %. On three windows that were not used for the choice, the same crop moved by +1 %, +7 %, +4 % (frames 150, 300 and 450 onwards).
+- **`FoodMarket` was rejected although one crop passed.** Eight crops were tried on frames 0 to 47 and one reached −33 %. On three windows that were not used for the choice, the same crop at 3200,1440 moved by +1 %, +7 %, +4 % (12 frames each from frame 150, 300 and 450; rows above).
 - **`Chimera-ep02` repeats.** The crop at 0,0 was chosen on frames 100 to 107 (−43 %) and then measured on frames 0 to 7 (−42 %) and 40 to 47 (−43 %). The pinned crop at 200,300 was chosen on frames 0 to 47 and gives −41 % on frames 100 to 107.
 - **The pinned crop was chosen for its content.** The crop at 0,0 shows almost only wall. Four crops with visible content were measured on the pinned range; the one with a face, hair and wall has the largest drop. The scene pans slowly, which weakens a temporal denoiser on the detailed crops.
 - **Scaling still removes the noise.** The same 48 frames scaled to 640x360 give a sigma of 0.0068 to 0.0051 (−25 %), so the set needs the native crop.

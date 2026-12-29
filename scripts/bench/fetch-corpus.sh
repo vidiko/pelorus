@@ -127,7 +127,7 @@ range_re="^bytes=$offset-$offset$"
 geometry_re="^($positive)x($positive)([+]${offset}[+]${offset})?$"
 
 valid_size() {
-    [[ -z "$2" || "$(stat -c%s "$1")" == "$2" ]]
+    [[ -z "$2" || "$(stat -Lc%s "$1")" == "$2" ]]
 }
 
 download() {
