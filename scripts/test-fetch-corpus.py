@@ -134,6 +134,8 @@ def fetch_in(
     """Run a lock file in a caller-owned directory for cache and argv inspection."""
     lock = tmpdir / "corpus.lock"
     stub = tmpdir / "ffmpeg-stub"
+    # A repeated call in one directory finds the read-only stub of the first.
+    stub.unlink(missing_ok=True)
     stub.write_text(stub_text)
     stub.chmod(0o500)
     lock.write_text(rows)
@@ -250,7 +252,7 @@ def check_downloads(port: int, failures: list[str]) -> None:
 
 
 def check_range_cache(port: int, failures: list[str]) -> None:
-    """Keep two inclusive slices and the full source distinct in one fetch."""
+    """Keep two slices and the full source distinct, and fetch each only once."""
     url = f"http://127.0.0.1:{port}/ranged.bin"
     rows = ""
     expected = {}
@@ -274,6 +276,13 @@ def check_range_cache(port: int, failures: list[str]) -> None:
         cached = {p.name: p.read_bytes() for p in corpus.glob("ranged.bin*")}
         if cached != expected:
             failures.append(f"range cache: expected {expected!r}, got {cached!r}")
+        before = Handler.requests
+        proc, _ = fetch_in(tmpdir, rows)
+        if proc.returncode or Handler.requests != before:
+            failures.append(
+                f"range cache hit: exit {proc.returncode}, "
+                f"{Handler.requests - before} new requests: {proc.stderr!r}"
+            )
 
 
 def check_range_failures(port: int, failures: list[str]) -> None:
