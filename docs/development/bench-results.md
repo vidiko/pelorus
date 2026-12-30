@@ -333,7 +333,8 @@ attribution to a "known Arc A-series (Alchemist) low-power encode bug, fixed
 only in Arc B (Battlemage)", and the advice to treat every Arc A low-power
 result as invalid, had no source and are withdrawn. Until that fix ships,
 `hevc_vaapi` ROI in constant QP stays unusable; QSV ROI and `h264_vaapi` ROI
-work.
+work on this card. Other Intel GPUs can differ
+([which QSV encoders act on ROI](../backends/qsv-roi.md#which-encoders-act-on-roi)).
 
 ## v0.7 — AMD ROI at **true iso-bitrate** (VBR matched target)
 

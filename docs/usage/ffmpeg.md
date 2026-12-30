@@ -516,7 +516,9 @@ QSV selects the dense path only for progressive HEVC+CQP when the runtime API is
 1.13 or newer). H.264, older runtimes, non-CQP HEVC, interlaced HEVC, and builds
 without that header surface retain FFmpeg's stock per-region
 `mfxExtEncoderROI` steering; the option reports the fallback instead of
-disabling ROI. The encoder can still ignore those rectangles without a warning:
+disabling ROI.
+
+The encoder can still ignore those rectangles without a warning:
 a UHD Graphics 770 under Windows does so for `hevc_qsv` at constant QP unless
 `-low_power 1` is set
 ([which QSV encoders act on ROI](../backends/qsv-roi.md#which-encoders-act-on-roi)).
