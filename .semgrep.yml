@@ -423,7 +423,7 @@ rules:
     # starts a comment and hides the rest of its line. An escaped blank or a
     # word character before it does not. A # inside quotes or `${x/ #/z}` looks
     # like a comment here; the parsed rule below finds those pipes, except in
-    # script text it does not look into.
+    # script text it does not look into and in lines it cannot parse.
     # A quiet rule is no proof: shell has more spellings than two patterns can
     # hold. Kinds known to be missed by both rules, each planted in the test:
     # - a comment inside backticks before the pipe
@@ -474,7 +474,7 @@ rules:
     # words. The regex rule above reads every line, so both rules stay.
     # Known false reports: a wrapper that gets `grep` and -q as plain words, as in
     # `sudo xargs grep -q`, `timeout 5 git grep -q` or `env -u "grep" -q`.
-    # scripts/test-semgrep-pipe-grep-q.py plants each case.
+    # scripts/test-semgrep-pipe-grep-q.py plants each case (ADR-0270).
     languages: [bash]
     severity: ERROR
     message: >-
@@ -485,17 +485,70 @@ rules:
       include:
         - "*.sh"
         - "**/*.sh"
+    # $...A holds the words between grep and the matched quiet option. Its
+    # expression walks them: after a `--`, or right after an option that takes a
+    # value, the match is a search text and no option. A word it cannot read ends
+    # the walk, and the pipe is then reported. Two habits of Semgrep shape this:
+    # it does not test an empty $...A, so grep with the quiet option first has
+    # patterns of its own; and it drops the outer double quotes of a plain string
+    # at either end of $...A. The expression therefore accepts a first word that
+    # lost its opening quote, and a single word before the option goes to $X.
     patterns:
       - pattern-either:
-          - pattern: "... | $G ... $Q ..."
-          - pattern: "... | ! $G ... $Q ..."
-          - pattern: "... | { $G ... $Q ...; ...; }"
-          - pattern: "... | ($G ... $Q ...; ...)"
+          - pattern: "... | $G $Q ..."
+          - pattern: "... | ! $G $Q ..."
+          - pattern: "... | { $G $Q ...; ...; }"
+          - pattern: "... | ($G $Q ...; ...)"
           - patterns:
               - pattern-either:
-                  - pattern: "... | $P ... $G ... $Q ..."
-                  - pattern: "... | ! $P ... $G ... $Q ..."
-                  - pattern: "... | { $P ... $G ... $Q ...; ...; }"
+                  - pattern: "... | $G $...A $Q ..."
+                  - pattern: "... | ! $G $...A $Q ..."
+                  - pattern: "... | { $G $...A $Q ...; ...; }"
+                  - pattern: "... | ($G $...A $Q ...; ...)"
+              - &grep_words_end_no_options
+                metavariable-regex:
+                  metavariable: $...A
+                  regex: |-
+                    (?sx)^(?!
+                      (?:(?!["']|(?:--|(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories)))")(?:[^"\\]|\\.)*+(?<!\s)"(?:\s|\\\r?\n)++)?+
+                      (?:
+                        ["']?(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories))["']?
+                        (?:\s|\\\r?\n)++(?:[$<>]\([^()]*\)|`[^`]*`|\\[^\r\n]|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"'\\`()])++(?:\s|\\\r?\n)++
+                        |
+                        (?!["']?(?:--|(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories)))["']?(?:\s|\\\r?\n|$))(?:[$<>]\([^()]*\)|`[^`]*`|\\[^\r\n]|"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"'\\`()])++(?:\s|\\\r?\n)++
+                      )*+
+                      ["']?(?:--["']?(?:\s|\\\r?\n|$)|(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories))["']?\s*$)
+                    )
+          - patterns:
+              - pattern-either:
+                  - pattern: "... | $G $X $Q ..."
+                  - pattern: "... | ! $G $X $Q ..."
+                  - pattern: "... | { $G $X $Q ...; ...; }"
+                  - pattern: "... | ($G $X $Q ...; ...)"
+              - &grep_word_is_no_text_mark
+                metavariable-regex:
+                  metavariable: $X
+                  regex: ^(?!["']?(?:--|(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories)))["']?$)
+          - patterns:
+              - pattern-either:
+                  - pattern: "... | $P ... $G $Q ..."
+                  - pattern: "... | ! $P ... $G $Q ..."
+                  - pattern: "... | { $P ... $G $Q ...; ...; }"
+                  - pattern: "... | ($P ... $G $Q ...; ...)"
+                  - patterns:
+                      - pattern-either:
+                          - pattern: "... | $P ... $G $...A $Q ..."
+                          - pattern: "... | ! $P ... $G $...A $Q ..."
+                          - pattern: "... | { $P ... $G $...A $Q ...; ...; }"
+                          - pattern: "... | ($P ... $G $...A $Q ...; ...)"
+                      - *grep_words_end_no_options
+                  - patterns:
+                      - pattern-either:
+                          - pattern: "... | $P ... $G $X $Q ..."
+                          - pattern: "... | ! $P ... $G $X $Q ..."
+                          - pattern: "... | { $P ... $G $X $Q ...; ...; }"
+                          - pattern: "... | ($P ... $G $X $Q ...; ...)"
+                      - *grep_word_is_no_text_mark
               # Commands that hand their standard input to the command they
               # start. xargs and git do not: their grep never reads the pipe.
               - metavariable-regex:
@@ -507,16 +560,6 @@ rules:
       - metavariable-regex:
           metavariable: $Q
           regex: ^["']?(?:-[abcg-ln-pr-zE-Z0-9]*q|--q(?:u(?:i(?:e(?:t)?)?)?)?["']?$|--si(?:l(?:e(?:n(?:t)?)?)?)?["']?$)
-      # `--` ends the options of grep.
-      - pattern-not: "... | $G ... -- ... $Q ..."
-      - pattern-not: "... | $P ... $G ... -- ... $Q ..."
-      # The word after -e, -f, -m and the like is no option.
-      - pattern-not:
-          patterns:
-            - pattern: "... | $G ... $E $Q ..."
-            - metavariable-regex:
-                metavariable: $E
-                regex: ^["']?(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories))["']?$
 
   - id: pelorus-shell-splice-into-inline-source
     # Splicing a shell expansion directly into inline interpreter source

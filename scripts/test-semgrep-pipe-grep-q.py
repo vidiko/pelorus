@@ -14,6 +14,9 @@ Checks that `pelorus-shell-pipe-into-grep-q` (regex) and
 (b) reports ffmpeg-patches/test/grain-score-smoke.sh once when its psnr
     lookup goes back to awk piped into grep -qx;
 (c) finds nothing in the real tree, and the scan did read that script.
+
+Without Semgrep, and so without its bash parser, the test ends with 77. That
+fails the `semgrep` CI job; only a Meson lane without Semgrep skips (ADR-0270).
 """
 
 from __future__ import annotations
@@ -165,6 +168,66 @@ printf '%s\n' x | sudo xargs grep -q x  # known false report
 printf '%s\n' -q | grep -- -q
 printf '%s\n' -q | grep -e -q
 printf '%s\n' x | env -u FOO grep -- -q
+printf '%s\n' -q | ! grep -- -q
+printf '%s\n' -q | ! grep -e -q
+printf '%s\n' -q | { grep -- -q; }
+printf '%s\n' -q | { grep -e -q; }
+printf '%s\n' -q | (grep -- -q)
+printf '%s\n' -q | (grep -e -q)
+printf '%s\n' -q | command grep -- -q
+printf '%s\n' -q | command grep -e -q
+printf '%s\n' -q | ! command grep -- -q
+printf '%s\n' -q | ! command grep -e -q
+printf '%s\n' -q | { command grep -- -q; }
+printf '%s\n' -q | { command grep -e -q; }
+printf '%s\n' -q | (command grep -- -q)
+printf '%s\n' -q | (command grep -e -q)
+printf '%s\n' 'a # b' | grep -q -- -q  # hit
+printf '%s\n' 'a # b' | grep -q -e -q  # hit
+printf '%s\n' 'a # b' | grep -i b -q  # hit
+printf '%s\n' 'a # b' | ! grep -q -- -q  # hit
+printf '%s\n' 'a # b' | ! grep -q -e -q  # hit
+printf '%s\n' 'a # b' | ! grep -i b -q  # hit
+printf '%s\n' 'a # b' | { grep -q -- -q; }  # hit
+printf '%s\n' 'a # b' | { grep -q -e -q; }  # hit
+printf '%s\n' 'a # b' | { grep -i b -q; }  # hit
+printf '%s\n' 'a # b' | (grep -q -- -q)  # hit
+printf '%s\n' 'a # b' | (grep -q -e -q)  # hit
+printf '%s\n' 'a # b' | (grep -i b -q)  # hit
+printf '%s\n' 'a # b' | command grep -q -- -q  # hit
+printf '%s\n' 'a # b' | command grep -q -e -q  # hit
+printf '%s\n' 'a # b' | command grep -i b -q  # hit
+printf '%s\n' 'a # b' | ! command grep -q -- -q  # hit
+printf '%s\n' 'a # b' | ! command grep -q -e -q  # hit
+printf '%s\n' 'a # b' | ! command grep -i b -q  # hit
+printf '%s\n' 'a # b' | { command grep -q -- -q; }  # hit
+printf '%s\n' 'a # b' | { command grep -q -e -q; }  # hit
+printf '%s\n' 'a # b' | { command grep -i b -q; }  # hit
+printf '%s\n' 'a # b' | (command grep -q -- -q)  # hit
+printf '%s\n' 'a # b' | (command grep -q -e -q)  # hit
+printf '%s\n' 'a # b' | (command grep -i b -q)  # hit
+printf '%s\n' 'a # b' | grep -e -e -q  # hit
+printf '%s\n' 'a # b' | grep -e -- -q  # hit
+printf '%s\n' 'a # b' | grep "a -- b" -q  # hit
+printf '%s\n' 'a # b' | grep "b -e" -q  # hit
+printf '%s\n' 'a # b' | grep -e $(a "$(b)") -q  # hit
+printf '%s\n' 'a # b' | grep "a b" -i "c -- d" -q  # hit
+printf '%s\n' 'a # b' | grep "-e" -- -q  # hit
+printf '%s\n' 'a # b' | sudo grep "a -- b" -q  # hit
+printf '%s\n' 'a # b' | grep -i b -q -- -q  # hit
+printf '%s\n' 'a # b' | ! grep "a -- b" -q  # hit
+printf '%s\n' 'a # b' | { grep "a -- b" -q; }  # hit
+printf '%s\n' 'a # b' | (grep "a -- b" -q)  # hit
+printf '%s\n' 'a # b' | ! sudo grep "a -- b" -q  # hit
+printf '%s\n' 'a # b' | { sudo grep "a -- b" -q; }  # hit
+printf '%s\n' 'a # b' | (sudo grep "a -- b" -q)  # hit
+printf '%s\n' -q | grep "a b" -- -q
+printf '%s\n' -q | grep a " b" -- -q
+printf '%s\n' -q | grep "--" x -q
+printf '%s\n' -q | grep "a b" "c d" -e -q
+printf '%s\n' -q | grep "--" -q
+printf '%s\n' -q | grep -i '-e' -q
+printf '%s\n' -q | grep -m 1 -- b -q
 printf '%s\n' x | xargs grep -q x
 printf '%s\n' x | git grep -q x
 """
