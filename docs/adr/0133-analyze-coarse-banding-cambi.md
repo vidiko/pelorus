@@ -91,6 +91,10 @@ inline filter is authoritative for the per-tile ROI path.
 - Fast gate (`meson test --suite=fast`) green: analyze `.comp` compiles, interop
   conformance unchanged.
 
+## Follow-up (2026-12-30)
+
+The deband comparison of [research 0271](../research/0271-deband-encoder-in-loop.md) measures CAMBI after the encoder. It does not test this detector: the full multi-scale alignment stays deferred, and a comparison of flagged tiles with CAMBI still needs the 10-bit banding clips of [#135](https://github.com/vidiko/pelorus/issues/135).
+
 ## References
 
 - ADR-0114 (per-tile ROI steering — the channel this sharpens).

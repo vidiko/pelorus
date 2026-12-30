@@ -54,8 +54,9 @@ ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk \
        -c:v hevc_vulkan -pix_fmt vulkan -qp 28 out.mkv  # or av1_vulkan
 ```
 
-The filter is pure pre-processing — it improves HEVC (rivaling x265) and AV1
-encodes identically; pick whatever hardware encoder you target.
+The filter is pure pre-processing, so it runs in front of any encoder. What it
+gains or costs depends on the clip, the encoder and the settings; see
+[the measured comparison](#against-libplacebo-and-neo_f3kdb).
 
 Output: a debanded video stream; with `meta=1`, each frame additionally carries
 a Pelorus side-data blob (`PEL_SEC_BANDING`) a downstream `vf_libvmaf*` can read
@@ -85,6 +86,16 @@ Interlaced frames (`AV_FRAME_FLAG_INTERLACED`) are refused with `EINVAL`, becaus
   `bluenoise` dither away, more so with `dynamic=1`. The pinned bench uses
   `dither=bayer8:grainy=0.012:dynamic=0`, which survives `hevc_nvenc` and
   `av1_nvenc` on `synth-banding` ([research 0283](../research/0283-deband-step-gated-dither.md)).
+
+## Against libplacebo and neo_f3kdb
+
+Measured after the encoder at equal bitrate, on four 8-bit 640x360 clips with `hevc_nvenc` and `av1_nvenc` ([research 0271](../research/0271-deband-encoder-in-loop.md)):
+
+- With defaults, Pelorus does not beat either tool. It loses 0.03 to 0.98 SSIMULACRA2 on the three natural clips and raises CAMBI slightly on all four.
+- With the bench settings above, it lowers CAMBI by 1.2 to 2.1 on the two clips that band, and loses 1.4 to 4.8 SSIMULACRA2 there. Use them when visible contours matter more than fidelity to the source.
+- On a clip without banding, leave the filter out: it has nothing to gain there.
+
+10-bit sources are not covered yet. To repeat the comparison, see [Comparing debanders after the encoder](../development/benchmarking.md#comparing-debanders-after-the-encoder-adr-0271-200).
 
 ## VMAF-measured tuning loop
 

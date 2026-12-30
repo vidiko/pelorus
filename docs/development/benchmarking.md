@@ -180,6 +180,32 @@ v0.17). For deband also record **CAMBI** (lower = less banding). A CPU encode
 (`x265 -preset slow` / `SVT-AV1 -preset 4`) is the gold-standard reference for the
 GPU↔CPU gap — Pelorus' job is to close it **while staying faster than CPU**.
 
+## Comparing debanders after the encoder (ADR-0271, #200)
+
+`scripts/bench/deband-compare.py` answers a different question from `run-bench.py`: not whether Pelorus beats a plain encode, but how it compares with other debanders once the encoder has run. It takes each debanded clip as a raw file, so the tools can run in different hosts:
+
+```bash
+python3 scripts/bench/deband-compare.py \
+  --ffmpeg /usr/bin/ffmpeg --vmaf /path/to/vmaf \
+  --src clip.yuv --width 640 --height 360 --frames 48 --fps 30 --pixfmt yuv420p --bitdepth 8 \
+  --clip bbb --encoder hevc_nvenc --preset p5 --cq 28 34 40 46 \
+  --arm pelorus=pelorus.yuv --arm-info pelorus=pelorus.json \
+  --arm libplacebo=libplacebo.yuv --arm-info libplacebo=libplacebo.json \
+  --out deband-out
+```
+
+Each `--arm-info` file states what made the arm: `{"tool": "libplacebo", "version": "7.387.0", "settings": "deband=1", "device": "NVIDIA GeForce RTX 4090"}`. The `vmaf` tool must provide the `ssimulacra2` and `cambi` features.
+
+The output folder gets `REPORT.md` and `deband-record.json`. `--check-record FILE` validates a record. The script needs NumPy.
+
+- The source and every arm use the same encoder, preset and CQ ladder, and are scored against the unfiltered source.
+- Arms are compared at three bitrates all curves reach. `ss2-worse` and `cambi-worse` mark an arm whose mean change over the three goes in the wrong direction, however small, and a marked arm stays in the report.
+- libplacebo's filter changes chroma even with `deband=0`. Render that as a control arm before reading a small libplacebo change as an effect of debanding.
+- A refused BD-rate is reported with its reason. The reason calls the tested curve `pelorus`, whichever arm it is.
+- Bitrate is the MKV file size over the clip length. On a very small encode the container is a visible share of that, which pulls differences at low rates toward zero.
+
+Results: [research 0271](../research/0271-deband-encoder-in-loop.md).
+
 ## Noisy-source reference method (ADR-0223, #131)
 
 - **Implementation**: partial: reference run done on an unpinned local clip (research [0131](../research/0131-noisy-source-reference-run.md)); the pinned noisy clip exists (`chimera-dinner`), the reference run on it is pending
