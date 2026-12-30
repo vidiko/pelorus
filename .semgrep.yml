@@ -424,7 +424,8 @@ rules:
     # word character before it does not. A # inside quotes or `${x/ #/z}` looks
     # like a comment here; the parsed rule below finds those pipes, except in
     # script text it does not look into.
-    # Missed by both rules, planted in the test as known misses:
+    # A quiet rule is no proof: shell has more spellings than two patterns can
+    # hold. Kinds known to be missed by both rules, each planted in the test:
     # - a comment inside backticks before the pipe
     # - a quoted # before the pipe in script text: a `bash -c`, `ssh`, `trap` or
     #   `eval` string, or a heredoc body
@@ -434,7 +435,9 @@ rules:
     # - a grep in the body or condition of an `if`, `case` or loop after the pipe,
     #   or after a `;` or line break in a group
     # - a command name or option held in a variable or quoted in part
-    # - a grep in a process substitution, as in `tee >(grep -q x)`
+    # - a grep in a process or command substitution that belongs to another
+    #   command, as in `tee >(grep -q x)` or `echo "$(grep -q x)"`
+    # - a heredoc body between the pipe and grep
     # - a program of another name, such as `rg` or `ggrep`
     pattern-regex: |-
       (?mx)

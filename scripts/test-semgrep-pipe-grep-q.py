@@ -103,6 +103,11 @@ printf '%s\n' x | "$GREP" -q x  # known miss
 printf '%s\n' x | grep $opts x  # known miss
 printf '%s\n' x | grep -"q" x  # known miss
 printf '%s\n' x | tee >(grep -q x)  # known miss
+printf '%s\n' x | echo "$(grep -q x)"  # known miss
+cat <<EOF |  # known miss
+x
+EOF
+    grep -q x
 printf '%s\n' x | rg -q x  # known miss
 bash -c 'echo "a # b" | grep -q b'  # known miss
 ssh host "printf '%s' 'a # b' | grep -q b"  # known miss
