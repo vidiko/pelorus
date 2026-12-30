@@ -1,7 +1,7 @@
 ---
 version: 1
 repository:
-  owner: VMAFx
+  owner: vidiko
   name: pelorus
   default_branch: master
   visibility: public
