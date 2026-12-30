@@ -93,6 +93,7 @@ def _bd(rate_a, q_a, rate_b, q_b, mode):
 
 
 def bd_rate(baseline, pelorus):
+    """Return BD-rate and BD-quality of pelorus against baseline, or NaN with an error."""
     err = _validate_curve("baseline", baseline)
     if err is not None:
         return {"bd_rate_pct": float("nan"), "bd_quality": float("nan"), "error": err}
@@ -122,7 +123,11 @@ def bd_rate(baseline, pelorus):
             "bd_quality": _bd(ra, qa, rb, qb, "quality"),
         }
     except ValueError as exc:
-        return {"bd_rate_pct": float("nan"), "bd_quality": float("nan"), "error": str(exc)}
+        return {
+            "bd_rate_pct": float("nan"),
+            "bd_quality": float("nan"),
+            "error": str(exc),
+        }
     if math.isnan(res["bd_rate_pct"]) or math.isnan(res["bd_quality"]):
         res["error"] = "no overlap between baseline and pelorus curves"
     return res

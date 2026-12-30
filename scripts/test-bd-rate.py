@@ -197,8 +197,14 @@ def test_fit_overshoot(mod: Any) -> list[str]:
     bend the fit far off the curve, which read as a BD-rate of -99.97 %.
     """
     failures: list[str] = []
-    rates_a, rates_b = (21.150, 22.208, 24.217, 32.717), (19.767, 20.658, 23.408, 37.358)
-    scores_a, scores_b = (88.4834, 89.3178, 91.8833, 93.4094), (87.7977, 88.9677, 91.2655, 91.2768)
+    rates_a, rates_b = (
+        (21.150, 22.208, 24.217, 32.717),
+        (19.767, 20.658, 23.408, 37.358),
+    )
+    scores_a, scores_b = (
+        (88.4834, 89.3178, 91.8833, 93.4094),
+        (87.7977, 88.9677, 91.2655, 91.2768),
+    )
     base = [{"bitrate_kbps": r, "score": s} for r, s in zip(rates_a, scores_a)]
     pel = [{"bitrate_kbps": r, "score": s} for r, s in zip(rates_b, scores_b)]
     for first, second, name in ((base, pel, "pelorus"), (pel, base, "baseline")):
@@ -241,6 +247,7 @@ def test_cli(script_path: pathlib.Path) -> list[str]:
 
 
 def main() -> int:
+    """Run every bd_rate.py check and return 1 when one fails."""
     try:
         import numpy  # noqa: F401
         has_numpy = True
