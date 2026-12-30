@@ -39,6 +39,14 @@ def _validate_curve(name, curve):
     return None
 
 
+def _fit_turns(np, p, lo, hi):
+    """True if the cubic `p` stops rising anywhere on [lo, hi]. The measured
+    points rise, so such a fit describes its own overshoot, not the encoder."""
+    slope = np.polyder(p)
+    turns = [r.real for r in np.roots(np.polyder(slope)) if lo < r.real < hi]
+    return min(np.polyval(slope, x) for x in (lo, hi, *turns)) <= 0
+
+
 def _bd(rate_a, q_a, rate_b, q_b, mode):
     """mode='rate' -> avg % bitrate delta at equal quality; 'quality' -> avg
     quality delta at equal rate. a=baseline, b=pelorus."""
@@ -61,9 +69,11 @@ def _bd(rate_a, q_a, rate_b, q_b, mode):
     if hi <= lo:
         return float("nan")  # no overlap
 
-    def integ(x, y):
+    def integ(x, y, name):
         if len(x) >= 4:
             p = np.polyfit(x, y, 3)
+            if _fit_turns(np, p, lo, hi):
+                raise ValueError(f"{name} cubic fit not monotonic ({mode} integral)")
             P = np.polyint(p)
             return float(np.polyval(P, hi) - np.polyval(P, lo))
         # too few points: trapezoid on the clamped range
@@ -76,7 +86,7 @@ def _bd(rate_a, q_a, rate_b, q_b, mode):
     # b = pelorus, a = baseline. Both modes report the change of pelorus
     # relative to baseline: rate -> negative when pelorus needs fewer bits;
     # quality -> positive when pelorus is higher quality at equal bitrate.
-    avg = (integ(xb, yb) - integ(xa, ya)) / (hi - lo)
+    avg = (integ(xb, yb, "pelorus") - integ(xa, ya, "baseline")) / (hi - lo)
     if mode == "rate":
         return float((10.0 ** avg - 1.0) * 100.0)   # % bitrate change
     return float(avg)                                # quality units
@@ -106,10 +116,13 @@ def bd_rate(baseline, pelorus):
 
     ra = [p["bitrate_kbps"] for p in base_sorted]; qa = [p["score"] for p in base_sorted]
     rb = [p["bitrate_kbps"] for p in pel_sorted];  qb = [p["score"] for p in pel_sorted]
-    res = {
-        "bd_rate_pct": _bd(ra, qa, rb, qb, "rate"),
-        "bd_quality": _bd(ra, qa, rb, qb, "quality"),
-    }
+    try:
+        res = {
+            "bd_rate_pct": _bd(ra, qa, rb, qb, "rate"),
+            "bd_quality": _bd(ra, qa, rb, qb, "quality"),
+        }
+    except ValueError as exc:
+        return {"bd_rate_pct": float("nan"), "bd_quality": float("nan"), "error": str(exc)}
     if math.isnan(res["bd_rate_pct"]) or math.isnan(res["bd_quality"]):
         res["error"] = "no overlap between baseline and pelorus curves"
     return res

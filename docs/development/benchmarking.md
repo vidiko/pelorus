@@ -166,7 +166,9 @@ multipass config overshoots a VBR target by ~50%, breaking iso-bitrate) we recor
 (bitrate, **SSIMULACRA2**) → two RD curves → **BD-rate** (`scripts/bench/bd_rate.py`,
 Bjøntegaard): negative % = fewer bits for equal quality = a win. Curves must be
 strictly monotonic in bitrate and quality with at least two points and an
-overlapping range, or the metric fails closed with NaN.
+overlapping range, or the metric fails closed with NaN. The cubic fit through the points
+must rise over the shared range as well; two points with almost the same score can bend it
+until the result means nothing.
 
 **SSIMULACRA2 is the primary metric** (vmafx `--feature ssimulacra2`): it does not
 saturate on clean content and is robust to sharpening-gaming, so it both *credits*
