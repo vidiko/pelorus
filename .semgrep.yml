@@ -430,6 +430,8 @@ rules:
     # - a quoted # before the pipe in script text: a `bash -c`, `ssh`, `trap` or
     #   `eval` string, or a heredoc body
     # - a quoted # before the pipe in a part of the file Semgrep cannot parse
+    # - a quoted # before the pipe and a word of grep that is quoted in part
+    #   around a blank, next to another word, as in `grep a" -- "b -i -q`
     # - a grep behind a wrapper command neither rule names, `eval`, `bash -c` or
     #   a shell function
     # - a grep in the body or condition of an `if`, `case` or loop after the pipe,
@@ -479,7 +481,8 @@ rules:
     # `sudo xargs grep -q`, `timeout 5 git grep -q` or `env -u "grep" -q`; and a
     # search text -q after `--` or `-e`, behind a word with nested brackets, as in
     # `grep -m $((n + 1)) -- -q`, or behind a double-quoted first word that
-    # ends in a blank, or behind `$'a\'b'`.
+    # ends in a blank or starts with an option and holds one, as in
+    # `grep "-e a b" -- -q`, or behind `$'a\'b'` or `a" b"`.
     # scripts/test-semgrep-pipe-grep-q.py plants each case (ADR-0270).
     languages: [bash]
     severity: ERROR
@@ -499,6 +502,8 @@ rules:
     # patterns of its own; and it drops the outer double quotes of a plain string
     # at either end of $...A. The expression therefore accepts a first word that
     # lost its opening quote, and a single word before the option goes to $X.
+    # Such a word looks like `-i a" -- "b`, so it must not start with an option
+    # and hold a blank. For other words the two cannot be told apart.
     patterns:
       - pattern-either:
           - pattern: "... | $G $Q ..."
@@ -516,7 +521,7 @@ rules:
                   metavariable: $...A
                   regex: |-
                     (?sx)^(?!
-                      (?:(?!["']|(?:--|(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories)))")(?:[^"\\]|\\.)*+(?<!\s)"(?:\s|\\\r?\n)++)?+
+                      (?:(?!["']|-[^"]*\s|(?:--|(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories)))")(?:[^"\\]|\\.)*+(?<!\s)"(?:\s|\\\r?\n)++)?+
                       (?:
                         ["']?(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories))["']?
                         (?:\s|\\\r?\n)++(?:[$<>]\([^()]*\)|`[^`]*`|\\[^\r\n]|"(?:[^"\\]++|\\.)*+"|'[^']*'|[^\s"'\\`()$<>]++|[$<>])++(?:\s|\\\r?\n)++

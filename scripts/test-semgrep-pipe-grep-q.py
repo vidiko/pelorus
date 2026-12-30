@@ -221,7 +221,14 @@ printf '%s\n' 'a # b' | (grep "a -- b" -q)  # hit
 printf '%s\n' 'a # b' | ! sudo grep "a -- b" -q  # hit
 printf '%s\n' 'a # b' | { sudo grep "a -- b" -q; }  # hit
 printf '%s\n' 'a # b' | (sudo grep "a -- b" -q)  # hit
+printf '%s\n' 'a # b' | grep -i a" -- "b -q  # hit
+printf '%s\n' 'a # b' | grep -e a" -- "b -q  # hit
+printf '%s\n' 'a # b' | grep -i 'a -- b' -q  # hit
+printf '%s\n' 'a # b' | grep a" -- "b -q  # hit
+printf '%s\n' 'a # b' | grep a" -- "b -i -q  # known miss
+printf '%s\n' 'a # b' | grep a" b" "b -e" -q  # known miss
 printf '%s\n' -q | grep "a b" -- -q
+printf '%s\n' -q | grep "-i" -- -q
 printf '%s\n' -q | grep a " b" -- -q
 printf '%s\n' -q | grep "--" x -q
 printf '%s\n' -q | grep "a b" "c d" -e -q
@@ -234,6 +241,8 @@ printf '%s\n' -q | grep -m $((n + 1)) -- -q  # known false report
 printf '%s\n' -q | grep -A $((n + 1)) -e -q  # known false report
 printf '%s\n' -q | grep "x " -- -q  # known false report
 printf '%s\n' -q | grep $'a\'b' -- -q  # known false report
+printf '%s\n' -q | grep "-e a b" -- -q  # known false report
+printf '%s\n' -q | grep a" b" -- -q  # known false report
 printf '%s\n' x | xargs grep -q x
 printf '%s\n' x | git grep -q x
 """
