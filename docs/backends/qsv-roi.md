@@ -8,6 +8,23 @@ for eligible HEVC sessions where the documented oneVPL contract is complete.
 It is not registered on `av1_qsv`; H.264 and HEVC are the only QSV encoders in
 this patch.
 
+## Which encoders act on ROI
+
+Measured on Windows with an Arc B580 and a UHD Graphics 770 (2026-12-30,
+[research 0204](../research/0204-qsv-roi-equal-bitrate.md)). "Ignored" means the
+stream is byte-identical with and without ROI, and FFmpeg logs no warning.
+
+| Encoder | B580, constant QP | B580, VBR | UHD 770, constant QP | UHD 770, VBR |
+| --- | --- | --- | --- | --- |
+| `h264_qsv` | acts | acts | acts | acts |
+| `hevc_qsv` | acts | acts | **ignored** without VDENC, acts with `-low_power 1` | acts |
+| `av1_qsv` | ignored | ignored | no AV1 encoder | no AV1 encoder |
+| `vp9_qsv` | ignored | ignored | ignored | ignored |
+| `mpeg2_qsv` | no MPEG-2 encoder | no MPEG-2 encoder | ignored | ignored |
+
+`mjpeg_qsv` has no ROI support either. Start with a small `qoffset` such as
+−0.1: at equal bitrate, −0.3 lowered SSIMULACRA2 at every measured point.
+
 ## Selection contract
 
 | Input/build condition | Path used |
