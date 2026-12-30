@@ -51,7 +51,7 @@ encoders need a `hwdownload`.
 | 2 | `pelorus_dehalo_vulkan` | **ringing / "halos"** around the line-art | `blur` (de-ring radius), `darkstr` / `brightstr` (dark/bright halo strength) |
 | 3 | `pelorus_aa_vulkan` | **jaggies / aliasing** on lines (warp AA + line-darkening) | `depth` (warp strength), `blur`, `darkstr` (line darkening) |
 | 4 | `pelorus_deband_vulkan` | **banding** on the flats (smart f3kdb + dither) | `range`, `thry`, `dither=bluenoise`, `dynamic=1`, `protect=1` |
-| — | `-pelorus_roi 1` (supported encoder) | the encoder **honors** the stage-1 ROI map; representation is encoder-specific (dense NVENC map, eligible HEVC QSV MBQP, stock QSV rectangles otherwise, or segmented/native maps) | prefer constant-QP, AQ off; see encoder-specific scope |
+| — | `-pelorus_roi 1` (supported encoder) | the encoder **honors** the stage-1 ROI map; representation is encoder-specific (dense NVENC map, eligible HEVC QSV MBQP, stock QSV rectangles otherwise, or segmented/native maps) | prefer constant-QP, AQ off; some QSV encoders ignore the map ([which ones](../backends/qsv-roi.md#which-encoders-act-on-roi)) |
 
 Per-filter docs: [analyze](../metrics/analyze.md) · [dehalo](../metrics/dehalo.md)
 · [aa](../metrics/aa.md) · [deband](../metrics/deband.md). Encoder ROI steering:
@@ -93,6 +93,9 @@ right rate control:
 - **QSV dense maps are HEVC-only.** `-q:v N` sets the QScale flag needed for
   CQP; `-global_quality N` alone selects ICQ and falls back to stock rectangles.
   `av1_qsv` has no `-pelorus_roi` option.
+- **A UHD Graphics 770 under Windows ignores the rectangles** for `hevc_qsv` at
+  constant QP unless `-low_power 1` is set, and logs no warning
+  ([which QSV encoders act on ROI](../backends/qsv-roi.md#which-encoders-act-on-roi)).
 - **Native Vulkan-Video encoders honour the map only where the driver allows.**
   Mesa RADV (25.0.7 and 26.2.4) encodes `h264_vulkan` and `hevc_vulkan` but
   currently ignores `-pelorus_roi 1`; the encoder logs a pass-through warning

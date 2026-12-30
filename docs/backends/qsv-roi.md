@@ -22,8 +22,13 @@ stream is byte-identical with and without ROI, and FFmpeg logs no warning.
 | `vp9_qsv` | ignored | ignored | ignored | ignored |
 | `mpeg2_qsv` | no MPEG-2 encoder | no MPEG-2 encoder | ignored | ignored |
 
-`mjpeg_qsv` has no ROI support either. Start with a small `qoffset` such as
-−0.1: at equal bitrate, −0.3 lowered SSIMULACRA2 at every measured point.
+`mjpeg_qsv` has no ROI support either.
+
+Measure before you rely on ROI: with `hevc_qsv` VBR, `qoffset=-0.3` lowered
+SSIMULACRA2 by 8 to 27 at all 18 measured points, and `qoffset=-0.1` still
+lowered it at 22 of 30. Only two points met the target of at least 11% less
+CAMBI at equal bitrate without a SSIMULACRA2 loss, both on the B580 with a
+synthetic clip.
 
 ## Selection contract
 
