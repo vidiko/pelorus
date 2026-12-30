@@ -1328,12 +1328,12 @@ test('semgrep-smoke-skip-reason',
 
 # grep -q behind a pipe turns a match into a failure under pipefail when the
 # writer dies of SIGPIPE: the two pelorus-shell-pipe-into-grep-q rules and
-# their planted cases; three Semgrep scans at 180 s each stay under 600 s.
+# their planted cases; four Semgrep scans at 180 s each stay under 780 s.
 test('semgrep-pipe-grep-q',
      python_prog,
      args: [meson.project_source_root() / 'scripts' / 'test-semgrep-pipe-grep-q.py'],
      workdir: meson.project_source_root(),
-     timeout: 600,
+     timeout: 780,
      suite: 'fast')
 
 # Executables from shutil.which reach subprocess only after a resolve,

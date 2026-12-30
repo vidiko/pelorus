@@ -439,6 +439,8 @@ rules:
     #   command, as in `tee >(grep -q x)` or `echo "$(grep -q x)"`
     # - a heredoc body between the pipe and grep
     # - a program of another name, such as `rg` or `ggrep`
+    # - a quoted # before the pipe and a grep argument of some 20,000
+    #   characters or more; the exact limit depends on the argument
     pattern-regex: |-
       (?mx)
       ^[ \t]*\#[^\n]*(*SKIP)(*F)
@@ -473,7 +475,10 @@ rules:
     # without a parse error. It also gives up on a file with a pipe into some 200
     # words. The regex rule above reads every line, so both rules stay.
     # Known false reports: a wrapper that gets `grep` and -q as plain words, as in
-    # `sudo xargs grep -q`, `timeout 5 git grep -q` or `env -u "grep" -q`.
+    # `sudo xargs grep -q`, `timeout 5 git grep -q` or `env -u "grep" -q`; and a
+    # search text -q after `--` or `-e`, behind a word with nested brackets, as in
+    # `grep -m $((n + 1)) -- -q`, or behind a quoted first word that ends in a
+    # blank.
     # scripts/test-semgrep-pipe-grep-q.py plants each case (ADR-0270).
     languages: [bash]
     severity: ERROR

@@ -16,7 +16,8 @@ import shutil
 import subprocess  # nosec B404 - fixed semgrep argv, no shell, explicit deadline
 
 # Deadline for one Semgrep scan (HISS-02). A local scan takes a few seconds;
-# three sequential scans at this bound stay under the 600 s Meson timeout.
+# three sequential scans at this bound stay under a 600 s Meson timeout; a test
+# with more scans sets a longer one in meson.build.
 SEMGREP_TIMEOUT_S = 180
 
 

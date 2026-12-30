@@ -228,9 +228,21 @@ printf '%s\n' -q | grep "a b" "c d" -e -q
 printf '%s\n' -q | grep "--" -q
 printf '%s\n' -q | grep -i '-e' -q
 printf '%s\n' -q | grep -m 1 -- b -q
+printf '%s\n' -q | grep $(cat pattern.txt) -- -q
+printf '%s\n' -q | grep -m "$((n + 1))" -- -q
+printf '%s\n' -q | grep -m $((n + 1)) -- -q  # known false report
+printf '%s\n' -q | grep -A $((n + 1)) -e -q  # known false report
+printf '%s\n' -q | grep "x " -- -q  # known false report
 printf '%s\n' x | xargs grep -q x
 printf '%s\n' x | git grep -q x
 """
+
+# An argument far longer than any real script holds: the finding is lost
+# without an error.
+PARSED_SH += (
+    f"printf '%s\\n' 'a # b' | grep -i {'b' * 1_000} -q  # hit\n"
+    f"printf '%s\\n' 'a # b' | grep -i {'b' * 200_000} -q  # known miss\n"
+)
 
 
 def expected_lines(source: str) -> list[int]:

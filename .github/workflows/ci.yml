@@ -841,7 +841,7 @@ jobs:
         run: python3 -I scripts/test-semgrep-smoke-skip-reason.py
       - name: Verify shell-splice planted-defect test passes
         run: python3 -I scripts/test-semgrep-shell-splice.py
-      # Status 77 (no Semgrep, no bash parser) fails this step (ADR-0270).
+      # Status 77 (no Semgrep) fails this step like any other (ADR-0270).
       - name: Verify the pipe-into-grep-q rules on planted cases
         run: python3 -I scripts/test-semgrep-pipe-grep-q.py
       - name: Verify the which-executable rule on planted cases
