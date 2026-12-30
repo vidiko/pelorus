@@ -422,9 +422,12 @@ rules:
     # A # at the line start or after a blank, `;`, `&`, `|` or a round bracket
     # starts a comment and hides the rest of its line. An escaped blank or a
     # word character before it does not. A # inside quotes or `${x/ #/z}` looks
-    # like a comment here; the parsed rule below finds those pipes.
+    # like a comment here; the parsed rule below finds those pipes, except in
+    # script text it does not look into.
     # Missed by both rules, planted in the test as known misses:
     # - a comment inside backticks before the pipe
+    # - a quoted # before the pipe in script text: a `bash -c`, `ssh`, `trap` or
+    #   `eval` string, or a heredoc body
     # - a quoted # before the pipe in a part of the file Semgrep cannot parse
     # - a grep behind a wrapper command neither rule names
     pattern-regex: |-
@@ -457,9 +460,11 @@ rules:
     # The same construct, read by Semgrep's bash parser: it knows a comment from
     # a # in quotes, looks into `"$(...)"` and takes any option of a wrapper.
     # Semgrep 1.182.1 cannot parse a redirect before a later option nor some case
-    # patterns, and may then skip the statements after it in that file. The
-    # regex rule above reads every line, so both rules stay.
-    # Known false report: `env -u "grep" -q`, where no grep runs.
+    # patterns, and may then skip statements after it in that file, at times
+    # without a parse error. It also gives up on a file with a pipe into some 200
+    # words. The regex rule above reads every line, so both rules stay.
+    # Known false reports: a wrapper that gets `grep` and -q as plain words, as in
+    # `sudo xargs grep -q`, `timeout 5 git grep -q` or `env -u "grep" -q`.
     # scripts/test-semgrep-pipe-grep-q.py plants each case.
     languages: [bash]
     severity: ERROR

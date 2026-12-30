@@ -8,7 +8,9 @@ Checks that `pelorus-shell-pipe-into-grep-q` (regex) and
 (a) reports grep -q behind a pipe in every spelling the planted script holds,
     and leaves grep on a file, a here-string, `||`, grep -c, a comment
     and a -q that is a search text alone; a `# known miss` line is a pipe
-    neither rule finds, listed so that a change there is noticed;
+    neither rule finds, listed so that a change there is noticed. Each script
+    names the rule that has to find all its hits alone, so that one rule cannot
+    cover a defect in the other;
 (b) reports ffmpeg-patches/test/grain-score-smoke.sh once when its psnr
     lookup goes back to awk piped into grep -qx;
 (c) finds nothing in the real tree, and the scan did read that script.
@@ -33,10 +35,9 @@ run_semgrep = semgrep_harness.run_semgrep
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RULE_FILE = ROOT / ".semgrep.yml"
 SMOKE_REL = "ffmpeg-patches/test/grain-score-smoke.sh"
-RULE_IDS = (
-    "pelorus-shell-pipe-into-grep-q",
-    "pelorus-shell-pipe-into-grep-q-parsed",
-)
+REGEX_RULE = "pelorus-shell-pipe-into-grep-q"
+PARSED_RULE = "pelorus-shell-pipe-into-grep-q-parsed"
+RULE_IDS = (REGEX_RULE, PARSED_RULE)
 
 # A reported finding starts on the line of its pipe; `# hit` marks that line.
 PLANTED_SH = r"""#!/bin/bash
@@ -73,6 +74,7 @@ printf '%s\n' -q | grep -e -q
 printf '%s\n' q | grep -eq
 printf '%s\n' -q | grep --regexp -q
   # an old line: printf x | grep -q x
+# an unindented old line: printf x | grep -q x
 case $x in a|grep) y -q ;; esac
 printf '%s\n' x | grep $(cat pattern.txt) -q  # hit
 printf '%s\n' x | grep -e $(cat pattern.txt) -q  # hit
@@ -90,6 +92,13 @@ printf '%s\n' x | env $BIN/grep -q x  # hit
 echo `echo a # b` | grep -q a  # known miss
 printf '%s\n' "a # b" | grep b >/dev/null -q  # known miss on 1.182.1
 printf '%s\n' x | chrt -f 1 grep -q x  # known miss
+bash -c 'echo "a # b" | grep -q b'  # known miss
+ssh host "printf '%s' 'a # b' | grep -q b"  # known miss
+trap 'echo "a # b" | grep -q b' EXIT  # known miss
+eval 'echo "a # b" | grep -q b'  # known miss
+cat >ci.sh <<'EOF'
+echo "a # b" | grep -q b  # known miss
+EOF
 echo $# | grep -q 1  # hit
 echo a\ #b | grep -q b  # hit
 case $x in *\ #*) printf x | grep -q x ;; esac  # hit
@@ -103,7 +112,7 @@ printf '%s\n' x;# `y` | grep -q x
 echo $((16#ff)) | grep -q 255  # hit
 """
 
-# Only the bash parser finds the hits below. They stand in a file of their own:
+# The bash parser has to find the hits below. They stand in a file of their own:
 # Semgrep 1.182.1 may skip what follows a line it cannot parse, and PLANTED_SH
 # holds such lines.
 PARSED_SH = r"""#!/bin/bash
@@ -117,6 +126,25 @@ printf '%s\n' x | timeout -s KILL 5 grep -q x  # hit
 printf '%s\n' x | sudo -u root grep -q x  # hit
 printf '%s\n' x | ! nohup grep -q x  # hit
 printf '%s\n' x | { setsid grep -q x; }  # hit
+printf '%s\n' x | (grep -q x)  # hit
+printf '%s\n' x | { grep -q x; }  # hit
+printf '%s\n' x | ! grep -q x  # hit
+printf '%s\n' x | command grep -q x  # hit
+printf '%s\n' x | exec grep -q x  # hit
+printf '%s\n' x | env -i grep -q x  # hit
+printf '%s\n' x | doas grep -q x  # hit
+printf '%s\n' x | time grep -q x  # hit
+printf '%s\n' x | nice -n 5 grep -q x  # hit
+printf '%s\n' x | ionice -c 3 grep -q x  # hit
+printf '%s\n' x | stdbuf -o0 grep -q x  # hit
+printf '%s\n' x | /usr/bin/sudo grep -q x  # hit
+printf '%s\n' x | /usr/bin/grep -q x  # hit
+printf '%s\n' x | \grep -q x  # hit
+printf '%s\n' x | egrep --quiet x  # hit
+printf '%s\n' x | grep --silent x  # hit
+printf '%s\n' x | sudo xargs grep -q x  # known false report
+printf '%s\n' -q | grep -- -q
+printf '%s\n' -q | grep -e -q
 printf '%s\n' x | env -u FOO grep -- -q
 printf '%s\n' x | xargs grep -q x
 printf '%s\n' x | git grep -q x
@@ -124,11 +152,11 @@ printf '%s\n' x | git grep -q x
 
 
 def expected_lines(source: str) -> list[int]:
-    """Lines marked `# hit`, plus each pipe before a backslash continuation."""
+    """Lines a rule reports: marked ones and pipes before a line continuation."""
     return [
         n
         for n, line in enumerate(source.splitlines(), 1)
-        if "# hit" in line or line.endswith("| \\")
+        if "# hit" in line or "# known false report" in line or line.endswith("| \\")
     ]
 
 
@@ -139,16 +167,14 @@ def engine_dependent_lines(source: str) -> set[int]:
     }
 
 
-def rule_results(data: dict) -> list[dict]:
-    """Findings of the two rules only."""
-    return [
-        r for r in data.get("results", []) if r.get("check_id", "").endswith(RULE_IDS)
-    ]
+def rule_results(data: dict, rules: tuple[str, ...] = RULE_IDS) -> list[dict]:
+    """Findings of the given rules only."""
+    return [r for r in data.get("results", []) if r.get("check_id", "").endswith(rules)]
 
 
-def finding_lines(data: dict) -> list[int]:
-    """Lines with a finding; a line both rules report counts once."""
-    return sorted({r["start"]["line"] for r in rule_results(data)})
+def finding_lines(data: dict, rules: tuple[str, ...] = RULE_IDS) -> list[int]:
+    """Lines with a finding; a line more than one rule reports counts once."""
+    return sorted({r["start"]["line"] for r in rule_results(data, rules)})
 
 
 def make_tree(tree: pathlib.Path, source: str) -> pathlib.Path:
@@ -162,14 +188,21 @@ def make_tree(tree: pathlib.Path, source: str) -> pathlib.Path:
 
 def step_planted_cases(semgrep_bin: str, tmp: pathlib.Path) -> str | None:
     """(a) Every planted case hits or stays quiet as expected."""
-    for name, source in (("PLANTED_SH", PLANTED_SH), ("PARSED_SH", PARSED_SH)):
+    for name, source, owner in (
+        ("PLANTED_SH", PLANTED_SH, REGEX_RULE),
+        ("PARSED_SH", PARSED_SH, PARSED_RULE),
+    ):
         tree = make_tree(tmp / name, source)
         data = run_semgrep(semgrep_bin, tree, RULE_FILE, 1, tmp / "cfg", hermetic=True)
         ignored = engine_dependent_lines(source)
-        lines = [n for n in finding_lines(data) if n not in ignored]
         expected = expected_lines(source)
-        if lines != expected:
-            return f"step (a): {name}: expected hits on lines {expected}, got {lines}"
+        for rules in ((owner,), RULE_IDS):
+            lines = [n for n in finding_lines(data, rules) if n not in ignored]
+            if lines != expected:
+                return (
+                    f"step (a): {name}: {' + '.join(rules)}: "
+                    f"expected hits on lines {expected}, got {lines}"
+                )
     return None
 
 
