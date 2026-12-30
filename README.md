@@ -7,6 +7,15 @@ Pelorus is a set of FFmpeg filters that clean up video on the graphics card befo
 [![CI](https://img.shields.io/github/actions/workflow/status/vidiko/pelorus/ci.yml?branch=master&label=CI&labelColor=111a35)](https://github.com/vidiko/pelorus/actions/workflows/ci.yml)
 [![Licence](https://img.shields.io/badge/licence-EUPL--1.2-3b82f6?labelColor=111a35)](LICENSE)
 
+<!-- markdownlint-disable MD033 -->
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/assets/readme-phone.png">
+  <img src="docs/assets/readme.png" width="100%" alt="Pelorus. A dolphin leaps beside a compass on a pier.">
+</picture>
+<!-- markdownlint-enable MD033 -->
+
+**[Read the documentation](https://vidiko.github.io/pelorus/)** · [Try a GPU pipeline](https://vidiko.github.io/pelorus/usage/ffmpeg/#hardware-status-of-the-recipes)
+
 You may want it if you encode with NVENC, QSV, VAAPI or Vulkan Video. Those
 encoders are fast, but dark scenes can come out banded, and noise eats up bit
 rate. Pelorus works on such flaws first, while the frames are still in graphics
@@ -16,8 +25,6 @@ All filters are experimental: the examples in the guide run on NVIDIA, AMD and
 Intel GPUs, but no filter has yet shown smaller files at the same quality on a
 fixed set of clips, so [look at the measurements](docs/development/bench-results.md)
 and try them on your own footage.
-
-**[Read the documentation](https://vidiko.github.io/pelorus/)**
 
 ## Get started
 
