@@ -988,6 +988,12 @@ test('bench-make-record',
      args: ['-I', bench_make_record_script, '--self-test'],
      suite: 'fast')
 
+bench_deband_compare_script = meson.project_source_root() / 'scripts' / 'bench' / 'deband-compare.py'
+test('bench-deband-compare',
+     python_prog,
+     args: ['-I', bench_deband_compare_script, '--self-test'],
+     suite: 'fast')
+
 json_shape_script = meson.project_source_root() / 'tools' / 'tester' / 'pelorus_json_shape.py'
 test('json-shape',
      python_prog,
