@@ -429,7 +429,13 @@ rules:
     # - a quoted # before the pipe in script text: a `bash -c`, `ssh`, `trap` or
     #   `eval` string, or a heredoc body
     # - a quoted # before the pipe in a part of the file Semgrep cannot parse
-    # - a grep behind a wrapper command neither rule names
+    # - a grep behind a wrapper command neither rule names, `eval`, `bash -c` or
+    #   a shell function
+    # - a grep in the body or condition of an `if`, `case` or loop after the pipe,
+    #   or after a `;` or line break in a group
+    # - a command name or option held in a variable or quoted in part
+    # - a grep in a process substitution, as in `tee >(grep -q x)`
+    # - a program of another name, such as `rg` or `ggrep`
     pattern-regex: |-
       (?mx)
       ^[ \t]*\#[^\n]*(*SKIP)(*F)

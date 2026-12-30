@@ -92,6 +92,18 @@ printf '%s\n' x | env $BIN/grep -q x  # hit
 echo `echo a # b` | grep -q a  # known miss
 printf '%s\n' "a # b" | grep b >/dev/null -q  # known miss on 1.182.1
 printf '%s\n' x | chrt -f 1 grep -q x  # known miss
+printf '%s\n' x | eval grep -q x  # known miss
+printf '%s\n' x | bash -c 'grep -q x'  # known miss
+printf '%s\n' x | reads_a_match  # known miss, a function that runs grep -q
+printf '%s\n' x | { read -r head; grep -q x; }  # known miss
+printf '%s\n' x | if grep -q x; then echo y; fi  # known miss
+printf '%s\n' x | while grep -q x; do echo y; done  # known miss
+printf '%s\n' x | case $y in *) grep -q x ;; esac  # known miss
+printf '%s\n' x | "$GREP" -q x  # known miss
+printf '%s\n' x | grep $opts x  # known miss
+printf '%s\n' x | grep -"q" x  # known miss
+printf '%s\n' x | tee >(grep -q x)  # known miss
+printf '%s\n' x | rg -q x  # known miss
 bash -c 'echo "a # b" | grep -q b'  # known miss
 ssh host "printf '%s' 'a # b' | grep -q b"  # known miss
 trap 'echo "a # b" | grep -q b' EXIT  # known miss
@@ -138,6 +150,8 @@ printf '%s\n' x | nice -n 5 grep -q x  # hit
 printf '%s\n' x | ionice -c 3 grep -q x  # hit
 printf '%s\n' x | stdbuf -o0 grep -q x  # hit
 printf '%s\n' x | /usr/bin/sudo grep -q x  # hit
+printf '%s\n' x | \sudo grep -q x  # hit
+printf '%s\n' x | grep -f <(cat pattern.txt) -q  # hit
 printf '%s\n' x | /usr/bin/grep -q x  # hit
 printf '%s\n' x | \grep -q x  # hit
 printf '%s\n' x | egrep --quiet x  # hit
