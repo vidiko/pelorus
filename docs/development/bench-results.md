@@ -994,7 +994,7 @@ Verdict: positive on synthetic grain. The old mapping was 73% to 80% too weak an
 
 ## v0.23 — QSV rectangle ROI at equal bitrate: one narrow win, otherwise negative
 
-Issue [#204](https://github.com/vidiko/pelorus/issues/204). `hevc_qsv` VBR on an Intel Arc B580 and a UHD Graphics 770, Windows, FFmpeg `n9.0.2` with patches 0004 and 0005. Each ROI arm is matched to the bitrate of the arm without ROI. Method, commands and every row: [research 0204](../research/0204-qsv-roi-equal-bitrate.md).
+Issue [#204](https://github.com/vidiko/pelorus/issues/204). `hevc_qsv` VBR on an Intel Arc B580 and a UHD Graphics 770, Windows, FFmpeg `n9.0.2` with patches 0004 and 0005. Each ROI arm is searched to within 0.5% of the bitrate of the arm without ROI; 17 of the 48 rows stay further apart (up to 4.9%) and are marked in the digest. Method, commands and every row: [research 0204](../research/0204-qsv-roi-equal-bitrate.md).
 
 | Clip, encoder path, `qoffset` | kbps | Points | CAMBI change | SSIMULACRA2 change |
 | --- | ---: | ---: | ---: | ---: |
@@ -1008,7 +1008,7 @@ Issue [#204](https://github.com/vidiko/pelorus/issues/204). `hevc_qsv` VBR on an
 | `bluesky`, UHD 770 VDENC, −0.1 | 91 to 365 | 3 | +0.4% to +22.5% | −2.36 to +4.89 |
 | `bluesky`, all three, −0.3 | 89 to 437 | 9 | −39.0% to +247.9% | −27.22 to −15.06 |
 
-Verdict: the target (at least −11% CAMBI, SSIMULACRA2 not worse) is met only on the B580, within 0.1 SSIMULACRA2, with `qoffset=-0.1` at 1.9 to 2.4 Mbps on a synthetic clip. It is not met at lower bitrates, on the real clip, or on the UHD 770. `qoffset=-0.3` loses quality at every point. CAMBI on `bluesky` is at most 0.3, so its percentages are changes of a few hundredths.
+Verdict: the target (at least −11% CAMBI at equal bitrate, SSIMULACRA2 not worse) is met at two points only: B580, `qoffset=-0.1`, synthetic clip, 1925 and 2379 kbps. Of the three points between them, one loses 0.09 SSIMULACRA2 and two are not matched in bitrate (3.2% fewer and 1.2% more bits). It is not met at lower bitrates, on the real clip, or on the UHD 770. `qoffset=-0.3` loses quality at every point. CAMBI on `bluesky` is at most 0.3, so its percentages are changes of a few hundredths.
 
 - Dense ROI (`mfxExtMBQP`) is not measured. The Windows runtime clears `EnableMBQP` on both GPUs and the encoder warns about it.
 - QSV encoders without ROI support: `av1_qsv`, `vp9_qsv`, `mpeg2_qsv` and `mjpeg_qsv`. `hevc_qsv` at constant QP on the UHD 770 ignores ROI unless `-low_power 1` is set.
