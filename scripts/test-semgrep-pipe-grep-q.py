@@ -130,6 +130,8 @@ printf '%s\n' x # don't | grep -q x
 printf '%s\n' x # ${y} | grep -q x
 printf '%s\n' x;# `y` | grep -q x
 echo $((16#ff)) | grep -q 255  # hit
+printf '%s\n' x | grep "-e a -- b" x "-ea -- b" -q  # hit
+printf '%s\n' -q | grep "a b" "-e a b" '-e' -q
 """
 
 # The bash parser has to find the hits below. They stand in a file of their own:
@@ -234,9 +236,16 @@ printf '%s\n' x | grep "-e a -- b" -i -q  # hit
 printf '%s\n' x | grep '-e a -- b' -i -q  # hit
 printf '%s\n' x | grep -i "-e a -- b" -q  # hit
 printf '%s\n' x | grep '-e a -- b' -q  # hit
+printf '%s\n' x | grep "-e a -- \"b" -i -q  # hit
+printf '%s\n' x | grep "-e a -- b" \" -q  # hit
+printf '%s\n' x | grep "-e a -- b" '"' -q  # hit
+printf '%s\n' x | grep "-e a -- b" 'x"y' -q  # hit
+printf '%s\n' x | grep "-e it's -- b" -i -q  # hit
+printf '%s\n' x | grep "-e a -- b" x "c d" y -q  # hit
 printf '%s\n' 'a # b' | grep a" -- "b -i -q  # known miss
 printf '%s\n' 'a # b' | grep "-e a -- b" x "c d" -q  # known miss
-printf '%s\n' x | grep "-e a -- b" x "-ea -- b" -q  # known miss
+printf '%s\n' 'a # b' | grep "-e a -- b" x "-ea -- b" -q  # known miss
+printf '%s\n' 'a # b' | grep "-e a -- b" x "c d" "e f" -q  # known miss
 printf '%s\n' 'a # b' | grep "a " "b -- c" -q  # known miss
 printf '%s\n' 'a # b' | grep a" b" "b -e" -q  # known miss
 printf '%s\n' -q | grep "a b" -- -q
@@ -258,6 +267,9 @@ printf '%s\n' -q | grep '-e' -- -q  # hit
 printf '%s\n' -q | grep x "-e" -q
 printf '%s\n' -q | grep "-i" -- "a" -q
 printf '%s\n' -q | grep '-e a' -- -q
+printf '%s\n' -q | grep "-e a \"b" -- -q
+printf '%s\n' -q | grep "-e a b" -- '"' -q
+printf '%s\n' -q | grep "a b" "-e a b" '-e' -q
 printf '%s\n' -q | grep "-e a b" -- "-i" -q  # known false report
 printf '%s\n' -q | grep a" b" -- -q  # known false report
 printf '%s\n' x | xargs grep -q x
@@ -286,6 +298,10 @@ PARSED_SH += "".join(
     for word in ("b" * 200_000, f'"{LONG}"', '"' + '\\"' * 15_000 + '"')
 )
 PARSED_SH += f"printf '%s\\n' 'a # b' | grep \"b {LONG}\" -i -q  # hit\n"
+PARSED_SH += "".join(
+    f"printf '%s\\n' 'a # b' | grep \"-i b\" {words} x -q  # hit\n"
+    for words in (f'{LONG} "c d"', f'x "{LONG}"', f'x "c" {LONG} "d"')
+)
 
 
 def expected_lines(source: str) -> list[int]:

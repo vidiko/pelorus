@@ -433,8 +433,8 @@ rules:
     # - a word of grep that is quoted in part around a blank, next to another
     #   word, as in `grep a" -- "b -i -q`; or two words in double quotes, the
     #   first word of grep being one that ends in a blank or starts with an
-    #   option and holds one, as in `grep "-e a -- b" x "c d" -q`. Most of these
-    #   need a quoted # before the pipe as well, but not all
+    #   option and holds one, as in `grep "-e a -- b" x "c d" -q`; both only
+    #   with a quoted # before the pipe as well
     # - a grep behind a wrapper command neither rule names, `eval`, `bash -c` or
     #   a shell function
     # - a grep in the body or condition of an `if`, `case` or loop after the pipe,
@@ -461,7 +461,7 @@ rules:
         (?:
           [0-9]*(?:[<>]{1,3}&?|&>{1,2})[ \t]*(?:[^\s|;&<>()"'\\]|\\.|"(?:[^"\\]++|\\.)*+"|'[^']*')++
           |
-          ["']?(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories))["']?
+          (?:["'](?=[^\s"']*["']))?(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories))["']?
           (?:[ \t]|\\\r?\n)++
           (?:\$\([^()]*\)|[^\s|;&<>()"'\\]|\\.|"(?:[^"\\]++|\\.)*+"|'[^']*')++
           |
@@ -508,7 +508,8 @@ rules:
     # lost its opening quote, and a single word before the option goes to $X.
     # `-i a" -- "b`, a word quoted in part, looks the same. A first word that
     # starts with an option and holds a blank is therefore read as one that lost
-    # its quote only if the count of quotes is odd or the next word is quoted.
+    # its quote unless the text is complete shell words as it stands, with every
+    # quote closed, and the next word is not quoted.
     # Other words quoted in part cannot be told apart. An option may have a quote
     # in front only if it also has one behind: `'-e a'` is one word.
     patterns:
@@ -528,7 +529,7 @@ rules:
                   metavariable: $...A
                   regex: |-
                     (?sx)^(?!
-                      (?:(?!["']|-(?=[^"]*\s)[^"]*"(?!\s+")[^"]*"(?:[^"]*"[^"]*")*+[^"]*$|(?:--|(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories)))")(?:[^"\\]|\\.)*+(?<!\s)"(?:\s|\\\r?\n)++)?+
+                      (?:(?!["']|-(?=(?:[^"\s\\]++|\\.)*+\s)(?:[^"'\\]++|\\.|'[^']*')*+"(?!\s+")(?:[^"\\]++|\\.)*+"(?:[^"'\\]++|\\.|'[^']*')*+(?:"(?:[^"\\]++|\\.)*+"(?:[^"'\\]++|\\.|'[^']*')*+)*+$|(?:--|(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories)))")(?:[^"\\]|\\.)*+(?<!\s)"(?:\s|\\\r?\n)++)?+
                       (?:
                         (?:["'](?=[^\s"']*["']))?(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories))["']?
                         (?:\s|\\\r?\n)++(?:[$<>]\([^()]*\)|`[^`]*`|\\[^\r\n]|"(?:[^"\\]++|\\.)*+"|'[^']*'|[^\s"'\\`()$<>]++|[$<>])++(?:\s|\\\r?\n)++
