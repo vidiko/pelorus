@@ -994,7 +994,7 @@ Verdict: positive on synthetic grain. The old mapping was 73% to 80% too weak an
 
 ## v0.23 — QSV rectangle ROI at equal bitrate: one narrow win, otherwise negative
 
-Issue [#204](https://github.com/VMAFx/pelorus/issues/204). `hevc_qsv` VBR on an Intel Arc B580 and a UHD Graphics 770, Windows, FFmpeg `n9.0.2` with patches 0004 and 0005. Each ROI arm is matched to the bitrate of the arm without ROI. Method, commands and every row: [research 0204](../research/0204-qsv-roi-equal-bitrate.md).
+Issue [#204](https://github.com/vidiko/pelorus/issues/204). `hevc_qsv` VBR on an Intel Arc B580 and a UHD Graphics 770, Windows, FFmpeg `n9.0.2` with patches 0004 and 0005. Each ROI arm is matched to the bitrate of the arm without ROI. Method, commands and every row: [research 0204](../research/0204-qsv-roi-equal-bitrate.md).
 
 | Clip, encoder path, `qoffset` | kbps | Points | CAMBI change | SSIMULACRA2 change |
 | --- | ---: | ---: | ---: | ---: |

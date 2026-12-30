@@ -3,13 +3,13 @@
 
 **Date:** 2026-12-30
 
-**Issue:** [#204](https://github.com/VMAFx/pelorus/issues/204).
+**Issue:** [#204](https://github.com/vidiko/pelorus/issues/204).
 
 **Scope:** Rectangle ROI (`mfxExtEncoderROI`) of `hevc_qsv` on Windows. Dense ROI (`mfxExtMBQP`) is not measured: the Windows runtime switches it off.
 
 ## Verdict
 
-- **The bar of [#204](https://github.com/VMAFx/pelorus/issues/204) (at least −11% CAMBI at equal bitrate, SSIMULACRA2 not worse) is met in one range only:** B580, `qoffset=-0.1`, synthetic clip, 1.9 to 2.4 Mbps. CAMBI falls by 15% to 32% there and SSIMULACRA2 changes by −0.09 to +0.35.
+- **The bar of [#204](https://github.com/vidiko/pelorus/issues/204) (at least −11% CAMBI at equal bitrate, SSIMULACRA2 not worse) is met in one range only:** B580, `qoffset=-0.1`, synthetic clip, 1.9 to 2.4 Mbps. CAMBI falls by 15% to 32% there and SSIMULACRA2 changes by −0.09 to +0.35.
 - It is not met on the B580 at 0.5 and 1 Mbps, on the real clip `bluesky`, or on the UHD 770.
 - `qoffset=-0.3` fails at every point. It costs 8 to 27 SSIMULACRA2 points.
 - The Windows runtime still clears `EnableMBQP` on both GPUs, and the patch 0005 warning appears.
@@ -126,4 +126,4 @@ CAMBI is at most 0.3 in every row, so its percentages are changes of a few hundr
 - The rectangle is placed by hand. `vf_pelorus_analyze_vulkan` was not in this build.
 - The composite gain comes from one synthetic clip. No real clip with strong banding was measured.
 - On the B580 without ROI, CAMBI rises with the bitrate above 2 Mbps (13.1 to 15.3). The cause is not known, and part of the gain comes from that rise.
-- Dense ROI needs the Linux iHD driver on an Intel GPU and stays open in [#204](https://github.com/VMAFx/pelorus/issues/204).
+- Dense ROI needs the Linux iHD driver on an Intel GPU and stays open in [#204](https://github.com/vidiko/pelorus/issues/204).
