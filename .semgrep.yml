@@ -419,14 +419,19 @@ rules:
     # command; grep; its words up to the quiet option. `--` ends the options,
     # and the word after -e, -f, -m, -A, -B, -C, -d or -D is no option:
     # `grep -eq x` and `grep -- -q` search for a text, they are not quiet.
-    # A comment behind a command is skipped up to a quote or closing brace:
-    # the # of `echo "a # b" | grep -q b` or of `${x/ #/z}` must not hide
-    # the pipe.
+    # A # at the line start or after a blank, `;`, `&`, `|` or a round bracket
+    # starts a comment and hides the rest of its line. An escaped blank or a
+    # word character before it does not. A # inside quotes or `${x/ #/z}` looks
+    # like a comment here; the parsed rule below finds those pipes.
+    # Missed by both rules, planted in the test as known misses:
+    # - a comment inside backticks before the pipe
+    # - a quoted # before the pipe in a part of the file Semgrep cannot parse
+    # - a grep behind a wrapper command neither rule names
     pattern-regex: |-
       (?mx)
       ^[ \t]*\#[^\n]*(*SKIP)(*F)
       |
-      (?<=[ \t])(?<!\\[ \t])\#[^\n"'`}]*(*SKIP)(*F)
+      (?<=[ \t;&|()])(?<!\\[ \t;&|()])\#[^\n]*(*SKIP)(*F)
       |
       (?<!\|)\|&?(?:\s|\\\r?\n|\#[^\n]*\n)*+
       (?:(?:[!{(]|(?:command|exec|env|sudo|time|nice|stdbuf|timeout)(?:[ \t]+(?!\S*grep[ \t\\])(?:[-0-9."'$][^\s|;&]*|inf\w*))*+(?=\s)|[A-Za-z_]\w*=(?:[^\s|;&()"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')*+)\s*+)*+
@@ -447,6 +452,57 @@ rules:
       )*)
       (?:[ \t]|\\\r?\n)++
       ["']?(?:-[abcg-ln-pr-zE-Z0-9]*q[A-Za-z0-9]*|--q(?:u(?:i(?:e(?:t)?)?)?)?|--si(?:l(?:e(?:n(?:t)?)?)?)?)["']?(?=[\s;|&)<>`]|$)
+
+  - id: pelorus-shell-pipe-into-grep-q-parsed
+    # The same construct, read by Semgrep's bash parser: it knows a comment from
+    # a # in quotes, looks into `"$(...)"` and takes any option of a wrapper.
+    # Semgrep 1.182.1 cannot parse a redirect before a later option nor some case
+    # patterns, and may then skip the statements after it in that file. The
+    # regex rule above reads every line, so both rules stay.
+    # Known false report: `env -u "grep" -q`, where no grep runs.
+    # scripts/test-semgrep-pipe-grep-q.py plants each case.
+    languages: [bash]
+    severity: ERROR
+    message: >-
+      Do not pipe into grep -q: grep leaves at the first match, the writer can
+      die of SIGPIPE, and pipefail then reports the match as a failure. Give
+      grep the file or a here-string, or use one awk program.
+    paths:
+      include:
+        - "*.sh"
+        - "**/*.sh"
+    patterns:
+      - pattern-either:
+          - pattern: "... | $G ... $Q ..."
+          - pattern: "... | ! $G ... $Q ..."
+          - pattern: "... | { $G ... $Q ...; ...; }"
+          - pattern: "... | ($G ... $Q ...; ...)"
+          - patterns:
+              - pattern-either:
+                  - pattern: "... | $P ... $G ... $Q ..."
+                  - pattern: "... | ! $P ... $G ... $Q ..."
+                  - pattern: "... | { $P ... $G ... $Q ...; ...; }"
+              # Commands that hand their standard input to the command they
+              # start. xargs and git do not: their grep never reads the pipe.
+              - metavariable-regex:
+                  metavariable: $P
+                  regex: ^\\?["']?(?:.*/)?(?:command|exec|env|sudo|doas|time|nice|ionice|nohup|setsid|stdbuf|timeout)["']?$
+      - metavariable-regex:
+          metavariable: $G
+          regex: ^\\?["']?(?:.*/)?[efz]?grep["']?$
+      - metavariable-regex:
+          metavariable: $Q
+          regex: ^["']?(?:-[abcg-ln-pr-zE-Z0-9]*q|--q(?:u(?:i(?:e(?:t)?)?)?)?["']?$|--si(?:l(?:e(?:n(?:t)?)?)?)?["']?$)
+      # `--` ends the options of grep.
+      - pattern-not: "... | $G ... -- ... $Q ..."
+      - pattern-not: "... | $P ... $G ... -- ... $Q ..."
+      # The word after -e, -f, -m and the like is no option.
+      - pattern-not:
+          patterns:
+            - pattern: "... | $G ... $E $Q ..."
+            - metavariable-regex:
+                metavariable: $E
+                regex: ^["']?(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories))["']?$
 
   - id: pelorus-shell-splice-into-inline-source
     # Splicing a shell expansion directly into inline interpreter source
