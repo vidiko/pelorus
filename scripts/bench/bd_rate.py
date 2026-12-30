@@ -40,8 +40,9 @@ def _validate_curve(name, curve):
 
 
 def _fit_turns(np, p, lo, hi):
-    """True if the cubic `p` stops rising anywhere on [lo, hi]. The measured
-    points rise, so such a fit describes its own overshoot, not the encoder."""
+    """True if the cubic `p` stops rising anywhere on [lo, hi], the first and last
+    measured point. The points rise, so such a fit describes its own overshoot,
+    not the encoder, even where the turn lies outside the integrated range."""
     slope = np.polyder(p)
     turns = [r.real for r in np.roots(np.polyder(slope)) if lo < r.real < hi]
     return min(np.polyval(slope, x) for x in (lo, hi, *turns)) <= 0
@@ -72,7 +73,7 @@ def _bd(rate_a, q_a, rate_b, q_b, mode):
     def integ(x, y, name):
         if len(x) >= 4:
             p = np.polyfit(x, y, 3)
-            if _fit_turns(np, p, lo, hi):
+            if _fit_turns(np, p, x[0], x[-1]):
                 raise ValueError(f"{name} cubic fit not monotonic ({mode} integral)")
             P = np.polyint(p)
             return float(np.polyval(P, hi) - np.polyval(P, lo))

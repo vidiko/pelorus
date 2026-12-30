@@ -91,9 +91,9 @@ Interlaced frames (`AV_FRAME_FLAG_INTERLACED`) are refused with `EINVAL`, becaus
 
 Measured after the encoder at equal bitrate, on four 8-bit 640x360 clips with `hevc_nvenc` and `av1_nvenc` ([research 0271](../research/0271-deband-encoder-in-loop.md)):
 
-- With defaults, Pelorus does not beat either tool. It loses 0.03 to 0.98 SSIMULACRA2 on the three natural clips and raises CAMBI slightly on all four.
+- With defaults, no tool wins overall. Of the three, Pelorus keeps the most SSIMULACRA2 in two of the eight clip and encoder pairs and the least in three. Against the unfiltered source it loses 0.03 to 0.98 on the three natural clips, and it raises CAMBI by 0.001 to 0.38 on all four.
 - With the bench settings above, it lowers CAMBI by 1.2 to 2.1 on the two clips that band, and loses 1.4 to 4.8 SSIMULACRA2 there. Use them when visible contours matter more than fidelity to the source.
-- On a clip without banding, leave the filter out: it has nothing to gain there.
+- On a clip without banding, leave the filter out: with defaults it lost 0.03 to 0.15 SSIMULACRA2 on `bbb` and did not lower CAMBI.
 
 10-bit sources are not covered yet. To repeat the comparison, see [Comparing debanders after the encoder](../development/benchmarking.md#comparing-debanders-after-the-encoder-adr-0271-200).
 

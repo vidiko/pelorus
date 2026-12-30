@@ -190,6 +190,11 @@ def measure(args, name, src, cq):
     """Use the untuned encoder path and score every arm against one reference."""
     mkv = bench.encode(args, src, cq, f"deband-{name}")
     decoded = bench.decode(args, mkv)
+    size, expected = Path(decoded).stat().st_size, raw_size(args)
+    if size != expected:
+        raise ValueError(
+            f"{name} CQ {cq}: decoded clip has {size} bytes, expected {expected}"
+        )
     try:
         scores = bench.score(args, args.clean_reference or args.src, decoded)
     except (KeyError, TypeError, AttributeError) as exc:
@@ -448,6 +453,8 @@ def main(argv):
         subprocess.SubprocessError,
     ) as exc:
         print(f"deband-compare: {exc}", file=sys.stderr)
+        if stderr := getattr(exc, "stderr", None):
+            print(str(stderr).strip()[-500:], file=sys.stderr)
         return 1
     return 0
 
@@ -487,11 +494,13 @@ class ComparisonTests(unittest.TestCase):
                 )
         self.commands = []
         self.scores = {}
+        self.short_arm = None
+        self.real_score = bench.score
         self.enterContext(patch.object(bench, "run", self.fake_run))
         self.enterContext(patch.object(bench, "score", self.fake_score))
 
     def fake_run(self, cmd, *, timeout):
-        """Create a sized container for the actual bitrate helper, skipping decoding."""
+        """Create a sized container, or a decoded clip of the full or a short length."""
         if "-cq" in cmd:
             self.commands.append(cmd)
             name = Path(cmd[cmd.index("-i") + 1]).stem
@@ -499,6 +508,10 @@ class ComparisonTests(unittest.TestCase):
             rate = self.rates[name][cq - 1]
             Path(cmd[-1]).write_bytes(bytes(rate * 5))
             self.scores[cmd[-1].replace(".mkv", ".dec.yuv")] = (name, rate)
+        else:
+            size = 12 if cmd[cmd.index("-pix_fmt") + 1].endswith("10le") else 6
+            short = self.scores[cmd[-1]][0] == self.short_arm
+            Path(cmd[-1]).write_bytes(bytes(size - short))
 
     def fake_score(self, args, ref, dec):
         """Score straight lines in log rate with known arm offsets."""
@@ -696,6 +709,26 @@ class ComparisonTests(unittest.TestCase):
         ]:
             with patch.object(bench, "score", return_value=scores):
                 self.refused(message)
+
+    def test_short_decode(self):
+        """A decode that lost data must not be scored on the frames that remain."""
+        self.short_arm = "neo_f3kdb"
+        self.refused("neo_f3kdb CQ 1: decoded clip has 5 bytes, expected 6")
+
+    def test_scorer_failure(self):
+        """A nonzero exit of the scorer stops the run and shows its message."""
+        failed = subprocess.CompletedProcess(["vmaf"], 3, "", "bad feature")
+        with (
+            patch.object(bench, "score", self.real_score),
+            patch.object(bench.subprocess, "run", return_value=failed),
+        ):
+            self.refused("exited 3: bad feature")
+
+    def test_encoder_failure(self):
+        """The ffmpeg message reaches the user, not only its exit code."""
+        failed = subprocess.CalledProcessError(1, ["ffmpeg"], stderr="No capable GPU")
+        with patch.object(bench, "run", side_effect=failed):
+            self.refused("No capable GPU")
 
     def test_disjoint(self):
         """Disallow extrapolation even for one outlying arm."""

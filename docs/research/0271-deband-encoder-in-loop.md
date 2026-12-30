@@ -9,7 +9,7 @@
 
 ## Verdict
 
-With default settings, Pelorus deband does not beat libplacebo or neo_f3kdb after the encoder, and on these clips none of the three is a reliable gain over encoding the source as it is.
+With default settings, Pelorus deband is no overall win over libplacebo or neo_f3kdb after the encoder: of the three it keeps the most SSIMULACRA2 in two of the eight clip and encoder pairs and the least in three. On these clips none of the three is a reliable gain over encoding the source as it is.
 
 - **Natural clips, SSIMULACRA2**: at equal bitrate every default arm loses against the unfiltered source, with one exception: neo_f3kdb on `bluesky` with HEVC (+0.11). Pelorus loses 0.03 to 0.98.
 - **Banding, CAMBI (lower is better)**: Pelorus raises it in all eight clip and encoder pairs, and by the most of the three in five of them. neo_f3kdb changes it most favourably in five of the eight.
@@ -51,7 +51,7 @@ Every value is the mean change against the unfiltered source at three equal bitr
 | synth-banding | `av1_nvenc` | libplacebo | -0.80 | -2.35 | +0.400 | refused |
 | synth-banding | `av1_nvenc` | neo_f3kdb | -0.80 | -1.81 | +0.152 | refused |
 
-"Refused" means the BD-rate fit is not usable: two points of the synthetic clip have almost the same score, and the cubic swings outside the measured values. The equal-bitrate columns do not use that fit.
+"Refused" means the BD-rate fit is not usable: the cubic through the four points falls somewhere between them, although the measured scores rise. It happens on the synthetic clip only. The equal-bitrate columns do not use that fit.
 
 ### Pelorus with the bench settings
 
@@ -65,7 +65,7 @@ Every value is the mean change against the unfiltered source at three equal bitr
 | bluesky | `av1_nvenc` | Pelorus, bench settings | -0.59 | -0.29 | +0.044 | +2.71 % |
 | news-mixedcoding | `hevc_nvenc` | Pelorus, bench settings | -1.41 | +0.54 | -1.299 | +4.87 % |
 | news-mixedcoding | `av1_nvenc` | Pelorus, bench settings | -3.04 | +1.19 | -2.121 | +16.15 % |
-| synth-banding | `hevc_nvenc` | Pelorus, bench settings | -4.80 | -3.96 | -1.184 | +22.38 % |
+| synth-banding | `hevc_nvenc` | Pelorus, bench settings | -4.80 | -3.96 | -1.184 | refused |
 | synth-banding | `av1_nvenc` | Pelorus, bench settings | -4.38 | -3.81 | -1.994 | refused |
 
 ### Control: libplacebo with debanding off
@@ -98,7 +98,7 @@ The libplacebo filter is not an identity with `deband=0`: it changes chroma samp
 
 ## The clip without banding
 
-`bbb` stands for the clip without banding: CAMBI of its encodes is 0.083 or less at the compared bitrates. Issue #200 asks for no CAMBI regression there. Read without a tolerance, that is **not met**: Pelorus adds 0.0112 with HEVC and 0.0010 with AV1. For scale, libplacebo with debanding off adds 0.0086 and 0.0012. All of these are small next to the 2.5 to 3.6 of the clips that do band. No tolerance was chosen after seeing the numbers.
+`bbb` stands for the clip without banding: CAMBI of its encodes is 0.083 or less at the compared bitrates. Issue #200 asks for no CAMBI regression there. Read without a tolerance, that is **not met**: Pelorus adds 0.0112 with HEVC and 0.0010 with AV1. For scale, libplacebo with debanding off adds 0.0086 and 0.0012. All of these are small next to the 2.3 to 3.6 of the clips that do band. No tolerance was chosen after seeing the numbers.
 
 ## Method
 

@@ -9,9 +9,11 @@ are; on Linux, VAAPI and QSV encoders take them through `hwmap` without
 `hwdownload` when the last filter runs with `tiling=drm`
 ([Vulkan output pools](../backends/vulkan-drm-modifiers.md)).
 
-It is **codec-agnostic**: deband, denoise, and motion-hint stages pre-process
-pixels and help any hardware encoder — HEVC (`hevc_nvenc`/`hevc_qsv`/
-`hevc_vaapi`/`hevc_amf`, rivaling x265) and AV1 (`av1_nvenc`, …) alike. Only
+It is **codec-agnostic**: deband, denoise, and motion-hint stages run in front of
+any hardware encoder, HEVC (`hevc_nvenc`/`hevc_qsv`/`hevc_vaapi`/`hevc_amf`) and
+AV1 (`av1_nvenc`, …) alike. What a filter gains or costs depends on the clip, the
+encoder and the settings; for deband see
+[the measured comparison](../metrics/deband.md#against-libplacebo-and-neo_f3kdb). Only
 film-grain synthesis is codec-specific, and Pelorus covers both AV1 (AOM) and
 HEVC/VVC (H.274 / SEI FGC).
 

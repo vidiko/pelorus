@@ -142,8 +142,11 @@ def score(args, ref, dec):
     cmd += ["--feature", "ssimulacra2"]
     if args.cambi:                      # CAMBI is the banding metric but slow
         cmd += ["--feature", "cambi"]
+    Path(j).unlink(missing_ok=True)     # a kept --out must not supply old scores
     try:
-        subprocess.run(cmd, timeout=args.vmaf_timeout, capture_output=True, text=True)
+        done = subprocess.run(cmd, timeout=args.vmaf_timeout, capture_output=True, text=True)
+        if done.returncode != 0:
+            raise RuntimeError(f"{args.vmaf} exited {done.returncode}: {done.stderr.strip()[-500:]}")
     except subprocess.TimeoutExpired:
         # vmaf hangs at 0% CPU AFTER flushing its JSON -> bound it and ignore the kill;
         # the result is already on disk by then.
