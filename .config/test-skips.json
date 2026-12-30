@@ -40,6 +40,11 @@
     "issue": "the semgrep CI job runs this script in the pinned semgrep container, where exit 77 fails the step; build lanes without semgrep on PATH skip it"
   },
   {
+    "test": "pelorus:semgrep-pipe-grep-q",
+    "reason": "SKIP: semgrep not found",
+    "issue": "the semgrep CI job runs this script in the pinned semgrep container, where exit 77 fails the step; build lanes without semgrep on PATH skip it"
+  },
+  {
     "test": "pelorus:semgrep-which-executable",
     "reason": "SKIP: semgrep not found",
     "issue": "the semgrep CI job runs this script in the pinned semgrep container, where exit 77 fails the step; build lanes without semgrep on PATH skip it"

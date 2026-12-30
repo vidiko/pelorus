@@ -62,7 +62,7 @@ tag="${2:?usage: write-patch-notice.sh OUT TAG COMMIT | --self-test}"
 commit="${3:?usage: write-patch-notice.sh OUT TAG COMMIT | --self-test}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 
-if ! printf '%s' "$commit" | grep -Eqx '[0-9a-f]{40}'; then
+if ! [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
   echo "write-patch-notice: COMMIT must be a 40-digit hex commit, got '${commit}'" >&2
   exit 2
 fi

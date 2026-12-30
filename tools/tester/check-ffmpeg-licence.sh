@@ -58,15 +58,15 @@ done
 for banned in nonfree cuda-nvcc cuda-sdk libfdk-aac libfdk_aac decklink libmpeghdec; do
   has_flag "--enable-${banned}" && refuse "configure line has --enable-${banned}, which this image never ships"
 done
-if printf '%s\n%s\n' "$version_out" "$licence_out" | grep -qi 'nonfree'; then
+if grep -qi 'nonfree' <<<"${version_out}"$'\n'"${licence_out}"; then
   refuse "'-version' or '-L' names nonfree"
 fi
-if ! printf '%s\n' "$licence_out" | grep -q 'either version 3 of the License'; then
+if ! grep -q 'either version 3 of the License' <<<"$licence_out"; then
   refuse "'-L' does not report GPL version 3 or later"
 fi
 # The LGPL notice also says "either version 3"; only the GPL one may pass.
-if ! printf '%s\n' "$licence_out" | grep -q 'GNU General Public License' \
-  || printf '%s\n' "$licence_out" | grep -q 'Lesser'; then
+if ! grep -q 'GNU General Public License' <<<"$licence_out" \
+  || grep -q 'Lesser' <<<"$licence_out"; then
   refuse "'-L' does not name the GNU General Public License"
 fi
 
