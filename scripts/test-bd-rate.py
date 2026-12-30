@@ -216,7 +216,9 @@ def test_fit_overshoot(mod: Any) -> list[str]:
     return failures
 
 
-def _curve(rates: tuple[float, ...], scores: tuple[float, ...]) -> list[dict[str, float]]:
+def _curve(
+    rates: tuple[float, ...], scores: tuple[float, ...]
+) -> list[dict[str, float]]:
     """Pair bitrates and scores as the points bd_rate reads."""
     return [{"bitrate_kbps": r, "score": s} for r, s in zip(rates, scores)]
 
@@ -234,7 +236,9 @@ def test_fit_turn_places(mod: Any) -> list[str]:
     pel = _curve((15.788, 16.031, 16.82, 21.194), (66.922, 75.15, 81.703, 92.929))
     res = mod.bd_rate(base, pel)
     if "pelorus cubic fit not monotonic (quality integral)" not in res.get("error", ""):
-        failures.append(f"dip outside the shared range: expected a fit error, got {res}")
+        failures.append(
+            f"dip outside the shared range: expected a fit error, got {res}"
+        )
     if not math.isnan(res["bd_rate_pct"]) or not math.isnan(res["bd_quality"]):
         failures.append(f"dip outside the shared range: expected NaN values, got {res}")
 

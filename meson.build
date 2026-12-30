@@ -989,10 +989,11 @@ test('bench-make-record',
      suite: 'fast')
 
 bench_deband_compare_script = meson.project_source_root() / 'scripts' / 'bench' / 'deband-compare.py'
+# The comparison calls bd_rate.py, which needs NumPy; not every fast-suite runner has it.
 test('bench-deband-compare',
      python_prog,
      args: ['-I', bench_deband_compare_script, '--self-test'],
-     suite: 'fast')
+     suite: 'numpy')
 
 json_shape_script = meson.project_source_root() / 'tools' / 'tester' / 'pelorus_json_shape.py'
 test('json-shape',
