@@ -98,7 +98,11 @@ selects ICQ and therefore takes the stock rectangle fallback, not dense MBQP.
 
 H.264, an older runtime, or another HEVC rate-control mode is valid, but
 `-pelorus_roi 1` then selects the stock rectangle path and emits a diagnostic
-explaining why. The option does not turn unsupported dense cases into a no-op.
+explaining why. The option itself does not turn unsupported dense cases into a
+no-op, but the encoder can still ignore the rectangles: a UHD Graphics 770 under
+Windows does so for `hevc_qsv` at constant QP unless `-low_power 1` is set
+([table above](#which-encoders-act-on-roi)). The diagnostic does not report that
+case.
 
 ## Arc A-series on the `xe` kernel driver
 

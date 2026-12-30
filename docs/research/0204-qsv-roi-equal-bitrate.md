@@ -99,7 +99,7 @@ ffmpeg -f lavfi -i "gradients=s=1280x360:c0=0x101418:c1=0x2a3038:x0=0:y0=0:x1=12
 
 ## Results: bluesky
 
-CAMBI is at most 0.3 in every row, so its percentages are changes of a few hundredths.
+CAMBI is at most 0.3 in every row, so its percentages are changes of at most 0.16.
 
 | Encoder path | `qoffset` | kbps off → on | CAMBI off → on | CAMBI change | SSIMULACRA2 change | VMAF change |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -126,5 +126,5 @@ CAMBI is at most 0.3 in every row, so its percentages are changes of a few hundr
 
 - The rectangle is placed by hand. `vf_pelorus_analyze_vulkan` was not in this build.
 - The composite gain comes from one synthetic clip. No real clip with strong banding was measured.
-- On the B580 without ROI, CAMBI rises with the bitrate above 2 Mbps (13.1 to 15.3). The cause is not known, and part of the gain comes from that rise.
+- On the B580 without ROI, CAMBI rises with the bitrate from 1.9 Mbps up (13.1 to 15.3). The cause is not known, and part of the gain comes from that rise.
 - Dense ROI needs the Linux iHD driver on an Intel GPU and stays open in [#204](https://github.com/vidiko/pelorus/issues/204).

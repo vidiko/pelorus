@@ -235,7 +235,8 @@ encoder's variance-AQ cannot find on its own. (CRF cross-check: ROI halved CAMBI
 0.773→0.361 with VMAF +1.2.) Caveat: this is the *concept* proven with a manual
 top-half ROI; the production win needs `vf_pelorus_analyze` to **auto-detect**
 banding-prone tiles and emit the ROI map. NVENC/AMF need our QP-map patch
-(they don't honor ROI side-data); QSV/VAAPI honor it like x265.
+(they don't honor ROI side-data); QSV/VAAPI honor it like x265, except the QSV
+cases named in v0.23.
 
 ## v0.5 — **auto-detected** ROI, proven on libx265 AND NVENC
 
@@ -1008,7 +1009,7 @@ Issue [#204](https://github.com/vidiko/pelorus/issues/204). `hevc_qsv` VBR on an
 | `bluesky`, UHD 770 VDENC, −0.1 | 91 to 365 | 3 | +0.4% to +22.5% | −2.36 to +4.89 |
 | `bluesky`, all three, −0.3 | 89 to 437 | 9 | −39.0% to +247.9% | −27.22 to −15.06 |
 
-Verdict: the target (at least −11% CAMBI at equal bitrate, SSIMULACRA2 not worse) is met at two points only: B580, `qoffset=-0.1`, synthetic clip, 1925 and 2379 kbps. Of the three points between them, one loses 0.09 SSIMULACRA2 and two are not matched in bitrate (3.2% fewer and 1.2% more bits). It is not met at lower bitrates, on the real clip, or on the UHD 770. `qoffset=-0.3` loses quality at every point. CAMBI on `bluesky` is at most 0.3, so its percentages are changes of a few hundredths.
+Verdict: the target (at least −11% CAMBI at equal bitrate, SSIMULACRA2 not worse) is met at two points only: B580, `qoffset=-0.1`, synthetic clip, 1925 and 2379 kbps. Of the three points between them, one loses 0.09 SSIMULACRA2 and two are not matched in bitrate (3.2% fewer and 1.2% more bits). It is not met at lower bitrates, on the real clip, or on the UHD 770. `qoffset=-0.3` loses quality at every point. CAMBI on `bluesky` is at most 0.3, so its percentages are changes of at most 0.16.
 
 - Dense ROI (`mfxExtMBQP`) is not measured. The Windows runtime clears `EnableMBQP` on both GPUs and the encoder warns about it.
 - QSV encoders without ROI support: `av1_qsv`, `vp9_qsv`, `mpeg2_qsv` and `mjpeg_qsv`. `hevc_qsv` at constant QP on the UHD 770 ignores ROI unless `-low_power 1` is set.
