@@ -12,7 +12,7 @@ import io
 import json
 import math
 import shutil
-import subprocess
+import subprocess  # nosec B404 - exception type only; run-bench.py runs the tools
 import sys
 import tempfile
 import unittest
@@ -64,11 +64,27 @@ def read_json(path):
 SCHEMA = read_json(HERE / "deband-record.schema.json")
 
 
+def mode_parser():
+    """Declare the switches that replace a comparison."""
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--check-record", metavar="FILE", help="validate a record")
+    group.add_argument("--self-test", action="store_true", help="run the tests")
+    return parser
+
+
+def parse_mode(argv):
+    """Split off a mode switch; it takes no comparison arguments beside it."""
+    parser = mode_parser()
+    mode, rest = parser.parse_known_args(argv)
+    if rest and (mode.self_test or mode.check_record is not None):
+        parser.error("unexpected arguments: " + " ".join(rest))
+    return mode, rest
+
+
 def parse_args(argv):
     """Collect raw inputs and shared encoder settings."""
-    parser = argparse.ArgumentParser(
-        description=__doc__, epilog="Other modes: --check-record FILE or --self-test"
-    )
+    parser = argparse.ArgumentParser(description=__doc__, parents=[mode_parser()])
     for name in ("ffmpeg", "vmaf", "src", "pixfmt", "encoder", "preset", "clip", "out"):
         parser.add_argument(f"--{name}", required=True)
     for name in ("width", "height", "frames", "bitdepth"):
@@ -415,13 +431,14 @@ def compare(args):
 
 def main(argv):
     """Dispatch a comparison or validate its saved result."""
-    if argv == ["--self-test"]:
+    mode, rest = parse_mode(argv)
+    if mode.self_test:
         return self_test()
     try:
-        if len(argv) == 2 and argv[0] == "--check-record":
-            validate_record(read_json(argv[1]))
+        if mode.check_record is not None:
+            validate_record(read_json(mode.check_record))
         else:
-            compare(parse_args(argv))
+            compare(parse_args(rest))
     except (
         OSError,
         ValueError,
@@ -629,6 +646,20 @@ class ComparisonTests(unittest.TestCase):
                 self.args = original + extra
                 self.refused(message)
                 self.args = original
+        self.assertFalse(self.commands)
+
+    def test_mode_arguments(self):
+        """Refuse a mode switch mixed with another mode or a comparison."""
+        for argv in (
+            ["--self-test", "--check-record", "x"],
+            ["--check-record"],
+            ["--check-record", "x", "--cq", "1"],
+            ["--self-test", *self.args],
+        ):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as caught:
+                    main(argv)
+                self.assertEqual(caught.exception.code, 2)
         self.assertFalse(self.commands)
 
     def test_missing_info(self):
