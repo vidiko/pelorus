@@ -233,16 +233,33 @@ printf '%s\n' -q | grep -m "$((n + 1))" -- -q
 printf '%s\n' -q | grep -m $((n + 1)) -- -q  # known false report
 printf '%s\n' -q | grep -A $((n + 1)) -e -q  # known false report
 printf '%s\n' -q | grep "x " -- -q  # known false report
+printf '%s\n' -q | grep $'a\'b' -- -q  # known false report
 printf '%s\n' x | xargs grep -q x
 printf '%s\n' x | git grep -q x
 """
 
-# An argument far longer than any real script holds: the finding is lost
-# without an error.
-PARSED_SH += (
-    f"printf '%s\\n' 'a # b' | grep -i {'b' * 1_000} -q  # hit\n"
-    f"printf '%s\\n' 'a # b' | grep -i {'b' * 200_000} -q  # known miss\n"
+# A long argument must not end the match: an expression that is not atomic runs
+# into a limit of the regex engine, and every finding in the file is lost. Bare
+# words reach it later than quoted ones. Semgrep skips files above 1 MB.
+LONG = "b" * 30_000
+PLANTED_SH += f"printf '%s\\n' x | grep \"{LONG}\" list.txt\n"
+PLANTED_SH += "".join(
+    f"printf '%s\\n' x | {command}  # hit\n"
+    for word in ("b" * 100_000, f'"{LONG}"')
+    for command in (
+        f"LC_ALL={word} grep -q x",
+        f"grep 2>{word} -q x",
+        f"grep -e {word} -q",
+        f"grep {word} -q",
+        f"grep x>{word} -q",
+    )
 )
+PARSED_SH += "".join(
+    f"printf '%s\\n' 'a # b' | grep {option}{word} -q  # hit\n"
+    for option in ("-i ", "-e ")
+    for word in ("b" * 200_000, f'"{LONG}"', '"' + '\\"' * 15_000 + '"')
+)
+PARSED_SH += f"printf '%s\\n' 'a # b' | grep \"b {LONG}\" -i -q  # hit\n"
 
 
 def expected_lines(source: str) -> list[int]:
