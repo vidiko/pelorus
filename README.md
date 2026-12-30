@@ -209,7 +209,7 @@ Pelorus adopts the Praetor/HISS policy. Findings in its debt baseline: <!-- gen:
 | **HISS audit** | `make audit` | Applies the pinned <!-- gen:baseline-count -->0<!-- /gen:baseline-count -->-finding baseline ratchet |
 
 <!-- praetor:readme-governance:start -->
-![HISS Adopted][praetor-hiss-badge]
+[![HISS Adopted][praetor-hiss-badge]][praetor-hiss-agents]
 [![Documentation Governance][praetor-docs-badge]][praetor-docs-runs]
 
 Praetor manages this repository's declared governance policy. This managed
@@ -231,6 +231,7 @@ private scratch-link policy.
 0 recorded infractions; audit forbids growth.
 
 [praetor-hiss-badge]: https://img.shields.io/badge/Standards-HISS%20Adopted-blue
-[praetor-docs-badge]: https://github.com/VMAFx/pelorus/actions/workflows/praetor-docs.yml/badge.svg
-[praetor-docs-runs]: https://github.com/VMAFx/pelorus/actions/workflows/praetor-docs.yml
+[praetor-hiss-agents]: https://github.com/vidiko/pelorus/blob/HEAD/AGENTS.md
+[praetor-docs-badge]: https://github.com/vidiko/pelorus/actions/workflows/praetor-docs.yml/badge.svg
+[praetor-docs-runs]: https://github.com/vidiko/pelorus/actions/workflows/praetor-docs.yml
 <!-- praetor:readme-governance:end -->

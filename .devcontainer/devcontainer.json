@@ -1,5 +1,5 @@
 {
-  "name": "VMAFx/pelorus",
+  "name": "vidiko/pelorus",
   "build": {
     "dockerfile": "Dockerfile.praetor",
     "context": "."
@@ -19,10 +19,10 @@
         "state": "source-bundle",
         "builderImage": "docker.io/library/golang@sha256:eb61c3873c97416fff0116553fff65d67a3549f72e11d9758849a689cdd8b523",
         "baseImage": "ghcr.io/vmafx/pelorus-dev@sha256:92599aa475c90ef9609d28979f6ee56d85fd995f52ca0af94c27dd4205040498",
-        "sourceSHA256": "sha256:d6eb5a01abfa030dce2af6c7ed54bfa8d15057f4f7c41844a3d102d08a185810",
-        "archiveSHA256": "sha256:8d1c7c6d8ce89dd5b3f275ef0af7e291144a76537239ffaf56776ccf099d2fec",
+        "sourceSHA256": "sha256:7bbea34b9d58b3cba7aa22bdf7b74739c568814679ed60e4659e0e78d60ecbbe",
+        "archiveSHA256": "sha256:f390266b21df77c3661821d1795581d3266d11f3c2ed3ebedccf34f0e315f45a",
         "archiveParts": 9,
-        "dockerfileSHA256": "sha256:147061e2978c8cb40a9b5af331fe4bff7689ca6ef9fdbee5f6b6238352df1c88"
+        "dockerfileSHA256": "sha256:21bf69267b2f0919534c9d1e1548a7fa69cd6418d2ffeaa9ba1cc4086ecc3129"
       }
     },
     "vscode": {
