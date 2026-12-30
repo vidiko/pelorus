@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 MD060 -->
 # ADR-0271: Debanders are compared after the encoder, at equal bitrate, from pre-rendered inputs
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-30
 - **Deciders**: Lusoris
 - **Tags**: `bench`, `deband`, `testing`
