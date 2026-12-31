@@ -98,8 +98,8 @@ make verify-all               # context + audit + native Pelorus gate + docs gat
 The manifest declines no adoption step
 ([ADR-0153](docs/adr/0153-praetor-full-adoption.md)), so a local audit
 requires the Lefthook pre-commit hook (`make hooks-install`) and, when it finds
-a forge token, compares the live `master` protection with the committed
-ruleset. `make audit AUDIT_FLAGS=--offline` skips that comparison; the
+a forge token, compares the live `master` protection with the policy in
+`.standards.yaml`. `make audit AUDIT_FLAGS=--offline` skips that comparison; the
 Standards gate in CI makes it with its job token. Every audit check must pass. Do
 not create a placeholder hook file, weaken the manifest, or run remote sync to get
 past a failing check.

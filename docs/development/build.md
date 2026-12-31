@@ -1050,11 +1050,12 @@ The audit step of `standards-gate.yml` passes the job token as `GITHUB_TOKEN`. T
 
 With the token, the audit also compares the live branch protection and the repository visibility with `.standards.yaml`, and fails on a difference. A setting changed on GitHub can therefore turn the gate red on a pull request that did not touch it.
 
-The comparison is partial, because GitHub does not show everything to the job token. These differences do not fail the gate:
+The comparison is partial. These differences do not fail the gate:
 
 - **Classic branch protection rule**: the audit judges branch protection from the rulesets alone. Its `[PASS]` line says so.
 - **Merge queue**: a declared queue that is missing on GitHub gives `[SKIP]` lines, as long as the audit cannot prove that a merge group reports every required check.
 - **Auto-merge and the squash commit message**: each gives a `[SKIP]` line.
+- **Up-to-date branches and bypass actors**: the audit does not compare them, and prints nothing about them.
 
 When you add a required check to `.github/rulesets/main.json`, or change a job that
 carries one:
@@ -1122,13 +1123,13 @@ no adoption step. A local audit therefore also needs two things:
   `pre-commit` hook in the Git hooks directory that every linked worktree
   shares; run `make hooks-install` once ([Git hooks](#git-hooks-opt-in-per-clone)).
   CI installs no hooks, and the audit skips that check when `CI` is set.
-- **Live branch protection that matches the ruleset.** With a forge token
+- **Live branch protection that matches the declared policy.** With a forge token
   (`GITHUB_TOKEN`, `GH_TOKEN`, or a `gh` login) and an `origin` that names
   `vidiko/pelorus`, the audit compares the protection GitHub enforces on
-  `master` with `.github/rulesets/main.json` and fails on a difference
-  ([Branch ruleset](#branch-ruleset)). The hosted job makes the same
-  comparison with its job token. `AUDIT_FLAGS=--offline` (or `--offline`)
-  skips it locally.
+  `master` with the policy in `.standards.yaml` and the checks the workflows
+  report, and fails on a difference ([Branch ruleset](#branch-ruleset)). The
+  hosted job makes the same comparison with its job token.
+  `AUDIT_FLAGS=--offline` (or `--offline`) skips it locally.
 
 Do not create a placeholder hook file, weaken the manifest, or run remote sync
 to get past a failing check.
@@ -1317,7 +1318,7 @@ make hooks-install   # runs `lefthook install`
 and `verify-all` are the Pelorus additions. The pre-push
 `gate` job needs a clean working tree, and admits a Meson repository without
 signing a receipt. The pre-push `audit` and `verify-all` read the forge, so
-they fail while live `master` protection differs from the committed ruleset
+they fail while live `master` protection differs from the declared policy
 ([Branch ruleset](#branch-ruleset)). Installed hooks need `praetorctl` (or
 `standardsctl`), `lefthook` 2.1.14 or newer, `make`, Python 3.10 or newer, and,
 for a push, the native and documentation toolchains of `make verify-all`.
@@ -1388,7 +1389,8 @@ lefthook uninstall
 `.github/rulesets/main.json` is the ruleset `praetor-main-protection` that the
 engine renders for `master` and `lts-*`. `.standards.yaml` declares
 `overrides.branch_protection.review_mode: single_maintainer` (Praetor's
-`docs/guides/review-policy.md`), so the rendering requires:
+`docs/guides/review-policy.md`), so the file contains these rules. GitHub
+differs from it in the points named below the table:
 
 | Rule | Value |
 | --- | --- |
@@ -1396,6 +1398,11 @@ engine renders for `master` and `lts-*`. `.standards.yaml` declares
 | Required status checks (strict) | the nine `ci.yml` jobs (the `semgrep` job included; `windows-msvc` reports one check per compiler, so ten contexts), the three `CodeQL` legs, `Documentation Governance`, `REUSE lint`, `Standards & Invariant Verification Gate` |
 | History | signed commits, linear history, no force push, no deletion |
 | Bypass | repository admin role, pull requests only |
+
+On 2026-12-31 the live ruleset had no bypass actor, so nobody could merge past
+it. It did not require a branch to be up to date with `master` (the "strict"
+setting), and it covered `master` only; `praetor-lts-protection` covers `lts-*`.
+The audit reports none of these differences.
 
 The engine derives the checks from the workflows: a job is required when every
 pull request reports it. The `Dev container image` workflow is path-filtered,
@@ -1416,25 +1423,31 @@ from the workflows of the checkout they run in, so jobs that only the branch has
 would block every other pull request until someone removes them by hand.
 
 `sync --remote` writes more than the ruleset. It switches on the merge queue that
-`.standards.yaml` declares, if GitHub offers one, and allows auto-merge. It also
+`.standards.yaml` declares, if GitHub offers one, and allows auto-merge. In the
+ruleset it requires branches to be up to date again, but it keeps the live bypass
+actors, so it does not add the admin role. It also
 writes two things that `plan --remote` does not preview, so review them first:
 
 - the labels in `.config/labels.yaml`;
 - the repository description, homepage and topics in `.standards.yaml`.
 
 The sync keeps every check it finds in `praetor-main-protection`, and each run
-prints a review setting it lowers. Two changes therefore need a step by hand in
-the ruleset settings on GitHub:
+prints a review setting it lowers. Three changes therefore need a step by hand
+in the ruleset settings on GitHub:
 
 - **A stricter policy**, such as `review_mode: independent`. The Standards gate
   fails the pull request while GitHub enforces less than the change declares.
   Raise the setting on GitHub first: the gate accepts a live setting that is
   stricter than the declared one. Then merge, and sync from `master`.
-- **A renamed required check.** The old name stays required, but no job reports
-  it any more, so the pull request with the rename cannot merge the normal way.
-  An admin merges it through the pull request bypass and syncs from `master`,
-  which adds the new name. Then remove the old name from the ruleset by hand;
-  until that is done, other pull requests wait for it too.
+- **A renamed required check.** GitHub still requires the old name, which no job
+  of the pull request reports any more. Once the check is green under its new
+  name, replace the old name with the new one in the ruleset. Then merge at once,
+  and sync from `master`. Until the merge, the Standards gate fails on other pull
+  requests, because they still declare the old name. After it, they need `master`
+  merged in before they report the new one.
+- **A removed required check.** Its name stays required too. Once the other
+  checks of the pull request are green, remove the name from the ruleset, and
+  merge at once.
 
 The classic `master` rule is gone. The repository merges by squash only; GitHub
 signs a squash commit made in the web interface, which the signed-commit rule

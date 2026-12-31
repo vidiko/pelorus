@@ -21,8 +21,9 @@ audit with `--offline` reads no forge, so it needs no token and does not count.
 
 Limits: a call inside a here-document, a script, a composite action or a variable
 is not seen, nor is another make target that reaches the audit. `AUDIT_FLAGS` is
-read from the make call itself, not from `export` or `env:`. YAML that
-`check-step-outputs.py` does not read fails with `file:line`.
+read from the make call itself, not from `export` or `env:`. A command that takes
+the token away again, such as `unset GITHUB_TOKEN` or `env -i`, is not refused.
+YAML that `check-step-outputs.py` does not read fails with `file:line`.
 
 Usage:
     python3 -I scripts/check-standards-gate-token.py
