@@ -132,4 +132,4 @@ python3 scripts/bench/deband-compare.py \
 - Bitrate is the file size divided by the clip length. We estimated the container share from overhead measured in a separate run of `constqp` encodes of these clips. At the compared bitrates, the container accounts for 21 to 39 % of the file on `synth-banding` and at most 5.1 % on `bbb`, which pulls bitrate differences toward zero. At the lowest measured point on `bbb` (HEVC, CQ 46), the share reaches up to 9.2 %.
 - With HEVC the lowest compared bitrate of `bbb` scores below zero on SSIMULACRA2. That point is far below any useful quality.
 - Speed was not measured.
-- The banding detector was not changed or compared with CAMBI here ([ADR-0133](../adr/0133-analyze-coarse-banding-cambi.md)).
+- The banding detector was not changed or tested here; this run measures CAMBI after the encoder. As a follow-up to [ADR-0133](../adr/0133-analyze-coarse-banding-cambi.md): the full multi-scale alignment stays deferred, and a comparison of flagged tiles with CAMBI still needs the 10-bit banding clips of [#135](https://github.com/vidiko/pelorus/issues/135).
