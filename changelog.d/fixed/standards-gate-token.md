@@ -1,1 +1,0 @@
-- The Standards gate no longer fails at random with HTTP 403. Its audit step now reads GitHub with the job token instead of anonymously, and a new check refuses an audit step without that token. The gate now also compares live branch protection and repository visibility with the declared settings.

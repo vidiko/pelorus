@@ -998,10 +998,8 @@ standardsctl baseline --verify
 Two hosted workflows run on every pull request. `Standards` installs Praetor at
 the commit in [ADR-0168](../adr/0168-praetor-engine-492a00f.md), prints
 the module version Go recorded for it, verifies generated contexts, and runs
-the two ratchet steps above. The live `master` protection, a classic branch
-rule, requires `Standards` and the `core`, `ffmpeg-stack`, and `docs` jobs; the
-committed ruleset requires all nine pull-request checks once it is applied
-([Branch ruleset](#branch-ruleset)). `Praetor Documentation Governance` is Praetor's locked
+the two ratchet steps above. The ruleset on `master` requires 16
+checks ([Branch ruleset](#branch-ruleset)). `Praetor Documentation Governance` is Praetor's locked
 workflow for the `docs:seo-portal` facet: it runs the same Markdown and figure
 checks as `make docs-lint docs-figures`. On a draft pull request its first
 step, `Stop on a draft pull request`, fails on purpose and the checks do not
@@ -1050,7 +1048,7 @@ other.
 
 The audit step of `standards-gate.yml` passes the job token as `GITHUB_TOKEN`. The audit reads a shared Renovate preset from GitHub, and without a token that read counts against the runner's address, so the gate failed with HTTP 403 whenever other jobs had used up the anonymous limit. `scripts/check-standards-gate-token.py` (fast-suite test `standards-gate-token`) fails when a workflow step runs the audit without that token, or when a job or a whole workflow sets it instead of the step.
 
-With the token, the audit also compares the live branch protection and the repository visibility with `.standards.yaml`, and fails on a difference. A setting changed on GitHub can therefore turn the gate red on a pull request that did not touch it. A value that GitHub does not show to the token is printed as `[SKIP]` and fails nothing.
+With the token, the audit also compares the live branch protection and the repository visibility with `.standards.yaml`, and fails on a difference. A setting changed on GitHub can therefore turn the gate red on a pull request that did not touch it. The job token cannot read the older (classic) branch protection rule. The audit then judges branch protection from the rulesets alone and prints no `[SKIP]` line for it.
 
 When you add a required check to `.github/rulesets/main.json`, or change a job that
 carries one:
@@ -1112,8 +1110,7 @@ request therefore fails with the notice "Gate not run on a draft" and nothing
 else.
 
 Since [ADR-0153](../adr/0153-praetor-full-adoption.md) the manifest declines
-no adoption step. A local audit therefore also needs two things CI does not
-check:
+no adoption step. A local audit therefore also needs two things:
 
 - **An installed pre-commit hook.** The audit requires Lefthook's
   `pre-commit` hook in the Git hooks directory that every linked worktree
@@ -1121,11 +1118,11 @@ check:
   CI installs no hooks, and the audit skips that check when `CI` is set.
 - **Live branch protection that matches the ruleset.** With a forge token
   (`GITHUB_TOKEN`, `GH_TOKEN`, or a `gh` login) and an `origin` that names
-  `VMAFx/pelorus`, the audit compares the protection GitHub enforces on
-  `master` with `.github/rulesets/main.json`. Until the ruleset is applied,
-  that comparison fails ([Branch ruleset](#branch-ruleset)). The hosted job
-  has no token and reports the check as not made. `AUDIT_FLAGS=--offline`
-  (or `--offline`) skips it locally.
+  `vidiko/pelorus`, the audit compares the protection GitHub enforces on
+  `master` with `.github/rulesets/main.json` and fails on a difference
+  ([Branch ruleset](#branch-ruleset)). The hosted job makes the same
+  comparison with its job token. `AUDIT_FLAGS=--offline` (or `--offline`)
+  skips it locally.
 
 Do not create a placeholder hook file, weaken the manifest, or run remote sync
 to get past a failing check.
@@ -1208,11 +1205,12 @@ executes. The audit verifies the lock, the baseline, generated surfaces, the
 documentation gate, build warnings, clang-tidy coverage, and the release
 provenance, signature, and SBOM ([Release](#release)). It does not check the
 controls below, and no workflow implements them; they are declared only
-([ADR-0145](../adr/0145-praetor-governance-adoption.md)).
+([ADR-0145](../adr/0145-praetor-governance-adoption.md)). Signed commits, review
+rules and required checks are not in the table: GitHub enforces them, and the
+audit compares them ([Branch ruleset](#branch-ruleset)).
 
 | Declared by | Control | Current state |
 | --- | --- | --- |
-| `native-gpu-systems`, `security:high`, `api:public-contract` | Signed commits, stale-review dismissal, review-thread resolution, 16 required checks | Committed in `.github/rulesets/main.json`, not applied yet; live `master` protection requires linear history and four checks, no signatures. Approving reviews: zero under `review_mode: single_maintainer` ([Branch ruleset](#branch-ruleset)) |
 | `native-gpu-systems` | `semgrep`, `cppcheck`, `clippy` | `semgrep` runs in CI (`semgrep` job) and via the fast suite (`scripts/test-semgrep-float-identity.py`, ADR-0239); `cppcheck` compares finding deltas in declared C units through `make changed-lint` ([ADR-0258](../adr/0258-changed-code-lint-gate.md)); Pelorus has no Rust for `clippy` |
 | `security:high` | `gitleaks`, `trivy` | Not run; `.gitleaks.toml` only configures a manual `gitleaks` run |
 | `api:public-contract` | `buf`, `spectral`, OpenAPI drift, `Migration:` footer check | Not run; Pelorus has no protobuf or OpenAPI surface. The append-only C ABI is guarded by the interop conformance fixture and review |
@@ -1399,20 +1397,20 @@ so it adds none. The audit re-renders the file and fails on any drift; never
 edit it by hand. A change to a job name or a trigger changes the rendering, so
 regenerate the file with the adoption command in ADR-0153 in the same change.
 
-The ruleset is committed, not applied. After the change that adds it lands,
-the maintainer applies it from an up-to-date `master`:
+The ruleset is active on GitHub. After a change to the file lands, the
+maintainer applies it again from an up-to-date `master`:
 
 ```bash
 praetorctl plan --remote    # preview; reads GITHUB_TOKEN or GH_TOKEN
 praetorctl sync --remote    # writes the ruleset, labels and repository metadata
 ```
 
-`sync --remote` writes rulesets only: the first run creates
-`praetor-main-protection` with its bypass actor, a later run keeps the checks
-it finds there, and each run prints a review setting it lowers. The classic
-`master` rule stays until it is removed by hand. The repository merges by squash only; GitHub signs a squash
-commit made in the web interface, which the signed-commit rule needs. Until
-the ruleset is applied, an audit with a forge token fails like this:
+`sync --remote` writes rulesets only. It keeps the checks it finds in
+`praetor-main-protection`, and each run prints a review setting it lowers. The
+classic `master` rule is gone. The repository merges by squash only; GitHub signs a squash
+commit made in the web interface, which the signed-commit rule needs. When
+GitHub and the declared policy differ, an audit with a forge token fails like
+this:
 
 ```text
 [FAIL] Live branch protection of master on GitHub does not match the declared policy (protected by branch protection):

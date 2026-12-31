@@ -8,15 +8,20 @@ read is anonymous, and a runner address over the anonymous limit gets HTTP 403,
 which fails the gate for no reason in the change under test.
 
 Findings, for `.github/workflows/*.{yml,yaml}`:
-- a step that runs `standardsctl audit` or `praetorctl audit` has no
-  `GITHUB_TOKEN` or `GH_TOKEN` in its own `env:`;
+- a step that runs the audit has no `GITHUB_TOKEN` or `GH_TOKEN` in its own
+  `env:`. The audit is `standardsctl audit`, `praetorctl audit`, the same through
+  `go run`, `engine.sh audit`, `make audit` or `make verify-all`;
 - such a token is anything but `${{ github.token }}` or `${{ secrets.GITHUB_TOKEN }}`;
 - the job or the workflow of such a step sets one of the two names, which hands
   the token to steps that do not need it;
 - no workflow runs the audit at all, so this check would guard nothing.
 
+A name inside a quoted argument is text, except behind `sh -c` and `eval`. An
+audit with `--offline` reads no forge, so it needs no token and does not count.
+
 Limits: a call inside a here-document, a script, a composite action or a variable
-is not seen. YAML that `check-step-outputs.py` does not read fails with `file:line`.
+is not seen, nor is another make target that reaches the audit. YAML that
+`check-step-outputs.py` does not read fails with `file:line`.
 
 Usage:
     python3 -I scripts/check-standards-gate-token.py
@@ -38,11 +43,13 @@ sys.dont_write_bytecode = True
 
 from shell_scan import WORKFLOW_SUFFIXES  # noqa: E402
 from step_output_writes import (  # noqa: E402
-    command_word,
+    Command,
+    _quote_step,
     normal_word,
     plain_blanks,
     split_script,
     stage_parts,
+    stage_words,
 )
 
 
@@ -62,26 +69,112 @@ PARSER = _load_step_outputs()
 WORKFLOWS = _SCRIPTS_DIR.parent / ".github" / "workflows"
 TOKEN_NAMES = ("GITHUB_TOKEN", "GH_TOKEN")
 JOB_TOKEN_RE = re.compile(r"\$\{\{\s*(?:github\.token|secrets\.GITHUB_TOKEN)\s*\}\}")
-# The engine, its global options (each with at most one value), then `audit`.
-AUDIT_RE = re.compile(
-    r"(?<![\w-])(?:standardsctl|praetorctl)(?:\.exe)?[\"']?\s+"
-    r"(?:-\S+\s+(?:(?!audit\b)[^-\s]\S*\s+)?)*[\"']?audit(?![\w-])"
-)
+# The engine or its launcher, without folder and without the `@<ref>` of `go run`.
+ENGINE_RE = re.compile(r"(?:standardsctl|praetorctl)(?:\.exe)?|engine\.sh")
+# The targets of the Makefile that run the audit.
+MAKE_TARGETS = frozenset({"audit", "verify-all"})
 PRINTERS = frozenset({"echo", "printf"})
+SHELLS = frozenset({"sh", "bash", "dash", "zsh"})
+SHELL_COMMAND_RE = re.compile(r"-[a-z]*c[a-z]*")
+OFFLINE_RE = re.compile(r"(?:AUDIT_FLAGS=)?--?offline")
+EXPRESSION_RE = re.compile(r"\$\{\{.*?\}\}")
 NO_AUDIT = "no workflow step runs the standards audit; this check guards nothing"
 
 
-def runs_audit(run_text: str) -> bool:
-    """Tell whether shell text calls the audit; printing its name is no call."""
-    for command in split_script(run_text):
-        for stage in stage_parts(command):
-            text = stage.text
-            prints = normal_word(command_word(stage)) in PRINTERS
-            if prints and "$(" not in text and "`" not in text:
-                continue
-            if AUDIT_RE.search(text):
+def cut_substitutions(text: str) -> tuple[str, list[str]]:
+    """Return shell text with its command substitutions masked, and their scripts.
+
+    The mask keeps the length of the text. A substitution inside another one stays
+    in the script of the outer one.
+    """
+    scripts: list[str] = []
+    kept: list[str] = []
+    stack: list[str] = []
+    i, begin, level = 0, -1, 0
+    for _ in range(len(text)):
+        if i >= len(text):
+            break
+        before = len(stack)
+        size = _quote_step(text, i, stack)
+        if text[i] == "`" and stack[-1:] == ['"'] and len(stack) == before:
+            stack.append("`")  # The step reads no backtick inside double quotes.
+        opens = text.startswith("$(", i) or text[i] == "`"
+        if begin < 0 and opens and len(stack) > before:
+            begin, level = i + size, before
+            kept.append("X" * size)
+        elif begin < 0:
+            kept.append(text[i : i + size])
+        else:
+            kept.append("X" * size)
+            if len(stack) <= level:
+                scripts.append(text[begin:i])
+                begin = -1
+        i += size
+    return "".join(kept)[: len(text)], scripts
+
+
+def inner_scripts(words: list[str]) -> list[str]:
+    """Return the arguments that `sh -c` or `eval` in these words runs as a script."""
+    names = [re.split(r"[/\\]", word)[-1] for word in words]
+    for at, name in enumerate(names):
+        rest = words[at + 1 :]
+        if name == "eval":
+            return [" ".join(rest)]
+        if name in SHELLS and any(SHELL_COMMAND_RE.fullmatch(word) for word in rest):
+            return [word for word in rest if len(word.split()) > 1]
+    return []
+
+
+def names_audit(words: list[str]) -> bool:
+    """Tell whether the words of one command run the audit, behind any wrapper."""
+    if any(OFFLINE_RE.fullmatch(word) for word in words):
+        return False
+    names = [re.split(r"[/\\]", word.split("@")[0])[-1] for word in words]
+    for at, name in enumerate(names):
+        rest = words[at + 1 :]
+        if name == "make" and MAKE_TARGETS.intersection(rest):
+            return True
+        if not ENGINE_RE.fullmatch(name):
+            continue
+        # Global options stand before the subcommand, each with at most one value.
+        for before, word in zip(["", *rest], rest):
+            if word == "audit":
                 return True
+            if not word.startswith("-") and not before.startswith("-"):
+                break
     return False
+
+
+def runs_audit(run_text: str) -> bool:
+    """Tell whether shell text runs the audit; its name in an argument is no call."""
+    queue = [EXPRESSION_RE.sub("X", run_text)]
+    # Each inner script is shorter than the text around it, so the queue ends.
+    for script in queue:
+        for command in split_script(script):
+            for stage in stage_parts(command):
+                text, inner = cut_substitutions(stage.text)
+                queue.extend(inner)
+                words = [
+                    normal_word(word) for word in stage_words(Command(text, stage.flat))
+                ]
+                if "".join(words[:1]) in PRINTERS:
+                    continue
+                if names_audit(words):
+                    return True
+                queue.extend(inner_scripts(words))
+    return False
+
+
+def block_value(
+    lines: list[str], idx: int, indent: int, header: str
+) -> tuple[str, int]:
+    """Return the value of the block scalar at IDX, and the line after it.
+
+    Only a `-` in the header drops the line break at the end of the value.
+    """
+    block, after, _ = PARSER.read_block_scalar(lines, idx, indent, header, idx + 1, "")
+    value = "\n".join(line for _, line in block).rstrip("\n")
+    return value if "-" in header else value + "\n", after
 
 
 def env_entries(
@@ -95,8 +188,10 @@ def env_entries(
     """
     entries: list[tuple[int, str, str]] = []
     unread: list[int] = []
-    key_indent, entry_indent, inside = -1, -1, False
+    key_indent, entry_indent, inside, after_block = -1, -1, False, 0
     for idx in where:
+        if idx < after_block:
+            continue
         line = PARSER.strip_yaml_comment(lines[idx])
         if not line.strip():
             continue
@@ -116,6 +211,9 @@ def env_entries(
             entries[-1] = (number, key, f"{value} {line.strip()}")
         elif pair is None:
             unread.append(idx + 1)
+        elif pair[1][:1] in {"|", ">"}:
+            value, after_block = block_value(lines, idx, indent, pair[1])
+            entries.append((idx + 1, pair[0], value))
         else:
             entries.append((idx + 1, pair[0], PARSER.unquote_scalar(pair[1])))
     return entries, unread
@@ -218,6 +316,31 @@ MISSING = "without GITHUB_TOKEN"
 NOT_JOB = "is not the job token"
 
 
+def beside(runs: dict[str, str]) -> dict[str, str]:
+    """Return the good workflow with each shell line in a step without a token."""
+    old = "        run: standardsctl version\n"
+    return {
+        name: GOOD.replace(old, "        run: |\n          " + line + "\n")
+        for name, line in runs.items()
+    }
+
+
+def texts_beside() -> dict[str, str]:
+    """Return shell lines that name the audit and do not run it with forge reads."""
+    return {
+        "argument of grep": 'grep -F "standardsctl audit" log.txt',
+        "commit message": "git commit -m 'run standardsctl audit now'",
+        "message with a substitution": 'echo "$(date): standardsctl audit"',
+        "words of printf": "printf '%s ' standardsctl audit",
+        "longer subcommand": "standardsctl audit-log",
+        "longer command": "my-standardsctl audit",
+        "other make target": "make audit-report build",
+        "offline audit": "standardsctl audit --offline",
+        "offline make": "make audit AUDIT_FLAGS=--offline",
+        "here-document text": "cat <<'END'\n          standardsctl audit\n          END",
+    }
+
+
 def accepted_cases() -> dict[str, str]:
     """Return workflows that must pass."""
     return {
@@ -242,10 +365,18 @@ def accepted_cases() -> dict[str, str]:
             "run: standardsctl version",
             "run: |\n          true  # standardsctl audit\n",
         ),
+        "folded token value": GOOD.replace(
+            "GITHUB_TOKEN: ", "GITHUB_TOKEN: >-\n            "
+        ),
+        "literal token value": GOOD.replace(
+            "GITHUB_TOKEN: ", "GITHUB_TOKEN: |-  # why\n            "
+        ),
+        "CRLF line ends": GOOD.replace("\n", "\r\n"),
         "other subcommand": GOOD.replace("version", "forge check-commits --head audit"),
         "token of a job without audit": GOOD
         + "  other:\n    env:\n      GH_TOKEN: ${{ github.token }}\n"
         + "    steps:\n      - run: gh api rate_limit\n",
+        **beside(texts_beside()),
     }
 
 
@@ -263,6 +394,18 @@ def refused_calls() -> dict[str, tuple[str, str]]:
         "behind a pipe": "        run: true | standardsctl audit\n",
         "substitution in echo": '        run: echo "$(standardsctl audit)"\n',
         "in an assignment": '        run: out="$(standardsctl audit)"\n',
+        "nested substitution": '        run: echo "$(echo "$(standardsctl audit)")"\n',
+        "second substitution": '        run: echo "$(date)" "$(standardsctl audit)"\n',
+        "backticks": "        run: echo `standardsctl audit`\n",
+        "quoted backticks": '        run: echo "x `standardsctl audit`"\n',
+        "Windows name": "        run: bin\\standardsctl.exe audit\n",
+        "behind a wrapper": "        run: timeout 60 standardsctl audit\n",
+        "go run": "        run: go run example.org/cmd/standardsctl@${{ env.REF }} audit\n",
+        "launcher": "        run: sh .config/lefthook/engine.sh audit\n",
+        "make audit": "        run: make audit\n",
+        "make verify-all": "        run: make -j2 verify-all\n",
+        "shell command": "        run: bash -ec 'cd x && standardsctl audit'\n",
+        "eval": '        run: eval "standardsctl audit"\n',
     }
     return {name: (bare.replace(RUN_LINE, run), MISSING) for name, run in runs.items()}
 
@@ -293,6 +436,14 @@ def refused_grants() -> dict[str, tuple[str, str]]:
         ),
         "token value over several lines": (
             GOOD.replace("github.token }}\n", "github.token }}\n            more\n"),
+            NOT_JOB,
+        ),
+        "token value with a line break": (
+            GOOD.replace("GITHUB_TOKEN: ", "GITHUB_TOKEN: |\n            "),
+            NOT_JOB,
+        ),
+        "comment inside the token value": (
+            GOOD.replace("GITHUB_TOKEN: ", "GITHUB_TOKEN: >-\n            # why "),
             NOT_JOB,
         ),
         "merge key in the step env": (
@@ -326,7 +477,16 @@ def refused_places() -> dict[str, tuple[str, str]]:
             bare.replace(
                 "        env:\n          BASE: origin/master\n", "        env: {A: b}\n"
             ),
-            "not supported",
+            ":13: this form of 'env:' is not supported",
+        ),
+        "only a search for the text": (
+            GOOD.replace("standardsctl audit", 'grep "standardsctl audit" x'),
+            NO_AUDIT,
+        ),
+        "only an offline audit": (GOOD.replace("audit", "audit --offline"), NO_AUDIT),
+        "action instead of a command": (
+            GOOD.replace(RUN_LINE, "        uses: example/audit@v1\n"),
+            NO_AUDIT,
         ),
         "no audit step": (GOOD.replace("audit --base", "version --base"), NO_AUDIT),
         "no jobs": ("name: Gate\n", "no top-level 'jobs:'"),

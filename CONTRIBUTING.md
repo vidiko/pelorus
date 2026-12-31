@@ -99,9 +99,8 @@ The manifest declines no adoption step
 ([ADR-0153](docs/adr/0153-praetor-full-adoption.md)), so a local audit
 requires the Lefthook pre-commit hook (`make hooks-install`) and, when it finds
 a forge token, compares the live `master` protection with the committed
-ruleset. That comparison fails until the maintainer applies the ruleset;
-`make audit AUDIT_FLAGS=--offline` skips it, and CI has no token. Every other
-audit check must pass. Do not create a placeholder hook file, weaken the
+ruleset. `make audit AUDIT_FLAGS=--offline` skips that comparison; the
+Standards gate in CI makes it with its job token. Every audit check must pass. Do not create a placeholder hook file, weaken the
 manifest, or run remote sync to get past a failing check.
 
 The audit also reads two lists that a code change can break. Every hosted
