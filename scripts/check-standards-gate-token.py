@@ -20,7 +20,8 @@ A name inside a quoted argument is text, except behind `sh -c` and `eval`. An
 audit with `--offline` reads no forge, so it needs no token and does not count.
 
 Limits: a call inside a here-document, a script, a composite action or a variable
-is not seen, nor is another make target that reaches the audit. YAML that
+is not seen, nor is another make target that reaches the audit. `AUDIT_FLAGS` is
+read from the make call itself, not from `export` or `env:`. YAML that
 `check-step-outputs.py` does not read fails with `file:line`.
 
 Usage:
@@ -45,11 +46,11 @@ from shell_scan import WORKFLOW_SUFFIXES  # noqa: E402
 from step_output_writes import (  # noqa: E402
     Command,
     _quote_step,
-    normal_word,
     plain_blanks,
+    split_assignments,
     split_script,
     stage_parts,
-    stage_words,
+    without_redirects,
 )
 
 
@@ -73,10 +74,23 @@ JOB_TOKEN_RE = re.compile(r"\$\{\{\s*(?:github\.token|secrets\.GITHUB_TOKEN)\s*\
 ENGINE_RE = re.compile(r"(?:standardsctl|praetorctl)(?:\.exe)?|engine\.sh")
 # The targets of the Makefile that run the audit.
 MAKE_TARGETS = frozenset({"audit", "verify-all"})
+MAKES = frozenset({"make", "gmake"})
+# `$(command -v X)` and `$(which X)`, also in backticks, name the program X.
+LOOKUP_RE = re.compile(r"(?:\$\(|`)\s*(?:command\s+-v|which)\s+([\w./\\-]+)\s*(?:\)|`)")
 PRINTERS = frozenset({"echo", "printf"})
 SHELLS = frozenset({"sh", "bash", "dash", "zsh"})
 SHELL_COMMAND_RE = re.compile(r"-[a-z]*c[a-z]*")
-OFFLINE_RE = re.compile(r"(?:AUDIT_FLAGS=)?--?offline")
+OFFLINE = frozenset({"-offline", "--offline"})
+AUDIT_FLAGS_RE = re.compile(r"AUDIT_FLAGS[+:?]*=(.*)", re.DOTALL)
+# The parts of a shell word: "...", $'...', '...', an escaped character, any other.
+PART_RE = re.compile(
+    r"""\$?"(?P<double>(?:\\.|[^"\\])*)"|\$'(?P<ansi>(?:\\.|[^'\\])*)'"""
+    r"""|'(?P<single>[^']*)'|\\(?P<escaped>.)|(?P<plain>[^\s;|&<>()"'\\])""",
+    re.DOTALL,
+)
+DECODED_WORD_RE = re.compile(
+    f"(?:{re.sub('[?]P<[a-z]+>', '?:', PART_RE.pattern)})+", re.DOTALL
+)
 EXPRESSION_RE = re.compile(r"\$\{\{.*?\}\}")
 NO_AUDIT = "no workflow step runs the standards audit; this check guards nothing"
 
@@ -113,6 +127,26 @@ def cut_substitutions(text: str) -> tuple[str, list[str]]:
     return "".join(kept)[: len(text)], scripts
 
 
+def decode_part(part: re.Match[str]) -> str:
+    """Return one part of a shell word as the command receives it."""
+    kind, text = str(part.lastgroup), part.group(str(part.lastgroup))
+    if kind == "double":
+        return re.sub(r'\\([\\"$`])', r"\1", text)
+    if kind == "ansi":
+        return re.sub(r"\\([\\'\"])", r"\1", text)
+    if kind == "escaped" and text.isalnum():
+        return "\\" + text  # A Windows path, as `bin\\standardsctl.exe`.
+    return text
+
+
+def decoded_words(text: str) -> list[str]:
+    """Split shell text into words, and take one level of quoting off each."""
+    return [
+        "".join(decode_part(part) for part in PART_RE.finditer(word.group(0)))
+        for word in DECODED_WORD_RE.finditer(text)
+    ]
+
+
 def inner_scripts(words: list[str]) -> list[str]:
     """Return the arguments that `sh -c` or `eval` in these words runs as a script."""
     names = [re.split(r"[/\\]", word)[-1] for word in words]
@@ -125,16 +159,23 @@ def inner_scripts(words: list[str]) -> list[str]:
     return []
 
 
-def names_audit(words: list[str]) -> bool:
-    """Tell whether the words of one command run the audit, behind any wrapper."""
-    if any(OFFLINE_RE.fullmatch(word) for word in words):
-        return False
+def make_is_offline(words: list[str]) -> bool:
+    """Tell whether the last AUDIT_FLAGS in the words of a make call is offline."""
+    values = [match[1] for match in map(AUDIT_FLAGS_RE.fullmatch, words) if match]
+    return bool(values) and not OFFLINE.isdisjoint(values[-1].split())
+
+
+def names_audit(words: list[str], assigned: list[str]) -> bool:
+    """Tell whether the words of one command run the audit, behind any wrapper.
+
+    ASSIGNED holds the assignments before the command. Only make reads AUDIT_FLAGS.
+    """
     names = [re.split(r"[/\\]", word.split("@")[0])[-1] for word in words]
     for at, name in enumerate(names):
         rest = words[at + 1 :]
-        if name == "make" and MAKE_TARGETS.intersection(rest):
-            return True
-        if not ENGINE_RE.fullmatch(name):
+        if name in MAKES and MAKE_TARGETS.intersection(rest):
+            return not make_is_offline([*assigned, *words])
+        if not ENGINE_RE.fullmatch(name) or not OFFLINE.isdisjoint(rest):
             continue
         # Global options stand before the subcommand, each with at most one value.
         for before, word in zip(["", *rest], rest):
@@ -150,16 +191,16 @@ def runs_audit(run_text: str) -> bool:
     queue = [EXPRESSION_RE.sub("X", run_text)]
     # Each inner script is shorter than the text around it, so the queue ends.
     for script in queue:
-        for command in split_script(script):
+        for command in split_script(LOOKUP_RE.sub(r"\1", script)):
             for stage in stage_parts(command):
                 text, inner = cut_substitutions(stage.text)
                 queue.extend(inner)
-                words = [
-                    normal_word(word) for word in stage_words(Command(text, stage.flat))
-                ]
+                masked = Command(text, stage.flat)
+                words = decoded_words(without_redirects(masked))
+                assigned = split_assignments(masked)[0]
                 if "".join(words[:1]) in PRINTERS:
                     continue
-                if names_audit(words):
+                if names_audit(words, [*map("".join, map(decoded_words, assigned))]):
                     return True
                 queue.extend(inner_scripts(words))
     return False
@@ -337,6 +378,13 @@ def texts_beside() -> dict[str, str]:
         "other make target": "make audit-report build",
         "offline audit": "standardsctl audit --offline",
         "offline make": "make audit AUDIT_FLAGS=--offline",
+        "offline make with more flags": 'make audit AUDIT_FLAGS="--offline --base x"',
+        "offline make, flag last": "make audit AUDIT_FLAGS='--base x --offline'",
+        "offline make by environment": "AUDIT_FLAGS=--offline make audit",
+        "offline make by env": 'env AUDIT_FLAGS="--base x --offline" make audit',
+        "offline shell command": "bash -c 'standardsctl audit --offline --base \"$B\"'",
+        "looked-up program without audit": 'test -x "$(command -v standardsctl)"',
+        "quoted text in a shell command": "bash -c 'echo \"standardsctl audit $B\"'",
         "here-document text": "cat <<'END'\n          standardsctl audit\n          END",
     }
 
@@ -406,6 +454,20 @@ def refused_calls() -> dict[str, tuple[str, str]]:
         "make verify-all": "        run: make -j2 verify-all\n",
         "shell command": "        run: bash -ec 'cd x && standardsctl audit'\n",
         "eval": '        run: eval "standardsctl audit"\n',
+        "shell command with a variable": "        run: bash -ec 'standardsctl audit --base \"$BASE\"'\n",
+        "eval with a variable": "        run: eval 'standardsctl audit --base \"$BASE\"'\n",
+        "escaped quotes": '        run: bash -c "\\"standardsctl\\" audit --base \\"$BASE\\""\n',
+        "ANSI-C quotes": "        run: bash -c $'\\'standardsctl\\' audit'\n",
+        "shell in a shell": "        run: bash -c 'sh -c \"standardsctl audit $X\"'\n",
+        "quoted command word": "        run: '\"$BIN/standardsctl\" audit'\n",
+        "program looked up": '        run: "$(command -v standardsctl)" audit\n',
+        "program looked up by which": "        run: $(which standardsctl) audit\n",
+        "program looked up in backticks": "        run: `command -v standardsctl` audit\n",
+        "gmake": "        run: gmake audit\n",
+        "subshell": "        run: (cd x; standardsctl audit)\n",
+        "make with other flags": '        run: make audit AUDIT_FLAGS="--base x"\n',
+        "make flags set back": "        run: AUDIT_FLAGS=--offline make audit AUDIT_FLAGS=\n",
+        "make flags for the engine": "        run: AUDIT_FLAGS=--offline standardsctl audit\n",
     }
     return {name: (bare.replace(RUN_LINE, run), MISSING) for name, run in runs.items()}
 

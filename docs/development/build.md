@@ -1048,7 +1048,13 @@ other.
 
 The audit step of `standards-gate.yml` passes the job token as `GITHUB_TOKEN`. The audit reads a shared Renovate preset from GitHub, and without a token that read counts against the runner's address, so the gate failed with HTTP 403 whenever other jobs had used up the anonymous limit. `scripts/check-standards-gate-token.py` (fast-suite test `standards-gate-token`) fails when a workflow step runs the audit without that token, or when a job or a whole workflow sets it instead of the step.
 
-With the token, the audit also compares the live branch protection and the repository visibility with `.standards.yaml`, and fails on a difference. A setting changed on GitHub can therefore turn the gate red on a pull request that did not touch it. The job token cannot read the older (classic) branch protection rule. The audit then judges branch protection from the rulesets alone and prints no `[SKIP]` line for it.
+With the token, the audit also compares the live branch protection and the repository visibility with `.standards.yaml`, and fails on a difference. A setting changed on GitHub can therefore turn the gate red on a pull request that did not touch it.
+
+The comparison is partial, because GitHub does not show everything to the job token. These differences do not fail the gate:
+
+- **Classic branch protection rule**: the audit judges branch protection from the rulesets alone. Its `[PASS]` line says so.
+- **Merge queue**: a declared queue that is missing on GitHub gives `[SKIP]` lines, as long as the audit cannot prove that a merge group reports every required check.
+- **Auto-merge and the squash commit message**: each gives a `[SKIP]` line.
 
 When you add a required check to `.github/rulesets/main.json`, or change a job that
 carries one:
@@ -1070,8 +1076,8 @@ To go back to merging without a queue, remove the queue rule on GitHub first;
 otherwise the queue waits for checks that never report. Pull requests then merge
 directly, and the triggers do no harm. Next, in one pull request:
 
-1. delete `merge_queue: true` from `.standards.yaml`. With it, an audit that compares
-   the live rules reports the missing queue, and the audit fails for each required
+1. delete `merge_queue: true` from `.standards.yaml`. With it, the next
+   `sync --remote` switches the queue on again, and the audit fails for each required
    check whose workflow loses the trigger;
 2. to remove the triggers too, first delete `scripts/check-merge-group-triggers.py`
    and its two tests in `meson.build`, which otherwise fail for each workflow without
@@ -1402,21 +1408,44 @@ maintainer applies it again from an up-to-date `master`:
 
 ```bash
 praetorctl plan --remote    # preview; reads GITHUB_TOKEN or GH_TOKEN
-praetorctl sync --remote    # writes the ruleset, labels and repository metadata
+praetorctl sync --remote    # writes to GitHub
 ```
 
-`sync --remote` writes rulesets only. It keeps the checks it finds in
-`praetor-main-protection`, and each run prints a review setting it lowers. The
-classic `master` rule is gone. The repository merges by squash only; GitHub signs a squash
-commit made in the web interface, which the signed-commit rule needs. When
-GitHub and the declared policy differ, an audit with a forge token fails like
-this:
+Never sync from a pull request branch. Both commands take the required checks
+from the workflows of the checkout they run in, so jobs that only the branch has
+would block every other pull request until someone removes them by hand.
+
+`sync --remote` writes more than the ruleset. It switches on the merge queue that
+`.standards.yaml` declares, if GitHub offers one, and allows auto-merge. It also
+writes two things that `plan --remote` does not preview, so review them first:
+
+- the labels in `.config/labels.yaml`;
+- the repository description, homepage and topics in `.standards.yaml`.
+
+The sync keeps every check it finds in `praetor-main-protection`, and each run
+prints a review setting it lowers. Two changes therefore need a step by hand in
+the ruleset settings on GitHub:
+
+- **A stricter policy**, such as `review_mode: independent`. The Standards gate
+  fails the pull request while GitHub enforces less than the change declares.
+  Raise the setting on GitHub first: the gate accepts a live setting that is
+  stricter than the declared one. Then merge, and sync from `master`.
+- **A renamed required check.** The old name stays required, but no job reports
+  it any more, so the pull request with the rename cannot merge the normal way.
+  An admin merges it through the pull request bypass and syncs from `master`,
+  which adds the new name. Then remove the old name from the ruleset by hand;
+  until that is done, other pull requests wait for it too.
+
+The classic `master` rule is gone. The repository merges by squash only; GitHub
+signs a squash commit made in the web interface, which the signed-commit rule
+needs. When GitHub enforces less than the declared policy, an audit with a forge
+token fails like this:
 
 ```text
-[FAIL] Live branch protection of master on GitHub does not match the declared policy (protected by branch protection):
+[FAIL] Live branch protection of master on GitHub does not match the declared policy (protected by ruleset "praetor-main-protection" #<id>):
   Dismiss stale reviews: declared required, live not enforced
   Signed commits: declared required, live not enforced
-  Required status checks: declared 8, live 4 of 8 required; missing: ...
+  Required status checks: declared 16, live 15 of 16 required; missing: ...
 ```
 
 ### Dev container

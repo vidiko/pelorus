@@ -96,8 +96,9 @@ jobs:
       # The audit reads the shared Renovate preset over the forge API. Without a
       # token that read is anonymous, and a runner address over the anonymous
       # limit fails the gate with HTTP 403. The token also turns on the read-only
-      # comparison of live branch protection and repository visibility. Only this
-      # step gets it (scripts/check-standards-gate-token.py).
+      # comparison of live branch protection and repository visibility. It is set
+      # on this step, not on the job; scripts/check-standards-gate-token.py refuses
+      # an audit step without it and either token name on the job or workflow.
       - name: Audit HISS invariants against baseline
         env:
           GITHUB_TOKEN: ${{ github.token }}

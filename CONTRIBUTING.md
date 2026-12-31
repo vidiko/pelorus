@@ -100,8 +100,9 @@ The manifest declines no adoption step
 requires the Lefthook pre-commit hook (`make hooks-install`) and, when it finds
 a forge token, compares the live `master` protection with the committed
 ruleset. `make audit AUDIT_FLAGS=--offline` skips that comparison; the
-Standards gate in CI makes it with its job token. Every audit check must pass. Do not create a placeholder hook file, weaken the
-manifest, or run remote sync to get past a failing check.
+Standards gate in CI makes it with its job token. Every audit check must pass. Do
+not create a placeholder hook file, weaken the manifest, or run remote sync to get
+past a failing check.
 
 The audit also reads two lists that a code change can break. Every hosted
 `meson setup` passes `--werror`, because the audit does not read Meson's
