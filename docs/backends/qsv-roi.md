@@ -8,6 +8,28 @@ for eligible HEVC sessions where the documented oneVPL contract is complete.
 It is not registered on `av1_qsv`; H.264 and HEVC are the only QSV encoders in
 this patch.
 
+## Which encoders act on ROI
+
+Measured on Windows with an Arc B580 and a UHD Graphics 770 (2026-12-30,
+[research 0204](../research/0204-qsv-roi-equal-bitrate.md)). "Ignored" means the
+stream is byte-identical with and without ROI, and FFmpeg logs no warning.
+
+| Encoder | B580, constant QP | B580, VBR | UHD 770, constant QP | UHD 770, VBR |
+| --- | --- | --- | --- | --- |
+| `h264_qsv` | acts | acts | acts | acts |
+| `hevc_qsv` | acts | acts | **ignored** without VDENC, acts with `-low_power 1` | acts |
+| `av1_qsv` | ignored | ignored | no AV1 encoder | no AV1 encoder |
+| `vp9_qsv` | ignored | ignored | ignored | ignored |
+| `mpeg2_qsv` | no MPEG-2 encoder | no MPEG-2 encoder | ignored | ignored |
+
+`mjpeg_qsv` has no ROI support either.
+
+Measure before you rely on ROI: with `hevc_qsv` VBR, `qoffset=-0.3` lowered
+SSIMULACRA2 by 8 to 27 at all 18 measured points, and `qoffset=-0.1` still
+lowered it at 22 of 30. Only two points met the target of at least 11% less
+CAMBI at equal bitrate without a SSIMULACRA2 loss, both on the B580 with a
+synthetic clip.
+
 ## Selection contract
 
 | Input/build condition | Path used |
@@ -81,7 +103,11 @@ selects ICQ and therefore takes the stock rectangle fallback, not dense MBQP.
 
 H.264, an older runtime, or another HEVC rate-control mode is valid, but
 `-pelorus_roi 1` then selects the stock rectangle path and emits a diagnostic
-explaining why. The option does not turn unsupported dense cases into a no-op.
+explaining why. The option itself does not turn unsupported dense cases into a
+no-op, but the encoder can still ignore the rectangles: a UHD Graphics 770 under
+Windows does so for `hevc_qsv` at constant QP unless `-low_power 1` is set
+([table above](#which-encoders-act-on-roi)). The diagnostic does not report that
+case.
 
 ## Arc A-series on the `xe` kernel driver
 

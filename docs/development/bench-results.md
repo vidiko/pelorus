@@ -235,7 +235,8 @@ encoder's variance-AQ cannot find on its own. (CRF cross-check: ROI halved CAMBI
 0.773→0.361 with VMAF +1.2.) Caveat: this is the *concept* proven with a manual
 top-half ROI; the production win needs `vf_pelorus_analyze` to **auto-detect**
 banding-prone tiles and emit the ROI map. NVENC/AMF need our QP-map patch
-(they don't honor ROI side-data); QSV/VAAPI honor it like x265.
+(they don't honor ROI side-data); QSV/VAAPI honor it like x265, except the QSV
+cases named in v0.23.
 
 ## v0.5 — **auto-detected** ROI, proven on libx265 AND NVENC
 
@@ -270,8 +271,8 @@ costs VMAF — constant-QP is the clean mode. The win is content-dependent (the
 survey's ROI caveat): decisive on banding-prone-gradient-over-detail, marginal on
 extremely smooth gradients or bitrates too low to deband even with steering.
 
-**QSV** — code-complete, **on-hardware BD-rate proof pending** (no numbers
-claimed). Stock `hevc_qsv`/`h264_qsv` map ROI side data onto coarse
+**QSV** — rectangle ROI is measured in v0.23; the dense path has **no
+equal-bitrate result yet**. Stock `hevc_qsv`/`h264_qsv` map ROI side data onto coarse
 `mfxExtEncoderROI` rectangles. With `-pelorus_roi 1`, patch 0005 selects dense
 `mfxExtMBQP` (`MFX_MBQP_MODE_QP_DELTA`, 16×16 blocks) only for progressive
 HEVC+CQP on runtime API 1.28 or newer, after confirming that the final attached
@@ -332,7 +333,8 @@ attribution to a "known Arc A-series (Alchemist) low-power encode bug, fixed
 only in Arc B (Battlemage)", and the advice to treat every Arc A low-power
 result as invalid, had no source and are withdrawn. Until that fix ships,
 `hevc_vaapi` ROI in constant QP stays unusable; QSV ROI and `h264_vaapi` ROI
-work.
+work on this card. Other Intel GPUs can differ
+([which QSV encoders act on ROI](../backends/qsv-roi.md#which-encoders-act-on-roi)).
 
 ## v0.7 — AMD ROI at **true iso-bitrate** (VBR matched target)
 
@@ -992,6 +994,27 @@ Error of the rendered grain standard deviation against the truth. Grain-free cli
 
 Verdict: positive on synthetic grain. The old mapping was 73% to 80% too weak and wrote its AR coefficient to the diagonal tap. Limits: flat content only, and the default edge gate loses heavy grain. Real film grain BD-rate is the milestone 14 promotion evidence and is not covered here.
 
+## v0.23 — QSV rectangle ROI at equal bitrate: one narrow win, otherwise negative
+
+Issue [#204](https://github.com/vidiko/pelorus/issues/204). `hevc_qsv` VBR on an Intel Arc B580 and a UHD Graphics 770, Windows, FFmpeg `n9.0.2` with patches 0004 and 0005. Each ROI arm is searched to within 0.5% of the bitrate of the arm without ROI; 17 of the 48 rows stay further apart (up to 4.9%) and are marked in the digest. Method, commands and every row: [research 0204](../research/0204-qsv-roi-equal-bitrate.md).
+
+| Clip, encoder path, `qoffset` | kbps | Points | CAMBI change | SSIMULACRA2 change |
+| --- | ---: | ---: | ---: | ---: |
+| composite, B580, −0.1 | 1925 to 2379 | 5 | −32.2% to −14.7% | −0.09 to +0.35 |
+| composite, B580, −0.1 | 503 to 1015 | 2 | −0.5% to +0.3% | +0.13 to +0.24 |
+| composite, UHD 770, −0.1 | 495 to 2280 | 7 | −5.3% to +4.0% | −1.41 to +0.67 |
+| composite, UHD 770 VDENC, −0.1 | 488 to 2154 | 7 | −12.7% to −0.9% | −1.66 to −0.04 |
+| composite, all three, −0.3 | 488 to 2091 | 9 | −34.2% to 0.0% | −15.04 to −7.85 |
+| `bluesky`, B580, −0.1 | 94 to 437 | 3 | −7.4% to +18.1% | −3.34 to −1.53 |
+| `bluesky`, UHD 770, −0.1 | 89 to 435 | 3 | −44.4% to −4.7% | −5.20 to −1.27 |
+| `bluesky`, UHD 770 VDENC, −0.1 | 91 to 365 | 3 | +0.4% to +22.5% | −2.36 to +4.89 |
+| `bluesky`, all three, −0.3 | 89 to 437 | 9 | −39.0% to +247.9% | −27.22 to −15.06 |
+
+Verdict: the target (at least −11% CAMBI at equal bitrate, SSIMULACRA2 not worse) is met at two points only: B580, `qoffset=-0.1`, synthetic clip, 1925 and 2379 kbps. Of the three points between them, one loses 0.09 SSIMULACRA2 and two are not matched in bitrate (3.2% fewer and 1.2% more bits). It is not met at lower bitrates, on the real clip, or on the UHD 770. `qoffset=-0.3` loses quality at every point. CAMBI on `bluesky` is at most 0.3, so its percentages are changes of at most 0.16.
+
+- Dense ROI (`mfxExtMBQP`) is not measured. The Windows runtime clears `EnableMBQP` on both GPUs and the encoder warns about it.
+- QSV encoders without ROI support: `av1_qsv`, `vp9_qsv`, `mpeg2_qsv` and `mjpeg_qsv`. `hevc_qsv` at constant QP on the UHD 770 ignores ROI unless `-low_power 1` is set.
+
 ## Open / next
 
 1. **SVT-AV1 ROI on real content**: the v0.10 synthetic gain is modest; re-run
@@ -1010,7 +1033,6 @@ Verdict: positive on synthetic grain. The old mapping was 73% to 80% too weak an
 4. Harness fixes shipped: `--clean-reference` (decouple scoring ref from encoder
    input) and `--vmaf-timeout` (vmaf hangs at 0% CPU *after* writing its JSON;
    the harness bounds it and reads the already-flushed result).
-5. **Measure QSV ROI on Intel HW** (`hevc_qsv -q:v <q>` CQP, where `-q:v` sets
-   FFmpeg's QScale flag; A/B
-   `-pelorus_roi 0` vs `1`): the patch (0005) is code-complete and
-   syntax/regeneration-verified, but no Intel-hardware BD-rate run exists yet.
+5. **Measure dense QSV ROI on Linux iHD** (`hevc_qsv` at constant QP, A/B
+   `-pelorus_roi 0` vs `1` at equal bitrate). Rectangle ROI is measured in
+   v0.23; the Windows runtime switches the dense path off.
