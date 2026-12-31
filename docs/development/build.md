@@ -1048,13 +1048,9 @@ the script accepts only YAML forms that are complete on one line, and fails for 
 other.
 `pull_request_target` is not covered; no workflow here uses it.
 
-The live branch protection is not compared at present. The engine does that only
-when `owner` in `.standards.yaml` names the organisation in the `origin` address;
-until the manifest owner is updated, the audit prints `[SKIP]` for it and
-`praetorctl sync --remote` refuses to write rules. Afterwards an audit with a
-token reports `Merge queue: declared required, live not enforced` and fails until
-the queue rule exists on GitHub. The standards gate has no token and skips the
-live comparison either way.
+The audit step of `standards-gate.yml` passes the job token as `GITHUB_TOKEN`. The audit reads a shared Renovate preset from GitHub, and without a token that read counts against the runner's address, so the gate failed with HTTP 403 whenever other jobs had used up the anonymous limit. `scripts/check-standards-gate-token.py` (fast-suite test `standards-gate-token`) fails when a workflow step runs the audit without that token, or when a job or a whole workflow sets it instead of the step.
+
+With the token, the audit also compares the live branch protection and the repository visibility with `.standards.yaml`, and fails on a difference. A setting changed on GitHub can therefore turn the gate red on a pull request that did not touch it. A value that GitHub does not show to the token is printed as `[SKIP]` and fails nothing.
 
 When you add a required check to `.github/rulesets/main.json`, or change a job that
 carries one:

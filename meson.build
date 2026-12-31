@@ -730,6 +730,22 @@ if build_machine.system() != 'windows'
        suite: 'fast')
 endif
 
+# The standards audit reads the forge with the job token; an anonymous read hits the rate limit.
+test('standards-gate-token',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'check-standards-gate-token.py'],
+     workdir: meson.project_source_root(),
+     timeout: 60,
+     suite: 'fast')
+
+test('standards-gate-token-self-test',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'check-standards-gate-token.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     timeout: 60,
+     suite: 'fast')
+
 test('step-outputs-self-test',
      python_prog,
      args: ['-I', meson.project_source_root() / 'scripts' / 'check-step-outputs.py',
