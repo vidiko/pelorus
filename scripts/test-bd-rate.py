@@ -245,6 +245,9 @@ def test_fit_turn_places(mod: Any) -> list[str]:
     # x^3 - 0.1x rises at both ends of [-1, 1] and falls only around zero.
     if not mod._fit_turns(np, np.array([1.0, 0.0, -0.1, 0.0]), -1.0, 1.0):
         failures.append("dip between rising ends: not seen")
+    # For -x^3 + x the slope is 1 at x = 0 and -2 at both ends.
+    if not mod._fit_turns(np, np.array([-1.0, 0.0, 1.0, 0.0]), -1.0, 1.0):
+        failures.append("negative slope at both ends: not seen")
     if mod._fit_turns(np, np.array([1.0, 0.0, 0.1, 0.0]), -1.0, 1.0):
         failures.append("fit that rises throughout: refused")
     return failures

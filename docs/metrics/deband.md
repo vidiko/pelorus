@@ -3,11 +3,9 @@
 
 **Stance:** `experimental` — Available for smart debanding today; promotion requires pinned-corpus BD-rate evidence that survives encoding ([bench #200](https://github.com/vidiko/pelorus/issues/200)).
 
-A Vulkan compute debander that flattens the false contours a hardware encoder
-amplifies, then re-injects sub-visible blue-noise so the gradient survives
-quantization. Zero-copy: it operates on `AV_PIX_FMT_VULKAN` frames and never
-leaves VRAM. Algorithm background: [research 0101](../research/0101-smart-deband.md);
-decision: [ADR-0102](../adr/0102-flagship-smart-deband.md).
+This Vulkan compute filter smooths false contours that a hardware encoder can amplify. By default it adds sub-visible blue noise to help gradients survive quantization. See [Against libplacebo and neo_f3kdb](#against-libplacebo-and-neo_f3kdb) for what remains after encoding.
+
+The filter processes `AV_PIX_FMT_VULKAN` frames entirely in VRAM. [Research 0101](../research/0101-smart-deband.md) describes the algorithm and [ADR-0102](../adr/0102-flagship-smart-deband.md) records the design decision.
 
 ## What it does
 
@@ -79,9 +77,7 @@ Interlaced frames (`AV_FRAME_FLAG_INTERLACED`) are refused with `EINVAL`, becaus
   *measured* per-cell maps come from `vf_pelorus_analyze` (roadmap).
 - **`coupling`** (all-planes-agree, requires 4:4:4) is intentionally not exposed
   yet — pre-encode wants per-plane independence.
-- **VMAF caveat**: a per-frame deband-vs-source score may drop slightly (added
-  dither reads as "error"); the win is on the encode round-trip. Tune amplitude
-  with VMAF-in-the-loop (below), not against per-frame scores.
+- **VMAF caveat.** VMAF can count added dither as an error against the source, and the [score loss can persist after encoding](#against-libplacebo-and-neo_f3kdb). Judge the dither strength on the encoded clip at your target bitrate.
 - **Dither and the encoder**: at low rates NVENC quantises the hashed
   `bluenoise` dither away, more so with `dynamic=1`. The pinned bench uses
   `dither=bayer8:grainy=0.012:dynamic=0`, which survives `hevc_nvenc` and

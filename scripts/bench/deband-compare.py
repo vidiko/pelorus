@@ -23,6 +23,8 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 METRICS = ("ssimulacra2", "vmaf", "cambi")
 RECORD = "deband-record.json"
+REPORT = "REPORT.md"
+OUTPUTS = (REPORT, RECORD)
 
 
 def load_module(path):
@@ -420,6 +422,8 @@ def compare(args):
     )
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    for filename in OUTPUTS:
+        (out / filename).unlink(missing_ok=True)
     record["arms"] = {
         name: {"info": info[name], "points": ladder(args, name, src)}
         for name, src in inputs.items()
@@ -429,8 +433,8 @@ def compare(args):
     data = json.dumps(record, indent=2, allow_nan=False)
     with tempfile.TemporaryDirectory(dir=out) as work:
         (Path(work) / RECORD).write_text(data + "\n", encoding="utf-8")
-        (Path(work) / "REPORT.md").write_text(report(record), encoding="utf-8")
-        for filename in ("REPORT.md", RECORD):
+        (Path(work) / REPORT).write_text(report(record), encoding="utf-8")
+        for filename in OUTPUTS:
             (Path(work) / filename).replace(out / filename)
 
 
@@ -496,8 +500,10 @@ class ComparisonTests(unittest.TestCase):
         self.scores = {}
         self.short_arm = None
         self.real_score = bench.score
-        self.enterContext(patch.object(bench, "run", self.fake_run))
-        self.enterContext(patch.object(bench, "score", self.fake_score))
+        for name, fake in (("run", self.fake_run), ("score", self.fake_score)):
+            patcher = patch.object(bench, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def fake_run(self, cmd, *, timeout):
         """Create a sized container, or a decoded clip of the full or a short length."""
@@ -537,7 +543,8 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(status, 1, stderr.getvalue())
         self.assertIn(message, stderr.getvalue())
         if not check:
-            self.assertFalse(self.record.exists())
+            for filename in OUTPUTS:
+                self.assertFalse((self.root / filename).exists(), filename)
 
     def test_three_arms(self):
         """Hand-computed values span different brackets on each curve."""
@@ -561,7 +568,7 @@ class ComparisonTests(unittest.TestCase):
         """Keep regressions and escape settings inside the summary table."""
         arm = self.compare()["iso_bitrate"]["arms"]["libplacebo"]
         self.assertEqual(arm["flags"], ["cambi-worse", "ss2-worse"])
-        report = (self.root / "REPORT.md").read_text(encoding="utf-8")
+        report = (self.root / REPORT).read_text(encoding="utf-8")
         self.assertIn(r"a\|b c", report)
         self.assertRegex(report, r"libplacebo.*cambi-worse.*ss2-worse")
 
@@ -730,6 +737,28 @@ class ComparisonTests(unittest.TestCase):
         with patch.object(bench, "run", side_effect=failed):
             self.refused("No capable GPU")
 
+    def test_failed_rerun(self):
+        """A failed encode must leave neither output from a previous run."""
+        self.compare()
+        self.assertTrue((self.root / REPORT).is_file())
+        failed = subprocess.CalledProcessError(1, ["ffmpeg"], stderr="encode failed")
+        with patch.object(bench, "run", side_effect=failed):
+            self.refused("encode failed")
+
+    def test_stale_score_after_timeout(self):
+        """A timeout before the scorer writes JSON must not reuse old scores."""
+        args = parse_args(self.args)
+        decoded = self.root / "x.dec.yuv"
+        decoded.write_bytes(bytes(6))
+        old = self.root / "x.vmaf.json"
+        metrics = {key: {"mean": 1} for key in METRICS}
+        old.write_text(json.dumps({"pooled_metrics": metrics}), encoding="utf-8")
+        timeout = subprocess.TimeoutExpired([args.vmaf], args.vmaf_timeout)
+        with patch.object(bench.subprocess, "run", side_effect=timeout):
+            with self.assertRaises(FileNotFoundError) as caught:
+                self.real_score(args, args.src, str(decoded))
+        self.assertEqual(caught.exception.filename, str(old))
+
     def test_disjoint(self):
         """Disallow extrapolation even for one outlying arm."""
         self.rates["pelorus"] = [400, 300, 240, 180]
@@ -768,7 +797,9 @@ class ComparisonTests(unittest.TestCase):
             (arm["mean_delta"], "cambi", 99, "mean_delta"),
             (arm, "targets", arm["targets"] * 2, "targets"),
             (iso["targets_kbps"], 0, 1, "targets_kbps"),
+            (iso["targets_kbps"], 0, 10, "outside common range"),
             (iso["targets_kbps"], 1, 41, "targets_kbps"),
+            (iso["targets_kbps"], 2, 160, "outside common range"),
             (points[0], "cq", 99, "CQ"),
             (points[0], "bitrate_kbps", 0, "bitrate"),
             (points[0], "bitrate_kbps", 60, "unsorted"),

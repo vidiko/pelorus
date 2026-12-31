@@ -1,5 +1,5 @@
 <!-- markdownlint-disable MD013 -->
-# Benchmarking — proving the BD-rate win
+# Benchmarking — measuring BD-rate
 
 ## The grain axis (`--grain N`)
 
@@ -161,14 +161,9 @@ encoder, same preset, same CQ**:
   pipeline: `ffmpeg -i src -init_hw_device vulkan -vf
   "format,hwupload,pelorus_deband_vulkan=…,hwdownload,format" -c:v hevc_nvenc -cq N`.
 
-For each CQ in a **CQ-locked** ladder (never `-b:v` VBR — the tuned-NVENC
-multipass config overshoots a VBR target by ~50%, breaking iso-bitrate) we record
-(bitrate, **SSIMULACRA2**) → two RD curves → **BD-rate** (`scripts/bench/bd_rate.py`,
-Bjøntegaard): negative % = fewer bits for equal quality = a win. Curves must be
-strictly monotonic in bitrate and quality with at least two points and an
-overlapping range, or the metric fails closed with NaN. The cubic fit through the points
-must rise from the first to the last measured point as well; two points with almost the same score can bend it
-until the result means nothing.
+For each CQ in a **CQ-locked** ladder we record bitrate and **SSIMULACRA2** for both arms. We avoid `-b:v` VBR because the tuned NVENC multipass configuration overshoots the target by ~50%, making it hard to compare arms at equal bitrate. `scripts/bench/bd_rate.py` computes **BD-rate** (Bjøntegaard delta rate) from the two rate–distortion curves. A negative percentage means the filter saves bits at equal quality.
+
+Each curve needs at least two points with strictly increasing bitrate and quality, and the curves must overlap in both dimensions. With four or more points, the cubic fit must also have a positive slope throughout the measured range. Two nearly equal scores can make the fit turn downward. Even well-spaced points can produce this effect when quality flattens out at high bitrates (saturation). If any check fails, the script returns NaN with a diagnostic.
 
 **SSIMULACRA2 is the primary metric** (vmafx `--feature ssimulacra2`): it does not
 saturate on clean content and is robust to sharpening-gaming, so it both *credits*
@@ -194,9 +189,11 @@ python3 scripts/bench/deband-compare.py \
   --out deband-out
 ```
 
+The only names accepted by `--arm` and `--arm-info` are `pelorus`, `libplacebo` and `neo_f3kdb`. The script reserves `baseline` for the unfiltered source supplied with `--src`.
+
 Each `--arm-info` file states what made the arm: `{"tool": "libplacebo", "version": "7.387.0", "settings": "deband=1", "device": "NVIDIA GeForce RTX 4090"}`. The `vmaf` tool must provide the `ssimulacra2` and `cambi` features.
 
-The output folder gets `REPORT.md` and `deband-record.json`. `--check-record FILE` validates a record. The script needs NumPy.
+When measurement starts, the script removes any previous `REPORT.md` and `deband-record.json` from `--out`. It writes both files after the new results pass validation. Use `--check-record FILE` to validate a saved record. The script needs NumPy.
 
 - The source and every arm use the same encoder, preset and CQ ladder, and are scored against the unfiltered source.
 - Arms are compared at three bitrates all curves reach. `ss2-worse` and `cambi-worse` mark an arm whose mean change over the three goes in the wrong direction, however small, and a marked arm stays in the report.

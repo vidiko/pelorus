@@ -14,13 +14,13 @@ With default settings, Pelorus deband is no overall win over libplacebo or neo_f
 - **Natural clips, SSIMULACRA2**: at equal bitrate every default arm loses against the unfiltered source, with one exception: neo_f3kdb on `bluesky` with HEVC (+0.11). Pelorus loses 0.03 to 0.98.
 - **Banding, CAMBI (lower is better)**: Pelorus raises it in all eight clip and encoder pairs, and by the most of the three in five of them. neo_f3kdb changes it most favourably in five of the eight.
 - **Synthetic gradient, HEVC**: all three gain SSIMULACRA2 (+1.23 to +1.64), Pelorus the least, and all three raise CAMBI.
-- **Pelorus with the bench settings** does lower banding after the encoder where there is some: CAMBI -2.12 and -1.30 on `news-mixedcoding`, -1.99 and -1.18 on `synth-banding`. It pays with 1.4 to 4.8 points of SSIMULACRA2 and, on `news-mixedcoding`, a BD-rate of +4.87 % (HEVC) and +16.15 % (AV1).
+- **Pelorus with the bench settings** reduces banding after encoding on the two clips that band. The CAMBI changes are -1.30 (HEVC) and -2.12 (AV1) on `news-mixedcoding`, and -1.18 (HEVC) and -1.99 (AV1) on `synth-banding`. Pelorus loses 1.4 to 4.8 points of SSIMULACRA2 on these clips. On `news-mixedcoding`, BD-rate is +4.87 % (HEVC) and +16.15 % (AV1).
 
 The deband filter keeps its `experimental` stance.
 
 ## Measurements
 
-Every value is the mean change against the unfiltered source at three equal bitrates. All encodes are scored against the unfiltered source.
+In the arm tables, SSIMULACRA2, VMAF and CAMBI show the mean change from the unfiltered encode at three matched bitrates. BD-rate comes from integrating the fitted log-bitrate curves over their shared quality range. [The unfiltered source](#the-unfiltered-source) lists absolute bitrates and scores. All encodes are scored against the unfiltered source.
 
 ### Default settings
 
@@ -129,7 +129,7 @@ python3 scripts/bench/deband-compare.py \
 
 - Four clips of 24 or 48 frames at 640x360. The result does not carry over to other sizes, content or encoders without a new run.
 - Defaults are not equal strength: each tool has its own idea of a default threshold and grain level. Only Pelorus was measured with a second setting.
-- The bitrate is the file size over the clip length. On `synth-banding` the container is 16 to 39 % of the file, which pulls the differences there toward zero. On `bbb` it is at most 6 %.
+- Bitrate is the file size divided by the clip length. We estimated the container share from overhead measured in a separate run of `constqp` encodes of these clips. At the compared bitrates, the container accounts for 21 to 39 % of the file on `synth-banding` and at most 5.1 % on `bbb`, which pulls bitrate differences toward zero. At the lowest measured point on `bbb` (HEVC, CQ 46), the share reaches up to 9.2 %.
 - With HEVC the lowest compared bitrate of `bbb` scores below zero on SSIMULACRA2. That point is far below any useful quality.
 - Speed was not measured.
 - The banding detector was not changed or compared with CAMBI here ([ADR-0133](../adr/0133-analyze-coarse-banding-cambi.md)).
