@@ -1078,8 +1078,9 @@ otherwise the queue waits for checks that never report. Pull requests then merge
 directly, and the triggers do no harm. Next, in one pull request:
 
 1. delete `merge_queue: true` from `.standards.yaml`. With it, the next
-   `sync --remote` switches the queue on again, and the audit fails for each required
-   check whose workflow loses the trigger;
+   `sync --remote` switches the queue on again. The audit also derives the required
+   checks only from workflows with the trigger then, so `.github/rulesets/main.json`
+   stops matching as soon as one of them loses it, whether a queue is active or not;
 2. to remove the triggers too, first delete `scripts/check-merge-group-triggers.py`
    and its two tests in `meson.build`, which otherwise fail for each workflow without
    a path filter;
@@ -1423,6 +1424,19 @@ Never sync from a pull request branch. Both commands take the required checks
 from the workflows of the checkout they run in, so jobs that only the branch has
 would block every other pull request until someone removes them by hand.
 
+**After each sync, take `lts-*` out of `praetor-main-protection` again.** The sync
+adds `refs/heads/lts-*` to that ruleset, next to `master`. A patch branch would then
+need every check of `master` as well as those of `praetor-lts-protection`. On
+2026-12-31 `lts-0.4` had no job for seven of the 16: `arm64`, `semgrep`, the two
+`windows-msvc` checks and the three `CodeQL` legs. No pull request into it could
+merge. In the ruleset settings on GitHub, remove the target `lts-*` from
+`praetor-main-protection` and leave `praetor-lts-protection` as it is. Then read the
+result back; it must name `refs/heads/master` only:
+
+```bash
+gh api repos/vidiko/pelorus/rulesets/24738112 --jq .conditions.ref_name.include
+```
+
 `sync --remote` writes more than the ruleset. It switches on the merge queue that
 `.standards.yaml` declares, if GitHub offers one, and allows auto-merge. In the
 ruleset it requires branches to be up to date again, but it keeps the live bypass
@@ -1448,7 +1462,8 @@ in the ruleset settings on GitHub:
   merged in before they report the new one.
 - **A removed required check.** Its name stays required too. Once the other
   checks of the pull request are green, remove the name from the ruleset, and
-  merge at once.
+  merge at once. Until the merge, the Standards gate fails on other pull requests,
+  because they still declare the name. After it, they need `master` merged in.
 
 The classic `master` rule is gone. The repository merges by squash only; GitHub
 signs a squash commit made in the web interface, which the signed-commit rule

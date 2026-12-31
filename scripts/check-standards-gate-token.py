@@ -162,6 +162,16 @@ def inner_scripts(words: list[str]) -> list[str]:
     return []
 
 
+def is_offline(flags: list[str]) -> bool:
+    """Tell whether the last offline flag among these switches the forge off.
+
+    The engine takes the last one. One with a value, as `--offline=false`, proves
+    nothing here, not even `--offline=true`.
+    """
+    last = [flag for flag in flags if flag.partition("=")[0] in OFFLINE][-1:]
+    return not OFFLINE.isdisjoint(last)
+
+
 def make_is_offline(words: list[str]) -> bool:
     """Tell whether the AUDIT_FLAGS that make builds from its words are offline.
 
@@ -176,7 +186,7 @@ def make_is_offline(words: list[str]) -> bool:
             flags = []
         if match["operator"] != "!":
             flags += match["value"].split()
-    return not OFFLINE.isdisjoint(flags)
+    return is_offline(flags)
 
 
 def names_audit(words: list[str], assigned: list[str]) -> bool:
@@ -189,7 +199,7 @@ def names_audit(words: list[str], assigned: list[str]) -> bool:
         rest = words[at + 1 :]
         if name in MAKES and MAKE_TARGETS.intersection(rest):
             return not make_is_offline([*assigned, *words])
-        if not ENGINE_RE.fullmatch(name) or not OFFLINE.isdisjoint(rest):
+        if not ENGINE_RE.fullmatch(name) or is_offline(rest):
             continue
         # Global options stand before the subcommand, each with at most one value.
         for before, word in zip(["", *rest], rest):
@@ -401,6 +411,8 @@ def texts_beside() -> dict[str, str]:
         "offline make, simple": "make audit AUDIT_FLAGS:=--offline",
         "offline make, spaced": "make audit 'AUDIT_FLAGS = --offline'",
         "offline make by env": 'env AUDIT_FLAGS="--base x --offline" make audit',
+        "offline make, back on": "make audit AUDIT_FLAGS='--offline=false --offline'",
+        "offline audit, back on": "standardsctl audit --offline=false --offline",
         "offline shell command": "bash -c 'standardsctl audit --offline --base \"$B\"'",
         "looked-up program without audit": 'test -x "$(command -v standardsctl)"',
         "quoted text in a shell command": "bash -c 'echo \"standardsctl audit $B\"'",
@@ -491,6 +503,8 @@ def refused_calls() -> dict[str, tuple[str, str]]:
         "make flags from a command": "        run: make audit AUDIT_FLAGS=--offline 'AUDIT_FLAGS!=echo'\n",
         "make flags printed": "        run: make audit 'AUDIT_FLAGS!=echo --offline'\n",
         "make flags set back, spaced": "        run: make audit AUDIT_FLAGS=--offline 'AUDIT_FLAGS = '\n",
+        "make offline taken back": "        run: make audit AUDIT_FLAGS=--offline AUDIT_FLAGS+=--offline=false\n",
+        "offline taken back": "        run: standardsctl audit --offline -offline=0\n",
         "make flags for the engine": "        run: AUDIT_FLAGS=--offline standardsctl audit\n",
     }
     return {name: (bare.replace(RUN_LINE, run), MISSING) for name, run in runs.items()}

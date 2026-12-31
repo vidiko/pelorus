@@ -159,9 +159,9 @@ then look at that candidate:
 
 A patch of an older minor whose fixes master cannot carry alone (master already
 holds the next minor) comes from a patch branch `lts-X.Y`
-([ADR-0199](../adr/0199-patch-branch-tester-evidence.md)). The ruleset that
-protects master covers `lts-*` too, so every change reaches it through a pull
-request with signed commits and the required checks.
+([ADR-0199](../adr/0199-patch-branch-tester-evidence.md)). The ruleset
+`praetor-lts-protection` covers `lts-*`, so every change reaches it through a pull
+request with signed commits and the checks that ruleset requires.
 
 1. Branch `lts-X.Y` from the tag `vX.Y.Z` (Z = the last patch) and pick the
    fixes in pull requests against it (`git cherry-pick -x -S -s`). The
