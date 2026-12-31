@@ -82,7 +82,9 @@ PRINTERS = frozenset({"echo", "printf"})
 SHELLS = frozenset({"sh", "bash", "dash", "zsh"})
 SHELL_COMMAND_RE = re.compile(r"-[a-z]*c[a-z]*")
 OFFLINE = frozenset({"-offline", "--offline"})
-AUDIT_FLAGS_RE = re.compile(r"AUDIT_FLAGS[+:?]*=(.*)", re.DOTALL)
+AUDIT_FLAGS_RE = re.compile(
+    r"\s*AUDIT_FLAGS\s*(?P<operator>[+:?!]*)=(?P<value>.*)", re.DOTALL
+)
 # The parts of a shell word: "...", $'...', '...', an escaped character, any other.
 PART_RE = re.compile(
     r"""\$?"(?P<double>(?:\\.|[^"\\])*)"|\$'(?P<ansi>(?:\\.|[^'\\])*)'"""
@@ -161,9 +163,20 @@ def inner_scripts(words: list[str]) -> list[str]:
 
 
 def make_is_offline(words: list[str]) -> bool:
-    """Tell whether the last AUDIT_FLAGS in the words of a make call is offline."""
-    values = [match[1] for match in map(AUDIT_FLAGS_RE.fullmatch, words) if match]
-    return bool(values) and not OFFLINE.isdisjoint(values[-1].split())
+    """Tell whether the AUDIT_FLAGS that make builds from its words are offline.
+
+    `+=` adds to the value, and `?=` keeps one that is set. The environment can set
+    one unseen, so `?=` proves nothing, and neither does `!=`, which runs a command.
+    """
+    flags: list[str] = []
+    for match in filter(None, map(AUDIT_FLAGS_RE.fullmatch, words)):
+        if match["operator"] == "?":
+            continue
+        if match["operator"] != "+":
+            flags = []
+        if match["operator"] != "!":
+            flags += match["value"].split()
+    return not OFFLINE.isdisjoint(flags)
 
 
 def names_audit(words: list[str], assigned: list[str]) -> bool:
@@ -382,6 +395,11 @@ def texts_beside() -> dict[str, str]:
         "offline make with more flags": 'make audit AUDIT_FLAGS="--offline --base x"',
         "offline make, flag last": "make audit AUDIT_FLAGS='--base x --offline'",
         "offline make by environment": "AUDIT_FLAGS=--offline make audit",
+        "offline make, flags added": "make audit AUDIT_FLAGS=--offline AUDIT_FLAGS+=--base=x",
+        "offline make, added last": "make audit AUDIT_FLAGS=--base=x AUDIT_FLAGS+=--offline",
+        "offline make, flags kept": "make audit AUDIT_FLAGS=--offline AUDIT_FLAGS?=--base=x",
+        "offline make, simple": "make audit AUDIT_FLAGS:=--offline",
+        "offline make, spaced": "make audit 'AUDIT_FLAGS = --offline'",
         "offline make by env": 'env AUDIT_FLAGS="--base x --offline" make audit',
         "offline shell command": "bash -c 'standardsctl audit --offline --base \"$B\"'",
         "looked-up program without audit": 'test -x "$(command -v standardsctl)"',
@@ -468,6 +486,11 @@ def refused_calls() -> dict[str, tuple[str, str]]:
         "subshell": "        run: (cd x; standardsctl audit)\n",
         "make with other flags": '        run: make audit AUDIT_FLAGS="--base x"\n',
         "make flags set back": "        run: AUDIT_FLAGS=--offline make audit AUDIT_FLAGS=\n",
+        "make flags kept": "        run: make audit AUDIT_FLAGS=--base=x AUDIT_FLAGS?=--offline\n",
+        "make flags perhaps set": "        run: make audit AUDIT_FLAGS?=--offline\n",
+        "make flags from a command": "        run: make audit AUDIT_FLAGS=--offline 'AUDIT_FLAGS!=echo'\n",
+        "make flags printed": "        run: make audit 'AUDIT_FLAGS!=echo --offline'\n",
+        "make flags set back, spaced": "        run: make audit AUDIT_FLAGS=--offline 'AUDIT_FLAGS = '\n",
         "make flags for the engine": "        run: AUDIT_FLAGS=--offline standardsctl audit\n",
     }
     return {name: (bare.replace(RUN_LINE, run), MISSING) for name, run in runs.items()}

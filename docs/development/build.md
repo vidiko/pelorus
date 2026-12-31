@@ -1048,7 +1048,7 @@ other.
 
 The audit step of `standards-gate.yml` passes the job token as `GITHUB_TOKEN`. The audit reads a shared Renovate preset from GitHub, and without a token that read counts against the runner's address, so the gate failed with HTTP 403 whenever other jobs had used up the anonymous limit. `scripts/check-standards-gate-token.py` (fast-suite test `standards-gate-token`) fails when a workflow step runs the audit without that token, or when a job or a whole workflow sets it instead of the step.
 
-With the token, the audit also compares the live branch protection and the repository visibility with `.standards.yaml`, and fails on a difference. A setting changed on GitHub can therefore turn the gate red on a pull request that did not touch it.
+With the token, the audit also compares the live branch protection and the repository visibility with `.standards.yaml`. It fails when GitHub enforces less than declared, or when the visibility differs; stricter branch protection passes. A setting changed on GitHub can therefore turn the gate red on a pull request that did not touch it.
 
 The comparison is partial. These differences do not fail the gate:
 
@@ -1127,8 +1127,9 @@ no adoption step. A local audit therefore also needs two things:
   (`GITHUB_TOKEN`, `GH_TOKEN`, or a `gh` login) and an `origin` that names
   `vidiko/pelorus`, the audit compares the protection GitHub enforces on
   `master` with the policy in `.standards.yaml` and the checks the workflows
-  report, and fails on a difference ([Branch ruleset](#branch-ruleset)). The
-  hosted job makes the same comparison with its job token.
+  report, and fails when GitHub enforces less
+  ([Branch ruleset](#branch-ruleset)). The hosted job makes the same
+  comparison with its job token.
   `AUDIT_FLAGS=--offline` (or `--offline`) skips it locally.
 
 Do not create a placeholder hook file, weaken the manifest, or run remote sync
