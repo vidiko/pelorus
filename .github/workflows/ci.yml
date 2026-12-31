@@ -99,7 +99,7 @@ jobs:
         run: |
           python3 -I scripts/check-interop-abi-history.py --self-test && \
           python3 -I scripts/check-interop-abi-history.py
-      - name: Test (numpy suite — grain gate-curve drift)
+      - name: Test (numpy suite — grain gate-curve drift, deband comparison)
         run: meson test -C build --suite=numpy --print-errorlogs
       - name: clang-format (touched-tree clean)
         run: find libpelorus \( -name '*.c' -o -name '*.h' \) -exec clang-format --dry-run --Werror {} +

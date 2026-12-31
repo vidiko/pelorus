@@ -75,13 +75,7 @@ suit your source:
 
 ## The 10-bit rule (do not skip)
 
-The chain runs at **10-bit end to end** (`format=yuv420p10le` in, `format=p010le`
-out). This is not optional for deband: at 8-bit and low bitrate the encoder
-**quantizes the dither away and re-bands**, so the banding reduction never
-reaches the decoded output — the documented v0.1 "8-bit wash" lesson
-([bench-results.md v0.1](../development/bench-results.md), [research 0101](../research/0101-smart-deband.md)).
-10-bit gives the dithered gradient the headroom to survive quantization. Prefer
-10-bit output even for 8-bit delivery.
+Prefer **10-bit end to end** (`format=yuv420p10le` in, `format=p010le` out), even for 8-bit delivery. At low bitrates an 8-bit encode can bring back the bands that the filter removed ([v0.1 benchmark](../development/bench-results.md#v010--deband-synthetic-banding-gradient-8-bit-640360-24f), [research 0101](../research/0101-smart-deband.md)). In the [v0.20 benchmark](../development/bench-results.md#v020--10-bit-deband-re-proved-on-one-yuv420p10le-pipeline-filter-works-gain-does-not-survive-nvenc-honest-negative), `hevc_nvenc` quantized away the default dither even at 10 bits. On gradients that still show banding, try the [static `bayer8` settings](../metrics/deband.md#interactions--limitations) and check the encoded clip.
 
 ## The encoder-steering rule
 

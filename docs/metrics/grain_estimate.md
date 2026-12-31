@@ -13,7 +13,7 @@ compact parameter set. This filter measures those parameters. See
 [ADR-0115](../adr/0115-grain-estimate.md) for the design.
 
 The frame passes through unchanged; only side data is added. Grain is the one
-Pelorus stage that is codec-*specific* (deband / denoise / motion help any
+Pelorus stage that is codec-*specific* (deband / denoise / motion run before any
 encoder): AV1 carries an AOM `film_grain` model in the bitstream, HEVC/H.265 +
 VVC/H.266 carry the ITU-T H.274 film-grain-characteristics (FGC) SEI.
 

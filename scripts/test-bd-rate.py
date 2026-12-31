@@ -190,6 +190,69 @@ def test_numerical(mod: Any) -> list[str]:
     return failures
 
 
+def test_fit_overshoot(mod: Any) -> list[str]:
+    """A cubic that turns between rising points must not yield a BD value.
+
+    Measured on av1_nvenc: two points 0.011 SSIMULACRA2 apart at 23.4 and 37.4 kbps
+    bend the fit far off the curve, which read as a BD-rate of -99.97 %.
+    """
+    failures: list[str] = []
+    rates_a, rates_b = (
+        (21.150, 22.208, 24.217, 32.717),
+        (19.767, 20.658, 23.408, 37.358),
+    )
+    scores_a, scores_b = (
+        (88.4834, 89.3178, 91.8833, 93.4094),
+        (87.7977, 88.9677, 91.2655, 91.2768),
+    )
+    base = [{"bitrate_kbps": r, "score": s} for r, s in zip(rates_a, scores_a)]
+    pel = [{"bitrate_kbps": r, "score": s} for r, s in zip(rates_b, scores_b)]
+    for first, second, name in ((base, pel, "pelorus"), (pel, base, "baseline")):
+        res = mod.bd_rate(first, second)
+        if f"{name} cubic fit not monotonic" not in res.get("error", ""):
+            failures.append(f"fit overshoot in {name}: expected an error, got {res}")
+        if not math.isnan(res["bd_rate_pct"]) or not math.isnan(res["bd_quality"]):
+            failures.append(f"fit overshoot in {name}: expected NaN values, got {res}")
+    return failures
+
+
+def _curve(
+    rates: tuple[float, ...], scores: tuple[float, ...]
+) -> list[dict[str, float]]:
+    """Pair bitrates and scores as the points bd_rate reads."""
+    return [{"bitrate_kbps": r, "score": s} for r, s in zip(rates, scores)]
+
+
+def test_fit_turn_places(mod: Any) -> list[str]:
+    """The fit must rise between all measured points, wherever it turns.
+
+    Measured shape: the fit dips only below the shared bitrate range, which read as
+    BD-rate -22.71 % beside BD-quality -3.37.
+    """
+    import numpy as np
+
+    failures: list[str] = []
+    base = _curve((20.235, 20.862, 21.814, 27.288), (66.964, 74.872, 81.997, 92.736))
+    pel = _curve((15.788, 16.031, 16.82, 21.194), (66.922, 75.15, 81.703, 92.929))
+    res = mod.bd_rate(base, pel)
+    if "pelorus cubic fit not monotonic (quality integral)" not in res.get("error", ""):
+        failures.append(
+            f"dip outside the shared range: expected a fit error, got {res}"
+        )
+    if not math.isnan(res["bd_rate_pct"]) or not math.isnan(res["bd_quality"]):
+        failures.append(f"dip outside the shared range: expected NaN values, got {res}")
+
+    # x^3 - 0.1x rises at both ends of [-1, 1] and falls only around zero.
+    if not mod._fit_turns(np, np.array([1.0, 0.0, -0.1, 0.0]), -1.0, 1.0):
+        failures.append("dip between rising ends: not seen")
+    # For -x^3 + x the slope is 1 at x = 0 and -2 at both ends.
+    if not mod._fit_turns(np, np.array([-1.0, 0.0, 1.0, 0.0]), -1.0, 1.0):
+        failures.append("negative slope at both ends: not seen")
+    if mod._fit_turns(np, np.array([1.0, 0.0, 0.1, 0.0]), -1.0, 1.0):
+        failures.append("fit that rises throughout: refused")
+    return failures
+
+
 def test_cli(script_path: pathlib.Path) -> list[str]:
     """Test CLI exit codes and stderr reporting on invalid input."""
     failures: list[str] = []
@@ -221,6 +284,7 @@ def test_cli(script_path: pathlib.Path) -> list[str]:
 
 
 def main() -> int:
+    """Run every bd_rate.py check and return 1 when one fails."""
     try:
         import numpy  # noqa: F401
         has_numpy = True
@@ -237,6 +301,8 @@ def main() -> int:
 
     if has_numpy:
         failures.extend(test_numerical(mod))
+        failures.extend(test_fit_overshoot(mod))
+        failures.extend(test_fit_turn_places(mod))
     else:
         print("SKIP: numpy not available, skipping numerical BD assertions")
 

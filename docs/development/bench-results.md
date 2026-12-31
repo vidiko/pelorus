@@ -54,6 +54,8 @@ requires headroom for the dither to survive:
 - higher bitrate (lower CQ), and content with *real* banding (clean live-action
   like the pinned BBB segment has CAMBI ≈ 0 — nothing to deband).
 
+Later measurements on `synth-banding` showed that 10-bit output alone did not preserve the default dither through `hevc_nvenc` in [v0.20](#v020--10-bit-deband-re-proved-on-one-yuv420p10le-pipeline-filter-works-gain-does-not-survive-nvenc-honest-negative). In [v0.21](#v021--deband-on-synth-banding-step-gated-dither-in-plane-taps-ordered-dither-bench-pin-adr-0225), static, step-gated `bayer8` dither survived encoding and reduced mean CAMBI.
+
 ## What is proven now
 
 - The full zero-copy pipeline **runs end-to-end on real hardware** (decode →
