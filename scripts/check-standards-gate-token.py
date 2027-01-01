@@ -14,6 +14,7 @@ Findings, for `.github/workflows/*.{yml,yaml}`:
 - such a token is anything but `${{ github.token }}` or `${{ secrets.GITHUB_TOKEN }}`;
 - the job or the workflow of such a step sets one of the two names, which hands
   the token to steps that do not need it;
+- such a step or its job has an `if:`, which can skip the audit while the gate passes;
 - no workflow runs the audit at all, so this check would guard nothing.
 
 The audit counts only as the program that a command runs, directly or behind a
@@ -26,7 +27,8 @@ is not seen, nor is one behind a program that `RUNNERS` does not list, in the te
 of `env -S` or `trap`, in a process substitution `<(...)`, piped into a shell, or in
 another make target. `AUDIT_FLAGS` is read from the make call itself, not from
 `export` or `env:`. A command that takes the token away again, such as
-`unset GITHUB_TOKEN` or `env -i`, is not refused.
+`unset GITHUB_TOKEN` or `env -i`, is not refused. Neither is a job that `needs:`
+skips, or an audit whose failure `continue-on-error` or the shell text hides.
 YAML that `check-step-outputs.py` does not read fails with `file:line`.
 
 Usage:
@@ -390,6 +392,28 @@ def env_entries(
     return entries, unread
 
 
+def condition_findings(lines: list[str], where: range, display: str) -> list[str]:
+    """Return a finding for each `if:` among the keys of the mapping at WHERE.
+
+    GitHub counts a skipped job as passed, and a skipped step fails no job.
+    """
+    key_indent = -1
+    found: list[str] = []
+    for idx in where:
+        line = PARSER.strip_yaml_comment(lines[idx])
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        key_indent = indent if key_indent < 0 else key_indent
+        pair = PARSER.split_key_value(line.strip())
+        if indent == key_indent and pair is not None and pair[0] == "if":
+            found.append(
+                f"{display}:{idx + 1}: 'if:' can skip the standards audit; "
+                "set none on its step or job"
+            )
+    return found
+
+
 def step_findings(lines: list[str], step, display: str) -> list[str]:
     """Return the findings of one step that runs the audit."""
     # The dash of the item counts as indentation of its first key.
@@ -399,6 +423,7 @@ def step_findings(lines: list[str], step, display: str) -> list[str]:
     found = [
         f"{display}:{line}: this form of 'env:' is not supported" for line in unread
     ]
+    found.extend(condition_findings(body, step.lines, display))
     tokens = [entry for entry in entries if entry[1] in TOKEN_NAMES]
     if not tokens and not unread:
         found.append(
@@ -446,6 +471,7 @@ def check_workflow(text: str, display: str) -> tuple[int, list[str]]:
             found.extend(step_findings(lines, step, display))
         # Without the line of the job's name, the first line is a key of the job.
         job = range(scope.lines.start + 1, scope.lines.stop)
+        found.extend(condition_findings(lines, job, display))
         found.extend(wide_findings(lines, job, "job", display))
     if audits:
         found.extend(wide_findings(lines, range(len(lines)), "workflow", display))
@@ -568,6 +594,15 @@ def accepted_cases() -> dict[str, str]:
         ),
         "literal token value": GOOD.replace(
             "GITHUB_TOKEN: ", "GITHUB_TOKEN: |-  # why\n            "
+        ),
+        "condition on another step": GOOD.replace("- name: Version\n", "- if: false\n"),
+        "condition of another job": GOOD
+        + "  other:\n    if: false\n    steps:\n      - run: true\n",
+        "condition as text": GOOD.replace(
+            RUN_LINE, "        run: |\n          if: x\n          standardsctl audit\n"
+        ),
+        "variable named like the condition": GOOD.replace(
+            "BASE: origin/master", "if: x"
         ),
         "CRLF line ends": GOOD.replace("\n", "\r\n"),
         "other subcommand": GOOD.replace("version", "forge check-commits --head audit"),
@@ -725,6 +760,22 @@ def refused_places() -> dict[str, tuple[str, str]]:
                 "        env:\n          BASE: origin/master\n", "        env: {A: b}\n"
             ),
             ":13: this form of 'env:' is not supported",
+        ),
+        "condition on the step": (
+            GOOD.replace(RUN_LINE, "        if: false\n" + RUN_LINE),
+            ":16: 'if:' can skip the standards audit",
+        ),
+        "condition as first key of the step": (
+            GOOD.replace("- name: Audit\n", "- if: always()\n"),
+            ":12: 'if:' can skip the standards audit",
+        ),
+        "condition on the job": (
+            GOOD.replace("    steps:\n", "    if: github.ref == 'x'\n    steps:\n"),
+            ":9: 'if:' can skip the standards audit",
+        ),
+        "quoted condition key": (
+            GOOD.replace("    steps:\n", "    'if': false\n    steps:\n"),
+            ":9: 'if:' can skip the standards audit",
         ),
         "only a search for the text": (
             GOOD.replace("standardsctl audit", 'grep "standardsctl audit" x'),

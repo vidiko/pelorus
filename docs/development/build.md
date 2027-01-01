@@ -1046,7 +1046,7 @@ the script accepts only YAML forms that are complete on one line, and fails for 
 other.
 `pull_request_target` is not covered; no workflow here uses it.
 
-The audit step of `standards-gate.yml` passes the job token as `GITHUB_TOKEN`. The audit reads a shared Renovate preset from GitHub, and without a token that read counts against the runner's address, so the gate failed with HTTP 403 whenever other jobs had used up the anonymous limit. `scripts/check-standards-gate-token.py` (fast-suite test `standards-gate-token`) fails when a workflow step runs the audit without that token, or when a job or a whole workflow sets it instead of the step.
+The audit step of `standards-gate.yml` passes the job token as `GITHUB_TOKEN`. The audit reads a shared Renovate preset from GitHub, and without a token that read counts against the runner's address, so the gate failed with HTTP 403 whenever other jobs had used up the anonymous limit. `scripts/check-standards-gate-token.py` (fast-suite test `standards-gate-token`) fails when a workflow step runs the audit without that token, when a job or a whole workflow sets it instead of the step, or when that step or its job has an `if:`, which could skip the audit while the gate passes.
 
 With the token, the audit also compares the live branch protection and the repository visibility with `.standards.yaml`. It fails when it reads that GitHub enforces less than declared, or that the visibility differs; stricter branch protection passes. A setting changed on GitHub can therefore turn the gate red on a pull request that did not touch it.
 
