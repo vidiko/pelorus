@@ -23,9 +23,10 @@ so it needs no token and does not count.
 
 Limits: a call inside a here-document, a script, a composite action or a variable
 is not seen, nor is one behind a program that `RUNNERS` does not list, in the text
-of `env -S` or `trap`, piped into a shell, or in another make target. `AUDIT_FLAGS` is
-read from the make call itself, not from `export` or `env:`. A command that takes
-the token away again, such as `unset GITHUB_TOKEN` or `env -i`, is not refused.
+of `env -S` or `trap`, in a process substitution `<(...)`, piped into a shell, or in
+another make target. `AUDIT_FLAGS` is read from the make call itself, not from
+`export` or `env:`. A command that takes the token away again, such as
+`unset GITHUB_TOKEN` or `env -i`, is not refused.
 YAML that `check-step-outputs.py` does not read fails with `file:line`.
 
 Usage:

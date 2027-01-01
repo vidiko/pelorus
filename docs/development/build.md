@@ -1054,13 +1054,13 @@ The comparison is partial, so a green gate proves only what its `[PASS]` lines n
 
 - **Failed read**: when GitHub refuses or does not answer a read, for example with a rate limit, HTTP 403 or a server error, the audit prints a `[SKIP]` line for that comparison and passes.
 - **Classic branch protection rule**: the audit judges branch protection from the rulesets alone. Its `[PASS]` line says so.
-- **Merge queue**: a declared queue that is missing on GitHub gives `[SKIP]` lines, as long as the audit cannot prove that a merge group reports every required check.
+- **Merge queue**: a declared queue that is missing on GitHub gives `[SKIP]` lines while the audit cannot tell whether a merge group reports every required check. When GitHub requires a name that no job of the checkout has, other than the old name of the one rename below, the audit can tell: it fails with `Merge queue: declared required, live not enforced`.
 - **Auto-merge and the squash commit message**: each gives a `[SKIP]` line.
 - **Up-to-date branches, bypass actors and the Copilot review rule**: the audit does not compare them, and prints nothing about them.
 - **A required check in a new workflow file**: the audit leaves the check out while the file has no completed run on `master`, and says `not compared yet` in an `[INFO]` line. Sync from `master` once the change is merged: after the first run there, the gate compares the check, and fails until GitHub requires it.
 - **One renamed required check**: for a job that keeps its ID, the audit accepts the old name on GitHub, and names both in an `[INFO]` line as a `pending required status check rename`.
 
-Any other new name fails the gate until GitHub requires it: a new job in a workflow that already runs on `master`, or a second renamed check in the same pull request. The steps by hand under [Branch ruleset](#branch-ruleset) say how to land such a change.
+Any other change to the names fails the gate until the ruleset on GitHub matches: a new job in a workflow that already runs on `master`, a second renamed check in the same pull request, a rename that also changes the job ID, or a removed check. The steps by hand under [Branch ruleset](#branch-ruleset) say how to land such a change.
 
 When you add a required check to `.github/rulesets/main.json`, or change a job that
 carries one:
@@ -1462,22 +1462,26 @@ Four changes therefore need a step by hand in the ruleset settings on GitHub:
   fails the pull request while GitHub enforces less than the change declares.
   Raise the setting on GitHub first: the gate accepts a live setting that is
   stricter than the declared one. Then merge, and sync from `master`.
-- **A new required check in an existing workflow.** The Standards gate fails the
-  pull request while GitHub does not require the check. Once the check is green,
-  add its name to the ruleset, run the gate again, and merge at once. Other pull
-  requests do not report the new check, so they cannot merge until they have
-  `master` merged in.
-- **A renamed required check.** GitHub still requires the old name, which no job
-  of the pull request reports any more. Once the check is green under its new
-  name, replace the old name with the new one in the ruleset. If the pull
-  request has a second new name, the gate fails until then, so run it again. Then
-  merge at once, and sync from `master`. Until the merge, the Standards gate fails
-  on other pull requests, because they still declare the old name. After it, they
-  need `master` merged in before they report the new one.
-- **A removed required check.** Its name stays required too. Once the other
-  checks of the pull request are green, remove the name from the ruleset, and
-  merge at once. Until the merge, the Standards gate fails on other pull requests,
-  because they still declare the name. After it, they need `master` merged in.
+- **A new required check in an existing workflow.** Add its name to the ruleset.
+- **A renamed required check.** Replace the old name with the new one in the
+  ruleset. GitHub still requires the old name, which no job of the pull request
+  reports any more.
+- **A removed required check.** Remove its name from the ruleset, for the same
+  reason.
+
+For the last three, follow this order:
+
+1. Wait until every other check of the pull request is green, the new or renamed
+   one included. The Standards gate stays red until step 3, except for a single
+   rename that keeps the job ID.
+2. Edit the ruleset.
+3. Run the Standards gate again. It now passes.
+4. Merge at once.
+
+Between steps 2 and 4 the Standards gate fails on every other pull request, because
+the names there no longer match the ruleset. After the merge, each of them needs
+`master` merged in. The same holds after the first sync that adds a check from a new
+workflow file.
 
 The classic `master` rule is gone. The repository merges by squash only; GitHub
 signs a squash commit made in the web interface, which the signed-commit rule
