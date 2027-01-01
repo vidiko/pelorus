@@ -1056,6 +1056,7 @@ The comparison is partial. These differences do not fail the gate:
 - **Merge queue**: a declared queue that is missing on GitHub gives `[SKIP]` lines, as long as the audit cannot prove that a merge group reports every required check.
 - **Auto-merge and the squash commit message**: each gives a `[SKIP]` line.
 - **Up-to-date branches and bypass actors**: the audit does not compare them, and prints nothing about them.
+- **New required checks**: the audit leaves out a check that `master` does not report yet, and names it in an `[INFO]` line. Sync from `master` once the change is merged: from then on the gate compares the check, and fails until GitHub requires it.
 
 When you add a required check to `.github/rulesets/main.json`, or change a job that
 carries one:
@@ -1444,7 +1445,8 @@ actors, so it does not add the admin role. It also
 writes two things that `plan --remote` does not preview, so review them first:
 
 - the labels in `.config/labels.yaml`;
-- the repository description, homepage and topics in `.standards.yaml`.
+- the repository description, homepage and topics in `.standards.yaml`, when set.
+  All three are empty today.
 
 The sync keeps every check it finds in `praetor-main-protection`, and each run
 prints a review setting it lowers. Three changes therefore need a step by hand
