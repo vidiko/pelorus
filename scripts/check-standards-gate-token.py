@@ -16,11 +16,14 @@ Findings, for `.github/workflows/*.{yml,yaml}`:
   the token to steps that do not need it;
 - no workflow runs the audit at all, so this check would guard nothing.
 
-A name inside a quoted argument is text, except behind `sh -c` and `eval`. An
-audit with `--offline` reads no forge, so it needs no token and does not count.
+The audit counts only as the program that a command runs, directly or behind a
+wrapper of `RUNNERS`, a shell, `eval` or `praetorctl admit --`. Its name as an
+argument of any other program is text. An audit with `--offline` reads no forge,
+so it needs no token and does not count.
 
 Limits: a call inside a here-document, a script, a composite action or a variable
-is not seen, nor is another make target that reaches the audit. `AUDIT_FLAGS` is
+is not seen, nor is one behind a program that `RUNNERS` does not list, or another
+make target that reaches the audit. `AUDIT_FLAGS` is
 read from the make call itself, not from `export` or `env:`. A command that takes
 the token away again, such as `unset GITHUB_TOKEN` or `env -i`, is not refused.
 YAML that `check-step-outputs.py` does not read fails with `file:line`.
@@ -45,6 +48,7 @@ sys.dont_write_bytecode = True
 
 from shell_scan import WORKFLOW_SUFFIXES  # noqa: E402
 from step_output_writes import (  # noqa: E402
+    ASSIGN_WORD_RE,
     Command,
     _quote_step,
     plain_blanks,
@@ -78,9 +82,42 @@ MAKE_TARGETS = frozenset({"audit", "verify-all"})
 MAKES = frozenset({"make", "gmake"})
 # `$(command -v X)` and `$(which X)`, also in backticks, name the program X.
 LOOKUP_RE = re.compile(r"(?:\$\(|`)\s*(?:command\s+-v|which)\s+([\w./\\-]+)\s*(?:\)|`)")
-PRINTERS = frozenset({"echo", "printf"})
+# The options of make whose value is the next word, which is then no target.
+MAKE_VALUES = frozenset({"-C", "-f", "-I", "-o", "-W"})
+# The head of a shell function; its body is read like any other text.
+FUNCTION_RE = re.compile(
+    r"\bfunction\s+[\w-]+\s*(?:\(\s*\)\s*)?(?=\{)|\b[\w-]+\s*\(\s*\)\s*(?=\{)"
+)
+# The shell reader drops these words and would leave their options. It keeps a path.
+DROPPED_RE = re.compile(r"(?<![\w./\\-])(time|exec|command|env)(?=\s)")
 SHELLS = frozenset({"sh", "bash", "dash", "zsh"})
-SHELL_COMMAND_RE = re.compile(r"-[a-z]*c[a-z]*")
+SHELL_VALUES = frozenset({"--rcfile", "--init-file"})
+# Each program that runs the command in its arguments: the options whose value is
+# the next word, and the number of operands before that command.
+RUNNERS: dict[str, tuple[frozenset[str], int]] = {
+    ".": (frozenset(), 0),
+    "source": (frozenset(), 0),
+    "builtin": (frozenset(), 0),
+    "command": (frozenset(), 0),
+    "coproc": (frozenset(), 0),
+    "exec": (frozenset({"-a"}), 0),
+    "nohup": (frozenset(), 0),
+    "setsid": (frozenset(), 0),
+    "time": (frozenset({"-f", "-o", "--format", "--output"}), 0),
+    "nice": (frozenset({"-n", "--adjustment"}), 0),
+    "ionice": (frozenset({"-c", "-n", "--class", "--classdata"}), 0),
+    "stdbuf": (frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}), 0),
+    "env": (frozenset({"-u", "-C", "--unset", "--chdir"}), 0),
+    "sudo": (frozenset({"-u", "-g", "-D", "--user", "--group", "--chdir"}), 0),
+    "flock": (frozenset({"-E", "-w", "--conflict-exit-code", "--timeout"}), 1),
+    "timeout": (frozenset({"-k", "-s", "--kill-after", "--signal"}), 1),
+    "xargs": (frozenset({"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"}), 0),
+    # The operand of go is its subcommand, see GO_RUNS.
+    "go": (frozenset({"-C", "-exec", "-mod", "-modfile", "-p", "-tags"}), 1),
+}
+GO_RUNS = frozenset({"run", "tool"})
+# The programs that take `NAME=value` words before the command.
+SETTERS = frozenset({"env", "sudo"})
 OFFLINE = frozenset({"-offline", "--offline"})
 AUDIT_FLAGS_RE = re.compile(
     r"\s*AUDIT_FLAGS\s*(?P<operator>[+:?!]*)=(?P<value>.*)", re.DOTALL
@@ -150,16 +187,73 @@ def decoded_words(text: str) -> list[str]:
     ]
 
 
-def inner_scripts(words: list[str]) -> list[str]:
-    """Return the arguments that `sh -c` or `eval` in these words runs as a script."""
-    names = [re.split(r"[/\\]", word)[-1] for word in words]
-    for at, name in enumerate(names):
-        rest = words[at + 1 :]
+def program(word: str) -> str:
+    """Return the name of the program in a command word, without folder and ref."""
+    return re.split(r"[/\\]", word.split("@")[0])[-1]
+
+
+def shell_start(words: list[str]) -> tuple[int, bool]:
+    """Return the place of the first operand of a shell, and whether `-c` is set.
+
+    That operand is the script text with `-c`, and a script file without. Every
+    later word is an argument of the script. The place is 0 without an operand.
+    """
+    takes_text, skip = False, False
+    for at, word in enumerate(words[1:], 1):
+        if skip:
+            skip = False
+        elif word.startswith("--"):
+            skip = word in SHELL_VALUES
+        elif len(word) > 1 and word[0] in "-+":
+            takes_text = takes_text or (word[0] == "-" and "c" in word)
+            skip = "o" in word.lower()
+        else:
+            return at, takes_text
+    return 0, takes_text
+
+
+def runner_start(words: list[str]) -> int:
+    """Return the place of the command that a wrapper runs; 0 if it is no wrapper."""
+    name = program(words[0])
+    if ENGINE_RE.fullmatch(name) and words[1:2] == ["admit"] and "--" in words:
+        return (words.index("--") + 1) % len(words)
+    if name not in RUNNERS or (name == "go" and GO_RUNS.isdisjoint(words[1:])):
+        return 0
+    if name == "command" and words[1:2] in (["-v"], ["-V"]):
+        return 0  # It looks the name up, and runs nothing.
+    valued, operands = RUNNERS[name]
+    skip = False
+    for at, word in enumerate(words[1:], 1):
+        if skip or word.startswith("-"):
+            skip = not skip and word in valued
+        elif name in SETTERS and ASSIGN_WORD_RE.match(word):
+            continue
+        elif operands:
+            operands -= 1
+        else:
+            return at
+    return 0
+
+
+def executed(words: list[str]) -> tuple[int, str]:
+    """Return the place of the program these words run in the end, and a script.
+
+    The script is the text that `sh -c` or `eval` runs instead, or "".
+    """
+    at = 0
+    for _ in words:
+        rest = words[at:]
+        name = program(rest[0])
         if name == "eval":
-            return [" ".join(rest)]
-        if name in SHELLS and any(SHELL_COMMAND_RE.fullmatch(word) for word in rest):
-            return [word for word in rest if len(word.split()) > 1]
-    return []
+            return at, " ".join(rest[1:])
+        shell = name in SHELLS
+        step, takes_text = shell_start(rest) if shell else (runner_start(rest), False)
+        if takes_text:
+            return at, rest[step] if step else ""
+        if not step:
+            break
+        at += step
+    return at, ""
 
 
 def is_offline(flags: list[str]) -> bool:
@@ -189,24 +283,25 @@ def make_is_offline(words: list[str]) -> bool:
     return is_offline(flags)
 
 
-def names_audit(words: list[str], assigned: list[str]) -> bool:
-    """Tell whether the words of one command run the audit, behind any wrapper.
+def names_audit(words: list[str], before: list[str]) -> bool:
+    """Tell whether these words, from the program on, are a call of the audit.
 
-    ASSIGNED holds the assignments before the command. Only make reads AUDIT_FLAGS.
+    BEFORE holds the assignments and wrappers ahead. Only make reads AUDIT_FLAGS.
     """
-    names = [re.split(r"[/\\]", word.split("@")[0])[-1] for word in words]
-    for at, name in enumerate(names):
-        rest = words[at + 1 :]
-        if name in MAKES and MAKE_TARGETS.intersection(rest):
-            return not make_is_offline([*assigned, *words])
-        if not ENGINE_RE.fullmatch(name) or is_offline(rest):
-            continue
-        # Global options stand before the subcommand, each with at most one value.
-        for before, word in zip(["", *rest], rest):
-            if word == "audit":
-                return True
-            if not word.startswith("-") and not before.startswith("-"):
-                break
+    name, rest = program(words[0]), words[1:]
+    if name in MAKES:
+        targets = {word for last, word in zip(words, rest) if last not in MAKE_VALUES}
+        return not MAKE_TARGETS.isdisjoint(targets) and not make_is_offline(
+            [*before, *words]
+        )
+    if not ENGINE_RE.fullmatch(name) or is_offline(rest):
+        return False
+    # Global options stand before the subcommand, each with at most one value.
+    for last, word in zip(["", *rest], rest):
+        if word == "audit":
+            return True
+        if not word.startswith("-") and not last.startswith("-"):
+            break
     return False
 
 
@@ -215,18 +310,24 @@ def runs_audit(run_text: str) -> bool:
     queue = [EXPRESSION_RE.sub("X", run_text)]
     # Each inner script is shorter than the text around it, so the queue ends.
     for script in queue:
-        for command in split_script(LOOKUP_RE.sub(r"\1", script)):
+        plain = FUNCTION_RE.sub("", LOOKUP_RE.sub(r"\1", script))
+        for command in split_script(DROPPED_RE.sub(r"/\1", plain)):
             for stage in stage_parts(command):
                 text, inner = cut_substitutions(stage.text)
                 queue.extend(inner)
                 masked = Command(text, stage.flat)
                 words = decoded_words(without_redirects(masked))
-                assigned = split_assignments(masked)[0]
-                if "".join(words[:1]) in PRINTERS:
+                if not words:
                     continue
-                if names_audit(words, [*map("".join, map(decoded_words, assigned))]):
+                at, inner_script = executed(words)
+                before = [
+                    "".join(decoded_words(item))
+                    for item in split_assignments(masked)[0]
+                ]
+                if inner_script:
+                    queue.append(inner_script)
+                elif names_audit(words[at:], [*before, *words[:at]]):
                     return True
-                queue.extend(inner_scripts(words))
     return False
 
 
@@ -416,6 +517,18 @@ def texts_beside() -> dict[str, str]:
         "offline shell command": "bash -c 'standardsctl audit --offline --base \"$B\"'",
         "looked-up program without audit": 'test -x "$(command -v standardsctl)"',
         "quoted text in a shell command": "bash -c 'echo \"standardsctl audit $B\"'",
+        "arguments of grep": "grep -F standardsctl audit",
+        "wrapped grep": "timeout 5 grep -F standardsctl audit",
+        "make as an argument": "grep -F make audit",
+        "eval as an argument": "grep eval 'standardsctl audit'",
+        "shell as an argument": "grep sh -c 'standardsctl audit'",
+        "operand of a shell command": "sh -c ':' 'standardsctl audit'",
+        "operands of a shell command": "bash -ec ':' sh standardsctl audit",
+        "argument of a script": "bash tool.sh -c 'standardsctl audit'",
+        "value of a shell option": "bash -o 'standardsctl audit' -c ':'",
+        "names looked up": "command -v standardsctl audit",
+        "folder of make": "make -C audit build",
+        "other go subcommand": "go vet ./cmd/standardsctl audit",
         "here-document text": "cat <<'END'\n          standardsctl audit\n          END",
     }
 
@@ -459,6 +572,25 @@ def accepted_cases() -> dict[str, str]:
     }
 
 
+def runs_behind() -> dict[str, str]:
+    """Return `run:` lines that call the audit behind another program."""
+    return {
+        "behind a wrapper with options": "        run: timeout -k 5 60 standardsctl audit\n",
+        "behind two wrappers": "        run: sudo -u ci A=b nice -n 5 standardsctl audit\n",
+        "behind env": "        run: env -u X A=b standardsctl audit\n",
+        "behind exec with options": "        run: exec -a x standardsctl audit\n",
+        "behind flock": "        run: flock -w 5 lock make audit\n",
+        "behind time": "        run: time -p standardsctl audit\n",
+        "behind xargs": "        run: true | xargs -n 1 standardsctl audit\n",
+        "behind admit": "        run: praetorctl admit -- praetorctl audit\n",
+        "shell command behind a wrapper": "        run: timeout 9 sh -c 'standardsctl audit'\n",
+        "shell command with options": "        run: bash -eo pipefail -c 'standardsctl audit' x\n",
+        "shell command, options last": "        run: bash -c -e 'standardsctl audit'\n",
+        "launcher with options": "        run: bash --norc -eo pipefail engine.sh audit\n",
+        "go run with options": "        run: go run -mod mod ./cmd/standardsctl audit\n",
+    }
+
+
 def refused_calls() -> dict[str, tuple[str, str]]:
     """Return each way to call the audit, in a step without a token."""
     bare = GOOD.replace(GRANT_LINE, "")
@@ -479,6 +611,12 @@ def refused_calls() -> dict[str, tuple[str, str]]:
         "quoted backticks": '        run: echo "x `standardsctl audit`"\n',
         "Windows name": "        run: bin\\standardsctl.exe audit\n",
         "behind a wrapper": "        run: timeout 60 standardsctl audit\n",
+        "in a function with a keyword": "        run: 'function f { standardsctl audit; }; f'\n",
+        "behind a negation": "        run: '! standardsctl audit'\n",
+        "in a function": "        run: 'f() { standardsctl audit; }; f'\n",
+        "in a subshell, first": "        run: (standardsctl audit)\n",
+        "behind a redirect": "        run: '>log standardsctl audit'\n",
+        "make in a folder": "        run: make -C x audit\n",
         "go run": "        run: go run example.org/cmd/standardsctl@${{ env.REF }} audit\n",
         "launcher": "        run: sh .config/lefthook/engine.sh audit\n",
         "make audit": "        run: make audit\n",
@@ -507,6 +645,7 @@ def refused_calls() -> dict[str, tuple[str, str]]:
         "offline taken back": "        run: standardsctl audit --offline -offline=0\n",
         "make flags for the engine": "        run: AUDIT_FLAGS=--offline standardsctl audit\n",
     }
+    runs |= runs_behind()
     return {name: (bare.replace(RUN_LINE, run), MISSING) for name, run in runs.items()}
 
 
@@ -581,6 +720,14 @@ def refused_places() -> dict[str, tuple[str, str]]:
         ),
         "only a search for the text": (
             GOOD.replace("standardsctl audit", 'grep "standardsctl audit" x'),
+            NO_AUDIT,
+        ),
+        "only arguments of grep": (
+            GOOD.replace("standardsctl audit", "grep -F standardsctl audit"),
+            NO_AUDIT,
+        ),
+        "only an operand of a shell command": (
+            GOOD.replace("standardsctl audit", "sh -c ':' 'standardsctl audit'"),
             NO_AUDIT,
         ),
         "only an offline audit": (GOOD.replace("audit", "audit --offline"), NO_AUDIT),

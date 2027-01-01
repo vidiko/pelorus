@@ -1048,15 +1048,16 @@ other.
 
 The audit step of `standards-gate.yml` passes the job token as `GITHUB_TOKEN`. The audit reads a shared Renovate preset from GitHub, and without a token that read counts against the runner's address, so the gate failed with HTTP 403 whenever other jobs had used up the anonymous limit. `scripts/check-standards-gate-token.py` (fast-suite test `standards-gate-token`) fails when a workflow step runs the audit without that token, or when a job or a whole workflow sets it instead of the step.
 
-With the token, the audit also compares the live branch protection and the repository visibility with `.standards.yaml`. It fails when GitHub enforces less than declared, or when the visibility differs; stricter branch protection passes. A setting changed on GitHub can therefore turn the gate red on a pull request that did not touch it.
+With the token, the audit also compares the live branch protection and the repository visibility with `.standards.yaml`. It fails when it reads that GitHub enforces less than declared, or that the visibility differs; stricter branch protection passes. A setting changed on GitHub can therefore turn the gate red on a pull request that did not touch it.
 
-The comparison is partial. These differences do not fail the gate:
+The comparison is partial, so a green gate proves only what its `[PASS]` lines name. These cases do not fail it:
 
+- **Failed read**: when GitHub refuses or does not answer a read, for example with a rate limit, HTTP 403 or a server error, the audit prints a `[SKIP]` line for that comparison and passes.
 - **Classic branch protection rule**: the audit judges branch protection from the rulesets alone. Its `[PASS]` line says so.
 - **Merge queue**: a declared queue that is missing on GitHub gives `[SKIP]` lines, as long as the audit cannot prove that a merge group reports every required check.
 - **Auto-merge and the squash commit message**: each gives a `[SKIP]` line.
-- **Up-to-date branches and bypass actors**: the audit does not compare them, and prints nothing about them.
-- **New required checks**: the audit leaves out a check that `master` does not report yet, and names it in an `[INFO]` line. Sync from `master` once the change is merged: from then on the gate compares the check, and fails until GitHub requires it.
+- **Up-to-date branches, bypass actors and the Copilot review rule**: the audit does not compare them, and prints nothing about them.
+- **New required checks**: the audit leaves out a check that `master` does not report yet, also a renamed one, and names it in an `[INFO]` line. Sync from `master` once the change is merged: from then on the gate compares the check, and fails until GitHub requires it.
 
 When you add a required check to `.github/rulesets/main.json`, or change a job that
 carries one:
@@ -1130,7 +1131,8 @@ no adoption step. A local audit therefore also needs two things:
   `vidiko/pelorus`, the audit compares the protection GitHub enforces on
   `master` with the policy in `.standards.yaml` and the checks the workflows
   report, and fails when GitHub enforces less
-  ([Branch ruleset](#branch-ruleset)). The hosted job makes the same
+  ([Branch ruleset](#branch-ruleset)). A read that GitHub refuses gives a
+  `[SKIP]` line and no failure. The hosted job makes the same
   comparison with its job token.
   `AUDIT_FLAGS=--offline` (or `--offline`) skips it locally.
 
