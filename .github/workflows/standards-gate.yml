@@ -98,7 +98,8 @@ jobs:
       # limit fails the gate with HTTP 403. The token also turns on the read-only
       # comparison of live branch protection and repository visibility. It is set
       # on this step, not on the job; scripts/check-standards-gate-token.py refuses
-      # an audit step without it and either token name on the job or workflow.
+      # an audit step without it, either token name on the job or workflow, and
+      # an `if:` on this step or its job.
       - name: Audit HISS invariants against baseline
         env:
           GITHUB_TOKEN: ${{ github.token }}

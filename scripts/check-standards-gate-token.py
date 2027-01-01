@@ -14,7 +14,7 @@ Findings, for `.github/workflows/*.{yml,yaml}`:
 - such a token is anything but `${{ github.token }}` or `${{ secrets.GITHUB_TOKEN }}`;
 - the job or the workflow of such a step sets one of the two names, which hands
   the token to steps that do not need it;
-- such a step or its job has an `if:`, which can skip the audit while the gate passes;
+- such a step or its job has an `if:`, which may skip the audit while the gate passes;
 - no workflow runs the audit at all, so this check would guard nothing.
 
 The audit counts only as the program that a command runs, directly or behind a
@@ -28,7 +28,12 @@ of `env -S` or `trap`, in a process substitution `<(...)`, piped into a shell, o
 another make target. `AUDIT_FLAGS` is read from the make call itself, not from
 `export` or `env:`. A command that takes the token away again, such as
 `unset GITHUB_TOKEN` or `env -i`, is not refused. Neither is a job that `needs:`
-skips, or an audit whose failure `continue-on-error` or the shell text hides.
+skips, a workflow that a `paths:` filter or the `if:` of a calling job skips, or an
+audit whose failure `continue-on-error` or the shell text hides.
+A quoted value over several lines is read if it starts on the line of its key and each
+line before it has a simple form: a key of one word, a plain or quoted value, a block,
+or a flow value on one line. Otherwise, text in it that looks like a key counts as a
+key and may be refused.
 YAML that `check-step-outputs.py` does not read fails with `file:line`.
 
 Usage:
@@ -121,6 +126,18 @@ RUNNERS: dict[str, tuple[frozenset[str], int]] = {
 GO_RUNS = frozenset({"run", "tool"})
 # After the lock file, one of these makes flock hand the next word to a shell.
 FLOCK_SCRIPT = frozenset({"-c", "--command"})
+# A list dash or several before a line's text.
+DASHES_RE = re.compile(r"\s*(?:-\s+)*")
+# The rest of a quoted YAML string on one line, up to the quote that ends it.
+STRING_END_RES = {
+    '"': re.compile(r'(?:[^"\\]|\\.)*"'),
+    "'": re.compile(r"(?:[^']|'')*'(?!')"),
+}
+# The line forms that `opened_value` follows. Any other form stops the reading.
+SIMPLE_KEY_RE = re.compile(r"""(?:[\w.-]+|"[\w.-]+"|'[\w.-]+'):(?:\s+|$)""")
+SIMPLE_VALUE_RE = re.compile(r"(?:-|---|[\w./$](?:[^:]|:(?!\s|$))*)?")
+_FLOW_ITEM = r"""\s*(?:"[^"\\]*"\s*|'[^']*'\s*|[^\s"'\[\]{},][^"'\[\]{},]*)?"""
+SIMPLE_FLOW_RE = re.compile(rf"[\[{{]{_FLOW_ITEM}(?:,{_FLOW_ITEM})*[\]}}]")
 # The programs that take `NAME=value` words before the command.
 SETTERS = frozenset({"env", "sudo"})
 OFFLINE = frozenset({"-offline", "--offline"})
@@ -350,6 +367,53 @@ def block_value(
     return value if "-" in header else value + "\n", after
 
 
+def opened_value(text: str) -> str | None:
+    """Return the quote or the `|` of the value that TEXT opens for later lines.
+
+    It is empty for a value that ends here or is plain. None stands for any form
+    outside the simple ones, since it may open a string unseen.
+    """
+    start = DASHES_RE.match(text).end()
+    key = SIMPLE_KEY_RE.match(text, start)
+    value = text[key.end() if key else start :]
+    first = value[:1]
+    if first in STRING_END_RES:
+        end = STRING_END_RES[first].match(value, 1)
+        if end is None:
+            return first if key else None
+        return "" if end.end() == len(value) else None
+    if first in {"|", ">"}:
+        return "|" if key else None
+    is_simple = SIMPLE_VALUE_RE.fullmatch(value) or SIMPLE_FLOW_RE.fullmatch(value)
+    return "" if is_simple else None
+
+
+def without_string_rests(lines: list[str]) -> list[str]:
+    """Return LINES with an empty line for each later line of a quoted value.
+
+    Such a line may look like a key. From the first form that is not read, and in a
+    string without an end, every line stays: a refusal too many hides no condition.
+    """
+    kept = list(lines)
+    quote, opened_at, block_indent = "", 0, -1
+    for idx, line in enumerate(lines):
+        if quote:
+            if STRING_END_RES[quote].match(line):
+                kept[opened_at + 1 : idx + 1] = [""] * (idx - opened_at)
+                quote = ""
+            continue
+        text = PARSER.strip_yaml_comment(line).rstrip()
+        indent = len(line) - len(line.lstrip(" "))
+        if not text or 0 <= block_indent < indent:
+            continue
+        opened = opened_value(text)
+        if opened is None:
+            break
+        block_indent = DASHES_RE.match(text).end() if opened == "|" else -1
+        quote, opened_at = opened.strip("|"), idx
+    return kept
+
+
 def env_entries(
     lines: list[str], where: range
 ) -> tuple[list[tuple[int, str, str]], list[int]]:
@@ -408,7 +472,7 @@ def condition_findings(lines: list[str], where: range, display: str) -> list[str
         pair = PARSER.split_key_value(line.strip())
         if indent == key_indent and pair is not None and pair[0] == "if":
             found.append(
-                f"{display}:{idx + 1}: 'if:' can skip the standards audit; "
+                f"{display}:{idx + 1}: 'if:' may skip the standards audit; "
                 "set none on its step or job"
             )
     return found
@@ -457,7 +521,7 @@ def wide_findings(
 def check_workflow(text: str, display: str) -> tuple[int, list[str]]:
     """Return the number of audit steps in a workflow, and its findings."""
     scopes, errors = PARSER.parse_workflow_scopes(text, display)
-    lines = plain_blanks(text).splitlines()
+    lines = without_string_rests(plain_blanks(text).splitlines())
     audits = 0
     found: list[str] = list(errors)
     for scope in scopes:
@@ -604,6 +668,7 @@ def accepted_cases() -> dict[str, str]:
         "variable named like the condition": GOOD.replace(
             "BASE: origin/master", "if: x"
         ),
+        **string_rests("        if: this is text\n"),
         "CRLF line ends": GOOD.replace("\n", "\r\n"),
         "other subcommand": GOOD.replace("version", "forge check-commits --head audit"),
         "token of a job without audit": GOOD
@@ -632,6 +697,78 @@ def runs_behind() -> dict[str, str]:
         "launcher with options": "        run: bash --norc -eo pipefail engine.sh audit\n",
         "go run with options": "        run: go run -mod mod ./cmd/standardsctl audit\n",
     }
+
+
+def string_rests(inner: str) -> dict[str, str]:
+    """Return step and job names over several lines, with the line INNER in them."""
+    steps = "    steps:\n"
+    step = "- name: Audit\n"
+    job = inner[4:]
+    return {
+        "step name in double quotes": GOOD.replace(
+            step, f'- name: "Audit \\"x\n{inner}        \\"end"\n'
+        ),
+        "step name behind a block": GOOD.replace(
+            "run: standardsctl version", "run: |\n          true"
+        ).replace(step, f'- name: "Audit\n{inner}        end"\n'),
+        "step name behind a flow value": GOOD.replace(
+            "env:\n  OTHER", "on: [push, 'x']  # it's\nenv:\n  OTHER"
+        ).replace(step, f'- name: "Audit\n{inner}        end"\n'),
+        "step name in single quotes": GOOD.replace(
+            step, f"- name: 'Audit''s\n{inner}        it''s end'  # why\n"
+        ),
+        "job name in double quotes": GOOD.replace(
+            steps, f'    name: "Gate\n{job}    end"\n{steps}'
+        ),
+        "job name in single quotes": GOOD.replace(
+            steps, f"    name: 'Gate\n{job}    end'\n{steps}"
+        ),
+    }
+
+
+def refused_strings() -> dict[str, tuple[str, str]]:
+    """Return conditions beside a quote that hides none of them."""
+    real = "        if: false\n"
+    expected = "'if:' may skip the standards audit"
+    texts = {
+        f"condition behind a {name}": text.replace(RUN_LINE, real + RUN_LINE)
+        for name, text in string_rests("        x\n").items()
+        if name.startswith("step")
+    }
+    texts |= {
+        f"condition behind a {name}": text.replace(
+            "    steps:\n", "    if: false\n    steps:\n"
+        )
+        for name, text in string_rests("        x\n").items()
+        if name.startswith("job")
+    }
+    openers = {
+        "a closed string": 'name: "a"\n',
+        "a string with an escaped end": "name: 'it''s'\n",
+        "a quote in a plain value": 'name: a "b\n',
+        "a quote in a comment": 'name: a  # b: "c\n',
+        "a quote in a block": 'name: |\n          a: "b\n',
+        "a quote in a folded block": "name: >-  # why\n          a: 'b\n",
+        "a string without an end": 'name: "a\n',
+        "a quote on a later line": 'name: a\n          "b\n',
+        "a string on its own line": 'name:\n          "a\n          x: \'b"\n',
+        "a string in a list": 'x:\n          - "a\n          x: \'b"\n',
+        "a string in a flow value": 'x: {a: "b\n          c: \'d"}\n',
+        "a tagged string": 'x:\n          - !!str "a: "\n',
+        "an anchored string": 'x:\n          - &a "a: "\n',
+        "a key with a space": 'a b: "a\n          x: \'b"\n',
+        "a quoted key with a space": '"a b": "a\n          x: \'b"\n',
+        "a quote inside a flow item": "x: [a 'b, 'c]\n          x: \"d']\n",
+        "a flow value over lines": 'x: [\n          a, "b\n          c: \'d"]\n',
+        "a block header on its own line": "name:\n            |\n          x: 'b\n",
+    }
+    run = RUN_LINE.replace('"$BASE"', "x")
+    # The last lines close what a wrong reading of the opener leaves open.
+    close = run + "        # \"\n        # '\n"
+    for name, opener in openers.items():
+        text = GOOD.replace(RUN_LINE, run if "without" in name else close)
+        texts[f"condition behind {name}"] = text.replace("name: Audit\n", opener + real)
+    return {name: (text, expected) for name, text in texts.items()}
 
 
 def refused_calls() -> dict[str, tuple[str, str]]:
@@ -763,19 +900,19 @@ def refused_places() -> dict[str, tuple[str, str]]:
         ),
         "condition on the step": (
             GOOD.replace(RUN_LINE, "        if: false\n" + RUN_LINE),
-            ":16: 'if:' can skip the standards audit",
+            ":16: 'if:' may skip the standards audit",
         ),
         "condition as first key of the step": (
             GOOD.replace("- name: Audit\n", "- if: always()\n"),
-            ":12: 'if:' can skip the standards audit",
+            ":12: 'if:' may skip the standards audit",
         ),
         "condition on the job": (
             GOOD.replace("    steps:\n", "    if: github.ref == 'x'\n    steps:\n"),
-            ":9: 'if:' can skip the standards audit",
+            ":9: 'if:' may skip the standards audit",
         ),
         "quoted condition key": (
             GOOD.replace("    steps:\n", "    'if': false\n    steps:\n"),
-            ":9: 'if:' can skip the standards audit",
+            ":9: 'if:' may skip the standards audit",
         ),
         "only a search for the text": (
             GOOD.replace("standardsctl audit", 'grep "standardsctl audit" x'),
@@ -803,7 +940,7 @@ def run_self_test() -> int:
     """Check every planted workflow in both directions."""
     failures: list[str] = []
     accepted = accepted_cases()
-    refused = refused_calls() | refused_grants() | refused_places()
+    refused = refused_calls() | refused_grants() | refused_places() | refused_strings()
     for name, text in accepted.items():
         if text == GOOD and name != "good step":
             failures.append(f"{name}: the case does not change the workflow")
