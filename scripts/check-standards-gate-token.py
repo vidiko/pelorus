@@ -22,8 +22,8 @@ argument of any other program is text. An audit with `--offline` reads no forge,
 so it needs no token and does not count.
 
 Limits: a call inside a here-document, a script, a composite action or a variable
-is not seen, nor is one behind a program that `RUNNERS` does not list, or another
-make target that reaches the audit. `AUDIT_FLAGS` is
+is not seen, nor is one behind a program that `RUNNERS` does not list, in the text
+of `env -S` or `trap`, piped into a shell, or in another make target. `AUDIT_FLAGS` is
 read from the make call itself, not from `export` or `env:`. A command that takes
 the token away again, such as `unset GITHUB_TOKEN` or `env -i`, is not refused.
 YAML that `check-step-outputs.py` does not read fails with `file:line`.
@@ -116,6 +116,8 @@ RUNNERS: dict[str, tuple[frozenset[str], int]] = {
     "go": (frozenset({"-C", "-exec", "-mod", "-modfile", "-p", "-tags"}), 1),
 }
 GO_RUNS = frozenset({"run", "tool"})
+# After the lock file, one of these makes flock hand the next word to a shell.
+FLOCK_SCRIPT = frozenset({"-c", "--command"})
 # The programs that take `NAME=value` words before the command.
 SETTERS = frozenset({"env", "sudo"})
 OFFLINE = frozenset({"-offline", "--offline"})
@@ -238,7 +240,7 @@ def runner_start(words: list[str]) -> int:
 def executed(words: list[str]) -> tuple[int, str]:
     """Return the place of the program these words run in the end, and a script.
 
-    The script is the text that `sh -c` or `eval` runs instead, or "".
+    The script is the text that `sh -c`, `flock FILE -c` or `eval` runs, or "".
     """
     at = 0
     for _ in words:
@@ -252,6 +254,8 @@ def executed(words: list[str]) -> tuple[int, str]:
             return at, rest[step] if step else ""
         if not step:
             break
+        if name == "flock" and rest[step - 1] in FLOCK_SCRIPT:
+            return at, rest[step]
         at += step
     return at, ""
 
@@ -514,6 +518,7 @@ def texts_beside() -> dict[str, str]:
         "offline make by env": 'env AUDIT_FLAGS="--base x --offline" make audit',
         "offline make, back on": "make audit AUDIT_FLAGS='--offline=false --offline'",
         "offline audit, back on": "standardsctl audit --offline=false --offline",
+        "offline flock script": "flock lock -c 'make audit AUDIT_FLAGS=--offline'",
         "offline shell command": "bash -c 'standardsctl audit --offline --base \"$B\"'",
         "looked-up program without audit": 'test -x "$(command -v standardsctl)"',
         "quoted text in a shell command": "bash -c 'echo \"standardsctl audit $B\"'",
@@ -580,6 +585,8 @@ def runs_behind() -> dict[str, str]:
         "behind env": "        run: env -u X A=b standardsctl audit\n",
         "behind exec with options": "        run: exec -a x standardsctl audit\n",
         "behind flock": "        run: flock -w 5 lock make audit\n",
+        "behind flock, as a script": "        run: flock -n lock -c 'make audit'\n",
+        "behind flock, long option": "        run: flock lock --command 'cd x && make audit'\n",
         "behind time": "        run: time -p standardsctl audit\n",
         "behind xargs": "        run: true | xargs -n 1 standardsctl audit\n",
         "behind admit": "        run: praetorctl admit -- praetorctl audit\n",

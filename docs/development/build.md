@@ -1057,7 +1057,10 @@ The comparison is partial, so a green gate proves only what its `[PASS]` lines n
 - **Merge queue**: a declared queue that is missing on GitHub gives `[SKIP]` lines, as long as the audit cannot prove that a merge group reports every required check.
 - **Auto-merge and the squash commit message**: each gives a `[SKIP]` line.
 - **Up-to-date branches, bypass actors and the Copilot review rule**: the audit does not compare them, and prints nothing about them.
-- **New required checks**: the audit leaves out a check that `master` does not report yet, also a renamed one, and names it in an `[INFO]` line. Sync from `master` once the change is merged: from then on the gate compares the check, and fails until GitHub requires it.
+- **A required check in a new workflow file**: the audit leaves the check out while the file has no completed run on `master`, and says `not compared yet` in an `[INFO]` line. Sync from `master` once the change is merged: after the first run there, the gate compares the check, and fails until GitHub requires it.
+- **One renamed required check**: for a job that keeps its ID, the audit accepts the old name on GitHub, and names both in an `[INFO]` line as a `pending required status check rename`.
+
+Any other new name fails the gate until GitHub requires it: a new job in a workflow that already runs on `master`, or a second renamed check in the same pull request. The steps by hand under [Branch ruleset](#branch-ruleset) say how to land such a change.
 
 When you add a required check to `.github/rulesets/main.json`, or change a job that
 carries one:
@@ -1451,19 +1454,26 @@ writes two things that `plan --remote` does not preview, so review them first:
   All three are empty today.
 
 The sync keeps every check it finds in `praetor-main-protection`, and each run
-prints a review setting it lowers. Three changes therefore need a step by hand
-in the ruleset settings on GitHub:
+prints a review setting it lowers.
+
+Four changes therefore need a step by hand in the ruleset settings on GitHub:
 
 - **A stricter policy**, such as `review_mode: independent`. The Standards gate
   fails the pull request while GitHub enforces less than the change declares.
   Raise the setting on GitHub first: the gate accepts a live setting that is
   stricter than the declared one. Then merge, and sync from `master`.
+- **A new required check in an existing workflow.** The Standards gate fails the
+  pull request while GitHub does not require the check. Once the check is green,
+  add its name to the ruleset, run the gate again, and merge at once. Other pull
+  requests do not report the new check, so they cannot merge until they have
+  `master` merged in.
 - **A renamed required check.** GitHub still requires the old name, which no job
   of the pull request reports any more. Once the check is green under its new
-  name, replace the old name with the new one in the ruleset. Then merge at once,
-  and sync from `master`. Until the merge, the Standards gate fails on other pull
-  requests, because they still declare the old name. After it, they need `master`
-  merged in before they report the new one.
+  name, replace the old name with the new one in the ruleset. If the pull
+  request has a second new name, the gate fails until then, so run it again. Then
+  merge at once, and sync from `master`. Until the merge, the Standards gate fails
+  on other pull requests, because they still declare the old name. After it, they
+  need `master` merged in before they report the new one.
 - **A removed required check.** Its name stays required too. Once the other
   checks of the pull request are green, remove the name from the ruleset, and
   merge at once. Until the merge, the Standards gate fails on other pull requests,
