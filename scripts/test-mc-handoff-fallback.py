@@ -17,9 +17,9 @@ configuration to uninit, compiles them against FFmpeg shims and checks four cont
   error waits for an output request and either new input or its end (ADR-0262).
 
 Only bsize 16 runs, with meta 0 except for the refusal. Not covered: the init of denoise,
-barriers, exec dependencies, descriptors, shaders, submit faults, a readback fault while held
-frames go out, an output closed by its consumer, links or grids to refuse, a ring entry whose
-surface or pts differs, the content of the side data.
+barriers, frame exec dependencies, exec discard, descriptors, shaders, submit faults, a readback
+fault while held frames go out, an output closed by its consumer, links or grids to refuse, a ring
+entry whose surface or pts differs, the content of the side data.
 
 The extracted code compiles with ``-Wall -Wextra -Werror``. ``--self-test``
 plants defects and requires the check named next to each one to reject it.
@@ -124,70 +124,111 @@ static void av_free(void *ptr) {
 
 #define av_freep(p) (av_free(*(p)), *(p) = NULL)
 
-/* libavutil/buffer.h: a pool lives until its last buffer is gone. */
-typedef void FreeCallback(void *opaque, uint8_t *data);
-typedef struct AVBuffer {
-    FreeCallback *free_cb; void *opaque; int refs; struct AVBufferPool *pool;
-} AVBuffer;
-typedef struct AVBufferRef { uint8_t *data; AVBuffer *buffer; } AVBufferRef;
-typedef AVBufferRef *AllocCallback(void *opaque, size_t size);
-typedef struct AVBufferPool {
-    size_t size; void *opaque; AllocCallback *alloc; void (*pool_free)(void *opaque); int refs;
-} AVBufferPool;
+/* libavutil/buffer.h: only the device reference uses AVBufferRef. */
+typedef struct AVBufferRef { uint8_t *data; } AVBufferRef;
 
-static AVBufferRef *new_ref(uint8_t *data, AVBuffer *buffer) {
+static AVBufferRef *av_buffer_create(uint8_t *data, size_t size,
+                                     void (*free_cb)(void *opaque, uint8_t *data),
+                                     void *opaque, int flags) {
     AVBufferRef *ref = av_mallocz(sizeof(*ref));
 
-    *ref = (AVBufferRef){data, buffer};
-    buffer->refs++;
+    ref->data = data;
     return ref;
 }
 
-#define av_buffer_ref(src) new_ref((src)->data, (src)->buffer)
-
-static AVBufferRef *av_buffer_create(uint8_t *data, size_t size, FreeCallback *free_cb,
-                                     void *opaque, int flags) {
-    AVBuffer *buffer = av_mallocz(sizeof(*buffer));
-
-    *buffer = (AVBuffer){free_cb, opaque, 0, NULL};
-    return new_ref(data, buffer);
-}
-
-static void av_buffer_pool_uninit(AVBufferPool **ref) {
-    AVBufferPool *pool = *ref;
-
-    *ref = NULL;
-    if (!pool || --pool->refs)
-        return;
-    if (pool->pool_free)
-        pool->pool_free(pool->opaque);
-    av_free(pool);
+static AVBufferRef *av_buffer_ref(const AVBufferRef *src) {
+    return av_buffer_create(src->data, 0, NULL, NULL, 0);
 }
 
 static void av_buffer_unref(AVBufferRef **ref) {
-    AVBufferRef *old = *ref;
-
-    *ref = NULL;
-    if (!old)
-        return;
-    if (!--old->buffer->refs) {
-        if (old->buffer->free_cb)
-            old->buffer->free_cb(old->buffer->opaque, old->data);
-        av_buffer_pool_uninit(&old->buffer->pool);
-        av_free(old->buffer);
-    }
-    av_free(old);
+    av_freep(ref);
 }
 
-static AVBufferPool *av_buffer_pool_init2(size_t size, void *opaque, AllocCallback *alloc,
-                                          void (*pool_free)(void *opaque)) {
-    AVBufferPool *pool;
+/* libavutil/refstruct.h: a pool lives until its last entry is gone. */
+typedef union { void *nc; const void *c; } AVRefStructOpaque;
+typedef void (*RefFreeEntry)(AVRefStructOpaque opaque, void *obj);
+typedef void (*RefFreePool)(AVRefStructOpaque opaque);
+typedef struct AVRefStructPool {
+    size_t size;
+    AVRefStructOpaque opaque;
+    RefFreeEntry free_entry;
+    RefFreePool free_pool;
+    int refs;
+} AVRefStructPool;
+typedef struct RefHeader { AVRefStructPool *pool; uint64_t refs; } RefHeader;
+static void *live_refs[2048];
+static int nb_live_refs;
+
+static RefHeader *ref_header(void *obj) {
+    for (int i = 0; i < nb_live_refs; i++)
+        if (live_refs[i] == obj)
+            return (RefHeader *)obj - 1;
+    raise(SIGSEGV);
+    return NULL;
+}
+
+static void av_refstruct_pool_uninit(AVRefStructPool **poolp) {
+    AVRefStructPool *pool = *poolp;
+
+    *poolp = NULL;
+    if (!pool || --pool->refs)
+        return;
+    if (pool->free_pool)
+        pool->free_pool(pool->opaque);
+    av_free(pool);
+}
+
+static AVRefStructPool *av_refstruct_pool_alloc_ext(
+    size_t size, unsigned flags, void *opaque,
+    int (*init_cb)(AVRefStructOpaque opaque, void *obj),
+    void (*reset_cb)(AVRefStructOpaque opaque, void *obj),
+    RefFreeEntry free_entry_cb, RefFreePool free_cb) {
+    AVRefStructPool *pool;
 
     if (opaque && step(PACK_POOL))
         return NULL;
     pool = av_mallocz(sizeof(*pool));
-    *pool = (AVBufferPool){size, opaque, alloc, pool_free, 1};
+    *pool = (AVRefStructPool){size, {.nc = opaque}, free_entry_cb, free_cb, 1};
     return pool;
+}
+
+static void *av_refstruct_pool_get(AVRefStructPool *pool) {
+    RefHeader *hdr = av_mallocz(sizeof(*hdr) + pool->size);
+    void *obj = hdr + 1;
+
+    if (nb_live_refs == 2048)
+        raise(SIGSEGV);
+    *hdr = (RefHeader){pool, 1};
+    pool->refs++;
+    live_refs[nb_live_refs++] = obj;
+    return obj;
+}
+
+static void *av_refstruct_ref(void *obj) {
+    ref_header(obj)->refs++;
+    return obj;
+}
+
+static void av_refstruct_unref(void *objp) {
+    void *obj;
+    RefHeader *hdr;
+
+    memcpy(&obj, objp, sizeof(obj));
+    if (!obj)
+        return;
+    memcpy(objp, &(void *){NULL}, sizeof(obj));
+    hdr = ref_header(obj);
+    if (--hdr->refs)
+        return;
+    for (int i = 0; i < nb_live_refs; i++)
+        if (live_refs[i] == obj) {
+            live_refs[i] = live_refs[--nb_live_refs];
+            break;
+        }
+    if (hdr->pool->free_entry)
+        hdr->pool->free_entry(hdr->pool->opaque, obj);
+    av_refstruct_pool_uninit(&hdr->pool);
+    av_free(hdr);
 }
 
 typedef struct AVFrame { uint8_t *data[8]; int64_t pts; int width, height; } AVFrame; /* frame.h */
@@ -230,8 +271,8 @@ typedef struct FFVkBuffer {
 } FFVkBuffer;
 typedef struct FFVulkanShader { int is_pack, loaded; uint32_t lg_size[3]; } FFVulkanShader;
 typedef struct FFVkExecContext {
-    int buf, nb_deps;
-    AVBufferRef *deps[32];
+    int buf, nb_deps, submitted, bound_id[10];
+    void *deps[32];
     FFVkBuffer *bound[10]; /* per binding */
 } FFVkExecContext;
 typedef struct FFVkExecPool { FFVkExecContext context; int pool_size; } FFVkExecPool;
@@ -259,66 +300,100 @@ static void ff_vk_shader_free(FFVulkanContext *s, FFVulkanShader *shd) {
 /* Only the grids are freed here, through the allocator that mc made for them. */
 static void ff_vk_free_buf(FFVulkanContext *s, FFVkBuffer *buf) {
     check("grid freed with its device", s->device_ref && s->device == &graph_device, 1);
-    live_objects--;
+    live_objects -= buf->buf != 0;
 }
 
-static void host_free(void *opaque, uint8_t *data) {
-    av_free(((FFVkBuffer *)data)->mapped_mem);
-    av_free(data);
-}
-
-static AVBufferRef *host_alloc(void *opaque, size_t size) {
-    return av_buffer_create(av_mallocz(size), size, host_free, opaque, 0);
+static void host_free(AVRefStructOpaque opaque, void *obj) {
+    av_free(((FFVkBuffer *)obj)->mapped_mem);
 }
 
 #define ff_vk_get_pooled_buffer pooled_buffer
-static int pooled_buffer(FFVulkanContext *ctx, AVBufferPool **pool, AVBufferRef **buf, int usage,
-                         void *next, size_t size, int memory) {
+static int pooled_buffer(FFVulkanContext *ctx, AVRefStructPool **pool, FFVkBuffer **buf,
+                         VkBufferUsageFlags usage, void *next, size_t size,
+                         VkMemoryPropertyFlagBits memory) {
     static int handles;
-    FFVkBuffer *vkbuf;
 
-    if (ctx->device && (grid_fail_at < 0 || (grid_fail_at && !--grid_fail_at)))
-        return AVERROR(ENOMEM);
-    live_objects += ctx->device != NULL; /* the VkBuffer of a grid */
     check("grid allocator set up", !ctx->device || (ctx->vkfn.CmdDispatch && ctx->hwctx && ctx->mprops), 1);
     if (!*pool)
-        *pool = av_buffer_pool_init2(sizeof(FFVkBuffer), NULL, host_alloc, NULL);
-    *buf = (*pool)->alloc((*pool)->opaque, (*pool)->size);
-    (*buf)->buffer->pool = *pool;
-    (*pool)->refs++;
-    vkbuf = (FFVkBuffer *)(*buf)->data;
-    *vkbuf = (FFVkBuffer){.buf = ++handles, .size = size};
+        *pool = av_refstruct_pool_alloc_ext(sizeof(FFVkBuffer), 0, NULL, NULL, NULL, host_free,
+                                            NULL);
+    *buf = av_refstruct_pool_get(*pool);
+    if (ctx->device && (grid_fail_at < 0 || (grid_fail_at && !--grid_fail_at))) {
+        av_refstruct_unref(buf);
+        return AVERROR(ENOMEM);
+    }
+    live_objects += ctx->device != NULL; /* the VkBuffer of a grid */
+    **buf = (FFVkBuffer){.buf = ++handles, .size = size};
     if (!ctx->device)
-        vkbuf->mapped_mem = av_mallocz(size);
+        (*buf)->mapped_mem = av_mallocz(size);
     return 0;
 }
 
-static int exec_drop(const FFVulkanContext *s, FFVkExecContext *e) {
-    while (e->nb_deps)
-        av_buffer_unref(&e->deps[--e->nb_deps]);
+static int exec_discard(const FFVulkanContext *s, FFVkExecContext *e) {
+    for (int i = 0; i < e->nb_deps; i++)
+        av_refstruct_unref(&e->deps[i]);
+    e->nb_deps = 0;
+    memset(e->bound, 0, sizeof(e->bound));
+    memset(e->bound_id, 0, sizeof(e->bound_id));
+    e->submitted = 0;
     return 0;
 }
 
-static int exec_add_deps(FFVkExecContext *e, AVBufferRef **deps, int count, int ref) {
-    for (int i = 0; i < count; i++)
-        if (deps[i]) /* as FFmpeg does */
-            e->deps[e->nb_deps++] = ref ? av_buffer_ref(deps[i]) : deps[i];
+static int exec_finish(const FFVulkanContext *s, FFVkExecContext *e) {
+    for (int i = 0; e->submitted && i < 10; i++)
+        if (e->bound[i] && (ref_header(e->bound[i]), e->bound[i]->buf != e->bound_id[i]))
+            raise(SIGSEGV);
+    return exec_discard(s, e);
+}
+
+static int exec_has_dep(const FFVkExecContext *e, const void *dep) {
+    for (int i = 0; i < e->nb_deps; i++)
+        if (e->deps[i] == dep)
+            return 1;
+    return 0;
+}
+
+static void exec_add_dep(FFVkExecContext *e, void *dep) { /* no NULL, no duplicate check */
+    if (e->nb_deps == 32)
+        raise(SIGSEGV);
+    e->deps[e->nb_deps++] = av_refstruct_ref(dep);
+}
+
+static void exec_move_dep(FFVkExecContext *e, void *depp) {
+    void *dep;
+
+    memcpy(&dep, depp, sizeof(dep));
+    if (exec_has_dep(e, dep)) {
+        av_refstruct_unref(depp);
+        return;
+    }
+    (void)ref_header(dep);
+    if (e->nb_deps == 32)
+        raise(SIGSEGV);
+    memcpy(depp, &(void *){NULL}, sizeof(dep));
+    e->deps[e->nb_deps++] = dep;
+}
+
+static int bind_buffer(FFVkExecContext *e, int binding, FFVkBuffer *buf) {
+    e->bound[binding] = buf;
+    e->bound_id[binding] = buf ? buf->buf : 0;
     return 0;
 }
 
 static struct { FFVkExecContext *exec; FFVulkanShader *shd; uint32_t push[3]; } recording;
 #define ff_vk_exec_get(s, pool) (&(pool)->context)
-#define ff_vk_exec_start(s, e) exec_drop(s, e)
-#define ff_vk_exec_submit(s, e) 0
-#define ff_vk_exec_wait(s, e) exec_drop(s, e)
-#define ff_vk_exec_discard_deps(s, e) exec_drop(s, e)
-#define ff_vk_exec_pool_free(s, pool) exec_drop(s, &(pool)->context)
-#define ff_vk_exec_add_dep_buf(s, e, deps, count, ref) exec_add_deps(e, deps, count, ref)
+#define ff_vk_exec_start(s, e) exec_finish(s, e)
+#define ff_vk_exec_submit(s, e) ((void)(s), (e)->submitted = 1, 0)
+#define ff_vk_exec_wait(s, e) exec_finish(s, e)
+#define ff_vk_exec_discard(s, e) exec_discard(s, e)
+#define ff_vk_exec_pool_free(s, pool) exec_finish(s, &(pool)->context)
+#define ff_vk_exec_add_dep_refstruct(s, e, dep) ((void)(s), exec_add_dep(e, dep))
+#define ff_vk_exec_move_dep_refstruct(s, e, depp) ((void)(s), exec_move_dep(e, depp))
 #define ff_vk_exec_bind_shader(s, e, shader) (recording.exec = (e), recording.shd = (shader))
 #define ff_vk_shader_update_push_const(s, e, shd, stage, offset, size, src) \
     memcpy(recording.push, src, FFMIN(size, sizeof(recording.push)))
 #define ff_vk_shader_update_desc_buffer(s, e, shd, set, binding, elem, buf, ...) \
-    ((void)(s), (e)->bound[binding] = (buf), 0)
+    ((void)(s), bind_buffer(e, binding, buf))
 #define ff_vk_shader_update_img_array(...) (void)0
 
 /* The GPU: only the pack pass has an effect, it fills the grids at 3 and 4. */
@@ -570,7 +645,7 @@ static void test_stranded_entry(void) {
     check("mc status", produce(0, 1), 0);
     check("mc status", produce(1, 1), 0);
     check("take", pel_mc_take(&g.mc.handoff, queue[1], 1, &entry), 1);
-    check("taken grids", ((FFVkBuffer *)entry.mv->data)->frame, 1);
+    check("taken grids", entry.mv->frame, 1);
     check("entries kept", g.mc.handoff.count, 0);
     check("discarded grids freed", g.mc.handoff.entries[0].mv == NULL, 1);
     pel_mc_entry_release(&entry);
@@ -671,15 +746,24 @@ grid holds every block | bytes = (size_t)nblocks * sizeof(uint32_t); ==> bytes =
 pack pool fails: crash | s->handoff.registered = 0; ==>
 pack load fails: pack shaders loaded | ff_vk_shader_free(vkctx, &s->shd_pack);\n    memset ==> (void)vkctx;\n    memset
 pack load fails: handoff pool kept | pel_mc_handoff_uninit(&s->handoff);\n    s->handoff ==> s->handoff
-allocations left | pel_mc_handoff_uninit(&s->handoff);\n    av_buffer_pool_uninit ==> av_buffer_pool_uninit
+allocations left | pel_mc_handoff_uninit(&s->handoff);\n    av_refstruct_pool_uninit ==> av_refstruct_pool_uninit
 confidence grid fails: crash | pel_mc_entry_release(entry);\n    if (!s->warned ==> if (!s->warned
 every grid fails: warnings | s->warned_pack_alloc = 1; ==>
 full ring drops the oldest: allocations left | pel_mc_entry_release(&h->entries[slot]); ==>
-crash | pel_mc_buffer_free, opaque, 0) ==> pel_mc_buffer_free, NULL, 0)
+crash | sizeof(FFVkBuffer), 0, allocator, ==> sizeof(FFVkBuffer), 0, NULL,
 stranded entry: allocations left | i < PEL_MC_HANDOFF_DEPTH; i++ ==> i < h->count; i++
 stranded entry: discarded grids freed | pel_mc_entry_release(entry);\n    }\n ==> }\n
 pack load fails: pack shaders left | memset(&s->shd_pack, 0, sizeof(s->shd_pack)); ==>
-allocations left | ff_vk_free_buf(opaque, (FFVkBuffer *)data); ==> (void)opaque;
+allocations left | ff_vk_free_buf(opaque.nc, obj); ==> (void)opaque;
+allocations left | pel_mc_allocator_free(opaque.nc); ==> (void)opaque;
+allocations left | ff_vk_exec_move_dep_refstruct(vkctx, exec, mvbuf); ==> ff_vk_exec_add_dep_refstruct(vkctx, exec, *mvbuf);
+allocations left | ff_vk_exec_move_dep_refstruct(vkctx, exec, confbuf); ==> ff_vk_exec_add_dep_refstruct(vkctx, exec, *confbuf);
+allocations left | ff_vk_exec_move_dep_refstruct(vkctx, exec, buf); ==> ff_vk_exec_add_dep_refstruct(vkctx, exec, *buf);
+crash | ff_vk_exec_move_dep_refstruct(vkctx, exec, mvbuf); ==> ff_vk_exec_move_dep_refstruct(vkctx, exec, mvbuf);\n    av_refstruct_unref(&mvbuf_vk);
+crash | ff_vk_exec_move_dep_refstruct(vkctx, exec, buf); ==> *buf_out = *buf;\n    ff_vk_exec_move_dep_refstruct(vkctx, exec, buf);
+crash | ff_vk_exec_add_dep_refstruct(&s->vkctx, exec, deps[i]); ==> ff_vk_exec_move_dep_refstruct(&s->vkctx, exec, &deps[i]);
+crash | mc_add_exec_deps(s, exec, fb); ==>
+stranded entry: crash | fb->entry.mv ? 7 : 5 ==> 5
 grid allocator set up | allocator->vkfn = src->vkfn; ==>
 grid freed with its device | h->allocator = allocator; ==> h->allocator = allocator;\n    av_buffer_unref(&allocator->device_ref);
 allocations left | av_buffer_unref(&allocator->device_ref);\n    av_free(allocator); ==> av_buffer_unref(&allocator->device_ref);

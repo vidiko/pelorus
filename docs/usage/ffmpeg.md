@@ -18,7 +18,7 @@ own boundary:
 | Vulkan Video (`*_vulkan`) | none: same frames context | none | [Full zero-copy](#full-zero-copy-vulkan-decode--filters--vulkan-hw-encode) |
 | NVENC | derive Vulkan from CUDA device (`vulkan=vk@cu`), `hwupload` to CUDA | VRAM to VRAM copy | [NVENC](#nvenc-nvdec--vulkan-filters--nvenc) |
 | VAAPI, QSV (Linux, Intel) | `tiling=drm` on the last writing filter, then `hwmap` | none (map) | [VAAPI and QSV](#zero-copy-into-vaapi-and-qsv-encoders-linux) |
-| AMF | none exists in FFmpeg n9.0.2 | not available | [AMF](#amf-and-windows) |
+| AMF | none exists in FFmpeg n9.1 | not available | [AMF](#amf-and-windows) |
 | libaom, SVT-AV1, x265 | `hwdownload` | host round trip, inherent | [Software encoders](#software-encoders-hwdownload-is-inherent) |
 
 ## Hardware status of the recipes
@@ -72,7 +72,7 @@ the `xe` kernel driver with iHD.
 
 ## NVENC: NVDEC → Vulkan filters → NVENC
 
-FFmpeg `n9.0.2` has no Vulkan-to-NVENC map. The two hops between CUDA and
+FFmpeg `n9.1` has no Vulkan-to-NVENC map. The two hops between CUDA and
 Vulkan are `hwupload` calls that copy within VRAM; no frame reaches system
 memory in the NVDEC variant; the software-decode variant uploads the decoded
 frames from system memory once (inherent to a software decoder) and downloads
@@ -321,7 +321,7 @@ buffer's reference frame ([ADR-0260](../adr/0260-mc-gpu-predictors.md)). The
 zero-copy audit tracks a pool-size check for these frames as gap G8
 ([research 0172](../research/0172-zero-copy-audit.md)).
 
-In FFmpeg `n9.0.2`, `decode.c` adds `-extra_hw_frames` only when the hardware
+In FFmpeg `n9.1`, `decode.c` adds `-extra_hw_frames` only when the hardware
 decoder sets a nonzero `initial_pool_size`. Vulkan's `ff_vk_frame_params` in
 `vulkan_decode.c` leaves it unset, and the pool in `hwcontext_vulkan.c` grows
 on demand. With current libva (`CONFIG_VAAPI_1`), `vaapi_decode.c` sets it to
@@ -370,8 +370,8 @@ An earlier Vulkan decode run with `-extra_hw_frames 4` on an RTX 4090 completed
 
 ## AMF and Windows
 
-FFmpeg `n9.0.2` has no Vulkan-to-AMF and no Vulkan-to-D3D11 path, and AMF takes
-software, D3D11 or DXVA2 frames only ([research 0172](../research/0172-zero-copy-audit.md),
+FFmpeg `n9.1` has no Vulkan-to-AMF and no Vulkan-to-D3D11 path, and AMF takes
+software, D3D11, DXVA2 or AMF surface frames only ([research 0172](../research/0172-zero-copy-audit.md),
 hop matrix rows D and G). A Windows or AMF recipe therefore cannot avoid a host
 copy today, and none is given. Not run on hardware: the test host is Linux
 without an AMF runtime.
@@ -508,7 +508,7 @@ The map holds signed bytes, so an AV1 delta saturates at
 that range.
 
 For QSV, use `-q:v N` (or otherwise set `AV_CODEC_FLAG_QSCALE`) to select CQP.
-`-global_quality N` alone selects ICQ in FFmpeg n9.0.2 and therefore cannot use
+`-global_quality N` alone selects ICQ in FFmpeg n9.1 and therefore cannot use
 the dense MBQP path. The patch does not add `-pelorus_roi` to `av1_qsv`.
 
 QSV selects the dense path only for progressive HEVC+CQP when the runtime API is
