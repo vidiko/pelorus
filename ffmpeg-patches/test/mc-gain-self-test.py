@@ -139,7 +139,7 @@ def invalid_mutations() -> tuple[tuple[str, Callable, str], ...]:
         ("duplicate", lambda b: b["devices"].append(d(b)), "duplicate device"),
         ("duplicate-id-case", duplicate_ids, "duplicate device"),
         ("equal-workload-bsize", lambda b: w(b).update(reduction_bsize=32), bounds),
-        ("date-nonpadded", lambda b: d(b).update(measured="2026-1-12"), ""),
+        ("date-nonpadded", lambda b: d(b).update(measured="2026-1-12"), date_error),
         ("date-basic", lambda b: d(b).update(measured="20260112"), date_error),
     )
 
@@ -285,6 +285,9 @@ def parsing_cases(runner: ModuleType, entry: dict) -> list[tuple]:
     )
     call = partial(runner.bench_time, missing, "sub", device)
     cases.append(("bench-missing", call, 1, "sub: failed or missing bench line"))
+    failed = good._replace(returncode=1)
+    call = partial(runner.bench_time, failed, "sub", device)
+    cases.append(("bench-failed-valid", call, 1, "sub: failed or missing bench line"))
     zero = runner.RunResult(0, line + "\nbench: utime=0s stime=0s rtime=0.000s", "")
     call = partial(runner.bench_time, zero, "tree", device)
     cases.append(("non-positive", call, 1, "tree: invalid bench time"))
@@ -292,9 +295,9 @@ def parsing_cases(runner: ModuleType, entry: dict) -> list[tuple]:
 
 
 def ratio_case(runner: ModuleType, unity: bool = False) -> tuple[int, str]:
-    """Pin the median of per-round ratios and its standard error."""
+    """Pin the median of per-round ratios, here unlike the ratio of medians."""
     tree = [2.0, 4.0, 8.0, 16.0, 32.0]
-    factors = [1.0, 1.0, 1.0, 1.0, 1.0] if unity else [0.25, 0.5, 0.5, 0.75, 3.0]
+    factors = [1.0, 1.0, 1.0, 1.0, 1.0] if unity else [3.0, 0.25, 0.75, 0.5, 0.5]
     samples = paired([t * f for t, f in zip(tree, factors)], tree)
     median, se = runner.paired_ratio(samples)
     expected = 0.0 if unity else 1.2533 * 1.4826 * 0.25 / math.sqrt(5)
@@ -447,7 +450,7 @@ def self_test(runner: ModuleType) -> int:
         review = importlib.import_module("mc-gain-self-test-review")
         cases += review.review_cases(runner, record, folder)
         passed = [run_case(*case) for case in cases]
-        assert len(passed) == 139, f"unexpected case count: {len(passed)}"
+        assert len(passed) == 140, f"unexpected case count: {len(passed)}"
         print(f"{sum(passed)}/{len(passed)} cases passed")
         return 0 if all(passed) else 1
 

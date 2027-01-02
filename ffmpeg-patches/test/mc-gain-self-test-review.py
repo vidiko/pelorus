@@ -401,14 +401,15 @@ def paired_order_case(
 
 
 def paired_load_case(
-    runner: ModuleType, record: dict, folder: Path, ratio: float, sub: float
+    runner: ModuleType, record: dict, folder: Path, sub: float, verdict: tuple[int, str]
 ) -> tuple[int, str]:
-    """Require a load factor common to each round to leave the output unchanged."""
-    spec = {"ratio": ratio, "sub": [sub]}
+    """Require the named verdict, unchanged by a load common to each round."""
+    spec = {"sub": [sub]}
     quiet = main_run(runner, record, folder, spec)[:2]
     spec["load"] = [1, 3, 1.7, 2.5, 1.2, 4]
     loaded = main_run(runner, record, folder, spec)[:2]
-    return expect(quiet == loaded, f"load leaves verdict: {quiet} {loaded}")
+    good = (quiet[0], quiet[1][:4]) == verdict and quiet == loaded
+    return expect(good, f"load leaves verdict: {quiet} {loaded}")
 
 
 def paired_emit_case(runner: ModuleType, record: dict, folder: Path) -> tuple[int, str]:
@@ -473,9 +474,11 @@ def paired_cases(runner: ModuleType, record: dict, folder: Path) -> list[tuple]:
         cases.append(("paired-" + name, call, 0, "rc="))
     call = partial(paired_order_case, runner, record, folder)
     cases.append(("paired-order", call, 0, "order alternates"))
-    for name, sub in (("pass", 0.641), ("fail", 1.0)):
-        call = partial(paired_load_case, runner, record, folder, 0.641, sub)
-        cases.append(("paired-load-" + name, call, 0, "load leaves verdict"))
+    for sub, verdict in ((0.641, (0, "PASS")), (1.0, (1, "FAIL"))):
+        call = partial(paired_load_case, runner, record, folder, sub, verdict)
+        cases.append(
+            ("paired-load-" + verdict[1].lower(), call, 0, "load leaves verdict")
+        )
     call = partial(paired_emit_case, runner, record, folder)
     cases.append(("paired-record-emit", call, 0, "emit"))
     return cases

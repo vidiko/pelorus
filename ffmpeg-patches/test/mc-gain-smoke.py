@@ -350,7 +350,7 @@ def refuse_same_build(binary: Path, tree: Path) -> None:
         )
 
 
-def measurement_arms(binary: Path, tree: Path) -> tuple:
+def measurement_arms(binary: Path, tree: Path | None) -> tuple:
     """Label the two builds for check and record modes."""
     return (("sub", binary), ("tree", tree))
 

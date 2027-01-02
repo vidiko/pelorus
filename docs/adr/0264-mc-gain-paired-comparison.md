@@ -32,9 +32,9 @@ The replay builds the barrier-tree variant next to the shipped one and times bot
 
 ### Measurements
 
-Taken on 2026-12-23 at a host load of mostly 21 to 33, with 48 rounds per device and two runs of each binary per round (96 pairs). FFmpeg was the `n9.1` build of the stack.
+Taken on 2026-12-23 at a host load of mostly 21 to 33, with 48 rounds per device and two runs of each binary per round (96 pairs). FFmpeg was a local build of the stack on FFmpeg `n9.1`, not on the pinned `n9.0.2`. The resampling below uses the rounded limits.
 
-| Device | Median ratio | Range of single pairs | Tree against tree | Limit |
+| Device | Median ratio | Range of single pairs | Tree against tree | Limit, rounded to 0.01 |
 | --- | --- | --- | --- | --- |
 | NVIDIA GeForce RTX 4090 | 0.641 | 0.557 to 0.869 | 0.882 to 1.134 | 0.82 |
 | AMD Ryzen 9 9950X3D iGPU (RADV) | 0.883 | 0.841 to 0.935 | 0.955 to 1.047 | 0.94 |
