@@ -192,8 +192,12 @@ def check_paths(
     check_stale_allowlist: bool = True,
     routing_files: set[str] | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Check files against forbidden literals and validate allowlist entries."""
+    """Check files against forbidden literals and validate allowlist entries.
+
+    `routing_files` replaces the default routing set; naming it also requires each file to exist.
+    """
     violations: list[str] = []
+    routes = ROUTING_FILES if routing_files is None else routing_files
 
     for path in paths:
         try:
@@ -201,7 +205,7 @@ def check_paths(
         except ValueError:
             rel = path.as_posix()
 
-        if rel in ROUTING_FILES:
+        if rel in routes:
             violations.extend(check_routing(path, rel))
         if rel.startswith("docs/") or rel.endswith(".md"):
             continue
@@ -217,6 +221,24 @@ def check_paths(
     )
     return violations, stale_errors
 
+
+def check_tracked(
+    files: list[pathlib.Path], repo_root: pathlib.Path, allowlist: dict[str, str]
+) -> tuple[list[str], list[str]]:
+    """Run the default check: every tracked file, each allow-list entry, each routing file."""
+    return check_paths(files, repo_root, allowlist, routing_files=ROUTING_FILES)
+
+
+# Written out, not derived from ROUTING_FILES, so that dropping an entry there fails the self-test.
+_EXPECTED_ROUTES = (
+    ".agents/agents/ffmpeg-patch-reviewer.md",
+    ".claude/skills/ffmpeg-build-patches/SKILL.md",
+    ".github/ISSUE_TEMPLATE/config.yml",
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "ffmpeg-patches/AGENTS.md",
+    "ffmpeg-patches/README.md",
+)
 
 # (label, files {path: text}, allow-list, check stale entries, expected finding(s) or None)
 _SELF_CASES: tuple[
@@ -294,7 +316,10 @@ _SELF_CASES: tuple[
     (
         "current routes and unrelated names",
         {
-            "AGENTS.md": "vidiko/vmafx vidiko/pelorus vidiko/ffmpeg-patches vmafx/pelorus-dev",
+            "AGENTS.md": (
+                "vidiko/vmafx vidiko/pelorus vidiko/ffmpeg-patches vmafx/pelorus-dev "
+                "not-vmafx/pelorus myvmafx/pelorus"
+            ),
             ".github/ISSUE_TEMPLATE/config.yml": "url: https://github.com/vidiko/pelorus",
         },
         {".github/ISSUE_TEMPLATE/config.yml": "upstream links"},
@@ -429,6 +454,36 @@ def _run_case(
     return None
 
 
+def _run_default_check(tmp_dir: pathlib.Path) -> str | None:
+    """Prove the default check reads every routing file and misses none that is absent."""
+    root = tmp_dir / "default-check"
+    _, missing = check_tracked([], root, {})
+    expected = [
+        f"stale routing entry: '{rel}' does not exist on disk"
+        for rel in _EXPECTED_ROUTES
+    ]
+    if missing != expected:
+        return f"missing routing files: expected {expected}, got {missing}"
+    for rel in _EXPECTED_ROUTES:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("https://example.invalid/VMAFx/vmafx\n", encoding="utf-8")
+    violations, stale = check_tracked(
+        [root / rel for rel in _EXPECTED_ROUTES], root, {}
+    )
+    expected = [
+        f"{rel}:1: obsolete repository owner in VMAFx/vmafx" for rel in _EXPECTED_ROUTES
+    ]
+    if violations != expected or stale:
+        return f"old links: expected {expected}, got {violations + stale}"
+    note = root / "notes.md"
+    note.write_text("VMAFx/vmafx\n", encoding="utf-8")
+    violations, _ = check_paths([note], root, {}, False, {"notes.md"})
+    if violations != ["notes.md:1: obsolete repository owner in VMAFx/vmafx"]:
+        return f"named routing set: got {violations}"
+    return None
+
+
 def run_self_test() -> int:
     """Run the planted cases: violations, allow-list, stale entry, docs, bare workflow name."""
     with tempfile.TemporaryDirectory() as tmp_dir_str:
@@ -438,20 +493,9 @@ def run_self_test() -> int:
             if failure:
                 print(f"self-test FAIL: {failure}", file=sys.stderr)
                 return 1
-        _, missing_routing = check_paths(
-            [],
-            tmp_path / "missing-routing",
-            {},
-            check_stale_allowlist=True,
-            routing_files={"CONTRIBUTING.md"},
-        )
-        if missing_routing != [
-            "stale routing entry: 'CONTRIBUTING.md' does not exist on disk"
-        ]:
-            print(
-                f"self-test FAIL: missing routing entry got {missing_routing}",
-                file=sys.stderr,
-            )
+        failure = _run_default_check(tmp_path)
+        if failure:
+            print(f"self-test FAIL: {failure}", file=sys.stderr)
             return 1
     print("check-repo-name-literals self-test: ok")
     return 0
@@ -480,8 +524,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.paths:
         files = [p.resolve() for p in args.paths]
-        check_stale = False
-        routing_to_verify: set[str] | None = None
+        violations, stale_errors = check_paths(
+            files, repo_root, ALLOWLIST, check_stale_allowlist=False
+        )
     else:
         git = shutil.which("git")
         if git is None or not pathlib.Path(git).is_file():
@@ -495,16 +540,7 @@ def main(argv: list[str] | None = None) -> int:
         except GitListError as exc:
             print(f"check-repo-name-literals: {exc}", file=sys.stderr)
             return 2
-        check_stale = True
-        routing_to_verify = ROUTING_FILES
-
-    violations, stale_errors = check_paths(
-        files,
-        repo_root,
-        ALLOWLIST,
-        check_stale_allowlist=check_stale,
-        routing_files=routing_to_verify,
-    )
+        violations, stale_errors = check_tracked(files, repo_root, ALLOWLIST)
 
     if violations or stale_errors:
         for err in violations:
