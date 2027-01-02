@@ -253,13 +253,18 @@ def chain(bsize: int) -> str:
 
 def bench_time(result: RunResult, arm: str, device: Device) -> float:
     """Refuse failed arms, device changes, and missing benchmark wall times."""
+    if result.returncode:
+        raise ValueError(
+            f"{arm}: run failed with exit code {result.returncode}: "
+            f"{result.stdout[-400:]}"
+        )
     if parse_device(result.stdout) != device:
         raise ValueError(f"{arm}: device mismatch: {result.stdout[-400:]}")
     match = re.search(
         "bench: utime=[\\d.]+s stime=[\\d.]+s rtime=([\\d.]+)s", result.stdout
     )
-    if result.returncode or match is None:
-        raise ValueError(f"{arm}: failed or missing bench line: {result.stdout[-400:]}")
+    if match is None:
+        raise ValueError(f"{arm}: missing bench line: {result.stdout[-400:]}")
     value = float(match[1])
     if not (math.isfinite(value) and value > 0):
         raise ValueError(f"{arm}: invalid bench time: {result.stdout[-400:]}")
@@ -345,7 +350,7 @@ def refuse_same_build(binary: Path, tree: Path) -> None:
     """Refuse a tree binary that is the shipped binary under either test."""
     if os.path.samefile(binary, tree) or filecmp.cmp(binary, tree, shallow=False):
         raise ValueError(
-            f"error: TREE_FFMPEG_BIN is the same build as FFMPEG_BIN: {tree}; "
+            f"error: the tree FFmpeg is the same build as FFMPEG_BIN: {tree}; "
             "a build compared with itself proves nothing"
         )
 
@@ -552,6 +557,10 @@ def main() -> int:
         parser.error("--runs must be in 5..50")
     if args.make_record and not args.tree_ffmpeg:
         parser.error("--make-record requires --tree-ffmpeg")
+    if args.tree_ffmpeg is not None and not args.make_record:
+        parser.error(
+            "--tree-ffmpeg requires --make-record; a check reads TREE_FFMPEG_BIN"
+        )
     try:
         if args.tree_shader:
             tree_shader(*args.tree_shader)

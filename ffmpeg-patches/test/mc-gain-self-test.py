@@ -138,7 +138,7 @@ def invalid_mutations() -> tuple[tuple[str, Callable, str], ...]:
         ("no-issue", lambda b: b["unguarded"][0].update(reason="slower"), issue_error),
         ("duplicate", lambda b: b["devices"].append(d(b)), "duplicate device"),
         ("duplicate-id-case", duplicate_ids, "duplicate device"),
-        ("equal-workload-bsize", lambda b: w(b).update(reduction_bsize=32), bounds),
+        ("bsize-32", lambda b: w(b).update(reduction_bsize=32), bounds),
         ("date-nonpadded", lambda b: d(b).update(measured="2026-1-12"), date_error),
         ("date-basic", lambda b: d(b).update(measured="20260112"), date_error),
     )
@@ -179,6 +179,7 @@ def cli_cases(runner: ModuleType) -> list[tuple]:
         ("cli-runs-5", ["--runs", "5"], 77, skipped),
         ("cli-runs-50", ["--runs", "50"], 77, skipped),
         ("cli-record-no-tree", ["--make-record"], 2, "requires --tree-ffmpeg"),
+        ("cli-tree-no-record", ["--tree-ffmpeg", "x"], 2, "requires --make-record"),
     ):
         result = runner.run_ffmpeg(
             [sys.executable, "-I", str(path), *argv],
@@ -284,10 +285,13 @@ def parsing_cases(runner: ModuleType, entry: dict) -> list[tuple]:
         ("bench-ok", partial(runner.bench_time, good, "sub", device), 0, "3.5")
     )
     call = partial(runner.bench_time, missing, "sub", device)
-    cases.append(("bench-missing", call, 1, "sub: failed or missing bench line"))
+    cases.append(("bench-missing", call, 1, "sub: missing bench line"))
     failed = good._replace(returncode=1)
     call = partial(runner.bench_time, failed, "sub", device)
-    cases.append(("bench-failed-valid", call, 1, "sub: failed or missing bench line"))
+    cases.append(("bench-failed-valid", call, 1, "sub: run failed with exit code 1"))
+    timed_out = runner.RunResult(124, "timed out after 120 s", "")
+    call = partial(runner.bench_time, timed_out, "sub", device)
+    cases.append(("bench-timeout", call, 1, "sub: run failed with exit code 124"))
     zero = runner.RunResult(0, line + "\nbench: utime=0s stime=0s rtime=0.000s", "")
     call = partial(runner.bench_time, zero, "tree", device)
     cases.append(("non-positive", call, 1, "tree: invalid bench time"))
@@ -450,7 +454,7 @@ def self_test(runner: ModuleType) -> int:
         review = importlib.import_module("mc-gain-self-test-review")
         cases += review.review_cases(runner, record, folder)
         passed = [run_case(*case) for case in cases]
-        assert len(passed) == 140, f"unexpected case count: {len(passed)}"
+        assert len(passed) == 142, f"unexpected case count: {len(passed)}"
         print(f"{sum(passed)}/{len(passed)} cases passed")
         return 0 if all(passed) else 1
 

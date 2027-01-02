@@ -532,7 +532,7 @@ def budget_case(runner: ModuleType, record: dict, mode: str) -> tuple[int, str]:
     expected = prefix + "device 0 canned 0xabcd arm tree"
     timeouts = [] if remaining <= 0 else [min(runner.RUN_TIMEOUT_S, remaining)]
     if mode == "unclamped-timeout":
-        expected = f"tree: failed or missing bench line: {output}"
+        expected = f"tree: run failed with exit code 124: {output}"
     return expect(
         message == expected and calls == timeouts,
         f"{mode}: {message!r}, timeouts={calls}",

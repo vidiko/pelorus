@@ -667,7 +667,8 @@ if [[ "$mc_gain_no_driver_status" != 77 ]] ||
     echo "ERROR: driverless Vulkan emulation failed; rerun" \
         "VK_DRIVER_FILES='$LOG_DIR/absent-vulkan-driver.json'" \
         "VK_ICD_FILENAMES='$LOG_DIR/absent-vulkan-driver.json'" \
-        "FFMPEG_BIN='$FFMPEG_EXE' '$HERE/mc-gain-smoke.py'" >&2
+        "FFMPEG_BIN='$FFMPEG_EXE' TREE_FFMPEG_BIN=''" \
+        "'$HERE/mc-gain-smoke.py'" >&2
     exit 1
 fi
 
