@@ -364,15 +364,18 @@ shipped one and one whose `pelorus_mc` shader reduces through the barrier tree
 second binary itself, then links the shipped one again and requires it to be
 byte-identical. To run the check by hand, set `FFMPEG_BIN` to the shipped binary
 and `TREE_FFMPEG_BIN` to the tree binary. Generate the tree shader with
-`ffmpeg-patches/test/mc-gain-smoke.py --tree-shader IN OUT`, put it in place of
-`libavfilter/vulkan/pelorus_mc.comp.glsl` in a patched FFmpeg tree and run
-`make ffmpeg` there. On a host with a recorded device, an unset
+`ffmpeg-patches/test/mc-gain-smoke.py --tree-shader IN OUT`. Copy the shipped
+`ffmpeg` out of the patched FFmpeg tree first, because the next step overwrites
+it. Then put the generated shader in place of
+`libavfilter/vulkan/pelorus_mc.comp.glsl` in that tree and run `make ffmpeg`
+there. On a host with a recorded device, an unset
 `TREE_FFMPEG_BIN` exits 77 with its own reason, which the
 `no guarded device` allowance does not cover. Two identical files are an error.
 
 A driver that differs from the record prints a note, and the check still
-measures. Re-record with `--make-record --tree-ffmpeg BIN` after a workload
-change or a deliberate change of the reduction's speed. Replace matching device
+measures. Run a shader change against the existing record first. If it fails,
+the gain is lost: fix the shader, and never re-record to make a slowdown pass.
+Re-record with `--make-record --tree-ffmpeg BIN` after a workload change. Replace matching device
 entries with the emitted lines; after a workload change, replace the whole
 `devices` list, because every entry carries its `workload_sha256`. The command
 validates each emitted line and fails if none are emitted. The Meson `mc-gain`

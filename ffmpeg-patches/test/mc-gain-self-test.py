@@ -75,7 +75,7 @@ def canned_cases(runner: ModuleType, record: dict) -> list[tuple]:
     entry = dict(record["devices"][0], ratio=0.5)
     decisions = (
         ("pass", 0.5, 0, "PASS"),
-        ("fail", 1.0, 1, "block_sad lost at least half"),
+        ("fail", 1.0, 1, "block_sad lost more than half"),
         ("boundary", 0.75, 0, "PASS"),
         ("boundary-epsilon", 0.75 + 1e-9, 1, "FAIL"),
         ("stale-range-pass", 0.01, 0, "PASS"),
@@ -138,8 +138,8 @@ def invalid_mutations() -> tuple[tuple[str, Callable, str], ...]:
         ("no-issue", lambda b: b["unguarded"][0].update(reason="slower"), issue_error),
         ("duplicate", lambda b: b["devices"].append(d(b)), "duplicate device"),
         ("duplicate-id-case", duplicate_ids, "duplicate device"),
-        ("equal-workload-bsize", lambda b: w(b).update(reduction_bsize=32), bounds),
-        ("date-nonpadded", lambda b: d(b).update(measured="2026-1-12"), ""),
+        ("bsize-32", lambda b: w(b).update(reduction_bsize=32), bounds),
+        ("date-nonpadded", lambda b: d(b).update(measured="2026-1-12"), date_error),
         ("date-basic", lambda b: d(b).update(measured="20260112"), date_error),
     )
 
@@ -179,6 +179,7 @@ def cli_cases(runner: ModuleType) -> list[tuple]:
         ("cli-runs-5", ["--runs", "5"], 77, skipped),
         ("cli-runs-50", ["--runs", "50"], 77, skipped),
         ("cli-record-no-tree", ["--make-record"], 2, "requires --tree-ffmpeg"),
+        ("cli-tree-no-record", ["--tree-ffmpeg", "x"], 2, "requires --make-record"),
     ):
         result = runner.run_ffmpeg(
             [sys.executable, "-I", str(path), *argv],
@@ -284,7 +285,13 @@ def parsing_cases(runner: ModuleType, entry: dict) -> list[tuple]:
         ("bench-ok", partial(runner.bench_time, good, "sub", device), 0, "3.5")
     )
     call = partial(runner.bench_time, missing, "sub", device)
-    cases.append(("bench-missing", call, 1, "sub: failed or missing bench line"))
+    cases.append(("bench-missing", call, 1, "sub: missing bench line"))
+    failed = good._replace(returncode=1)
+    call = partial(runner.bench_time, failed, "sub", device)
+    cases.append(("bench-failed-valid", call, 1, "sub: run failed with exit code 1"))
+    timed_out = runner.RunResult(124, "timed out after 120 s", "")
+    call = partial(runner.bench_time, timed_out, "sub", device)
+    cases.append(("bench-timeout", call, 1, "sub: run failed with exit code 124"))
     zero = runner.RunResult(0, line + "\nbench: utime=0s stime=0s rtime=0.000s", "")
     call = partial(runner.bench_time, zero, "tree", device)
     cases.append(("non-positive", call, 1, "tree: invalid bench time"))
@@ -292,9 +299,9 @@ def parsing_cases(runner: ModuleType, entry: dict) -> list[tuple]:
 
 
 def ratio_case(runner: ModuleType, unity: bool = False) -> tuple[int, str]:
-    """Pin the median of per-round ratios and its standard error."""
+    """Pin the median of per-round ratios, here unlike the ratio of medians."""
     tree = [2.0, 4.0, 8.0, 16.0, 32.0]
-    factors = [1.0, 1.0, 1.0, 1.0, 1.0] if unity else [0.25, 0.5, 0.5, 0.75, 3.0]
+    factors = [1.0, 1.0, 1.0, 1.0, 1.0] if unity else [3.0, 0.25, 0.75, 0.5, 0.5]
     samples = paired([t * f for t, f in zip(tree, factors)], tree)
     median, se = runner.paired_ratio(samples)
     expected = 0.0 if unity else 1.2533 * 1.4826 * 0.25 / math.sqrt(5)
@@ -447,7 +454,7 @@ def self_test(runner: ModuleType) -> int:
         review = importlib.import_module("mc-gain-self-test-review")
         cases += review.review_cases(runner, record, folder)
         passed = [run_case(*case) for case in cases]
-        assert len(passed) == 139, f"unexpected case count: {len(passed)}"
+        assert len(passed) == 142, f"unexpected case count: {len(passed)}"
         print(f"{sum(passed)}/{len(passed)} cases passed")
         return 0 if all(passed) else 1
 

@@ -9,6 +9,8 @@
 
 ## Verdict
 
+Superseded for the check in the tree: since 2026-12-23 it compares the shipped build with a barrier-tree build ([ADR-0264](../adr/0264-mc-gain-paired-comparison.md), last section below). The verdict of 2026-11-12 was:
+
 Use the same binary's net bsize=8 / net bsize=32 wall-time ratio and compare it with the midpoint of the recorded subgroup and tree ratios. Record NVIDIA GeForce RTX 4090 and RADV RAPHAEL_MENDOCINO. Keep Arc A380 explicitly unguarded under #602: the subgroup reduction is slower there.
 
 ## Method
@@ -94,13 +96,13 @@ Check mode owns one monotonic `RUN_BUDGET_S = 540` deadline for driver metadata,
 
 ### Method
 
-The shipped build and a barrier-tree build of the same stack are timed in the same rounds. Each guarded device runs one discarded warm-up per binary, then 15 rounds (bounded to 5–50). A round runs `pelorus_mc_vulkan=bsize=8` once with each binary, in alternating order, on 64 frames of `testsrc2=size=1280x720:rate=30`. The statistic is the median over the rounds of `rtime(subgroup) / rtime(tree)`, with `se = 1.2533 × 1.4826 × MAD / sqrt(n)` of the per-round ratios. A device passes at or below `(1 + ratio) / 2`.
+The shipped build and a barrier-tree build of the same stack are timed in the same rounds. Each guarded device runs one discarded warm-up per binary, then 15 rounds (bounded to 5–50). A round runs `pelorus_mc_vulkan=bsize=8:async_depth=1` once with each binary, in alternating order, on 64 frames of `testsrc2=size=1280x720:rate=30`. The statistic is the median over the rounds of `rtime(subgroup) / rtime(tree)`, with `se = 1.2533 × 1.4826 × MAD / sqrt(n)` of the per-round ratios. A device passes at or below `(1 + ratio) / 2`.
 
 ### Measurements
 
-Taken on 2026-12-23 at a host load of mostly 21 to 33, with 48 rounds per device and two runs of each binary per round (96 pairs), on the FFmpeg `n9.1` build of the stack. These numbers are those of the ADR-0264 tables.
+Taken on 2026-12-23 at a host load of mostly 21 to 33, with 48 rounds per device and two runs of each binary per round (96 pairs). FFmpeg was a local build of the stack on FFmpeg `n9.1`, not on the pinned `n9.0.2`. The resampling below uses the rounded limits. These numbers are those of the ADR-0264 tables.
 
-| Device | Median ratio | Range of single pairs | Tree against tree | Limit |
+| Device | Median ratio | Range of single pairs | Tree against tree | Limit, rounded to 0.01 |
 | --- | --- | --- | --- | --- |
 | NVIDIA GeForce RTX 4090 | 0.641 | 0.557 to 0.869 | 0.882 to 1.134 | 0.82 |
 | AMD Ryzen 9 9950X3D iGPU (RADV) | 0.883 | 0.841 to 0.935 | 0.955 to 1.047 | 0.94 |

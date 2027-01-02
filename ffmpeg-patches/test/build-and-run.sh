@@ -346,10 +346,12 @@ configure_ffmpeg() (
         echo "enabling libdav1d $(pkg-config --modversion dav1d)"
         configure_extra+=(--enable-libdav1d)
     fi
-    # GNU ld stamps the link time into a PE image; a zero stamp keeps a relink
+    # GNU ld stamps the link time into a PE image, and a plain GNU strip stamps
+    # its own run time. A zero link stamp that strip -p keeps makes a relink
     # byte-identical, which the mc gain tree build requires (ADR-0264).
     if (( IS_WINDOWS )); then
         configure_extra+=('--extra-ldflags=-Wl,--no-insert-timestamp')
+        configure_extra+=('--strip=strip -p')
     fi
     exec ./configure \
         --prefix="$FFMPEG_PREFIX" \
@@ -657,7 +659,7 @@ echo "== mc subgroup gain without a Vulkan driver =="
 mc_gain_no_driver_status=0
 VK_DRIVER_FILES="$LOG_DIR/absent-vulkan-driver.json" \
     VK_ICD_FILENAMES="$LOG_DIR/absent-vulkan-driver.json" \
-    FFMPEG_BIN="$FFMPEG_EXE" "$HERE/mc-gain-smoke.py" 2>&1 |
+    FFMPEG_BIN="$FFMPEG_EXE" TREE_FFMPEG_BIN="" "$HERE/mc-gain-smoke.py" 2>&1 |
     tee "$LOG_DIR/mc-gain-no-driver.log" ||
     mc_gain_no_driver_status=$? # pipefail: the smoke's status, tee exits 0
 if [[ "$mc_gain_no_driver_status" != 77 ]] ||
@@ -667,7 +669,8 @@ if [[ "$mc_gain_no_driver_status" != 77 ]] ||
     echo "ERROR: driverless Vulkan emulation failed; rerun" \
         "VK_DRIVER_FILES='$LOG_DIR/absent-vulkan-driver.json'" \
         "VK_ICD_FILENAMES='$LOG_DIR/absent-vulkan-driver.json'" \
-        "FFMPEG_BIN='$FFMPEG_EXE' '$HERE/mc-gain-smoke.py'" >&2
+        "FFMPEG_BIN='$FFMPEG_EXE' TREE_FFMPEG_BIN=''" \
+        "'$HERE/mc-gain-smoke.py'" >&2
     exit 1
 fi
 

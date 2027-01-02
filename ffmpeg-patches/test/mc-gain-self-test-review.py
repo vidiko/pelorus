@@ -384,10 +384,10 @@ def paired_case(
 ) -> tuple[int, str]:
     """Compare exit code, output fragments and arm call count with the spec."""
     code, output, errors, calls = main_run(runner, record, folder, spec)
-    text = output + errors
-    found = all(fragment in text for fragment in spec["text"])
+    stream = errors if spec.get("error") else output
+    found = all(fragment in stream for fragment in spec["text"])
     good = code == spec["rc"] and found and len(calls) == spec["calls"]
-    return expect(good, f"rc={code} calls={len(calls)} {text!r}")
+    return expect(good, f"rc={code} calls={len(calls)} {output!r} {errors!r}")
 
 
 def paired_order_case(
@@ -401,14 +401,15 @@ def paired_order_case(
 
 
 def paired_load_case(
-    runner: ModuleType, record: dict, folder: Path, ratio: float, sub: float
+    runner: ModuleType, record: dict, folder: Path, sub: float, verdict: tuple[int, str]
 ) -> tuple[int, str]:
-    """Require a load factor common to each round to leave the output unchanged."""
-    spec = {"ratio": ratio, "sub": [sub]}
+    """Require the named verdict, unchanged by a load common to each round."""
+    spec = {"sub": [sub]}
     quiet = main_run(runner, record, folder, spec)[:2]
     spec["load"] = [1, 3, 1.7, 2.5, 1.2, 4]
     loaded = main_run(runner, record, folder, spec)[:2]
-    return expect(quiet == loaded, f"load leaves verdict: {quiet} {loaded}")
+    good = (quiet[0], quiet[1][:4]) == verdict and quiet == loaded
+    return expect(good, f"load leaves verdict: {quiet} {loaded}")
 
 
 def paired_emit_case(runner: ModuleType, record: dict, folder: Path) -> tuple[int, str]:
@@ -430,8 +431,8 @@ def paired_specs(record: dict) -> list[tuple[str, dict]]:
     same = "same build as FFMPEG_BIN"
     spread = [0.2, 0.2, 0.5, 0.8, 1.1, 1.4]
     rows = (
-        ("same-path", 1, 0, (same,), {"tree": "shipped"}),
-        ("identical-content", 1, 0, (same,), {"tree": "identical"}),
+        ("same-path", 1, 0, (same,), {"tree": "shipped", "error": True}),
+        ("identical-content", 1, 0, (same,), {"tree": "identical", "error": True}),
         ("planted-loss", 1, 12, ("FAIL", "R=1,"), {"sub": [1.0]}),
         ("half-gain-lost", 1, 12, ("FAIL", "limit=0.8205"), {"sub": [0.821]}),
         ("below-half-lost", 0, 12, ("PASS", "limit=0.8205"), {"sub": [0.82]}),
@@ -449,15 +450,27 @@ def paired_specs(record: dict) -> list[tuple[str, dict]]:
             {"tree": "unset", "names": unguarded},
         ),
         ("driver-mismatch", 0, 12, ("NOTE:", "driver new", "PASS"), {"driver": "new"}),
-        ("record-unseparated", 1, 12, ("no gain on",), {"make": True, "sub": spread}),
+        (
+            "record-unseparated",
+            1,
+            12,
+            ("no gain on",),
+            {"make": True, "sub": spread, "error": True},
+        ),
         (
             "record-rounds-to-one",
             1,
             12,
             ("no gain on",),
-            {"make": True, "sub": [0.9996]},
+            {"make": True, "sub": [0.9996], "error": True},
         ),
-        ("record-same-build", 1, 0, (same,), {"make": True, "tree": "identical"}),
+        (
+            "record-same-build",
+            1,
+            0,
+            (same,),
+            {"make": True, "tree": "identical", "error": True},
+        ),
     )
     return [
         (name, dict(spec, rc=rc, calls=calls, text=text))
@@ -473,9 +486,11 @@ def paired_cases(runner: ModuleType, record: dict, folder: Path) -> list[tuple]:
         cases.append(("paired-" + name, call, 0, "rc="))
     call = partial(paired_order_case, runner, record, folder)
     cases.append(("paired-order", call, 0, "order alternates"))
-    for name, sub in (("pass", 0.641), ("fail", 1.0)):
-        call = partial(paired_load_case, runner, record, folder, 0.641, sub)
-        cases.append(("paired-load-" + name, call, 0, "load leaves verdict"))
+    for sub, verdict in ((0.641, (0, "PASS")), (1.0, (1, "FAIL"))):
+        call = partial(paired_load_case, runner, record, folder, sub, verdict)
+        cases.append(
+            ("paired-load-" + verdict[1].lower(), call, 0, "load leaves verdict")
+        )
     call = partial(paired_emit_case, runner, record, folder)
     cases.append(("paired-record-emit", call, 0, "emit"))
     return cases
@@ -529,7 +544,7 @@ def budget_case(runner: ModuleType, record: dict, mode: str) -> tuple[int, str]:
     expected = prefix + "device 0 canned 0xabcd arm tree"
     timeouts = [] if remaining <= 0 else [min(runner.RUN_TIMEOUT_S, remaining)]
     if mode == "unclamped-timeout":
-        expected = f"tree: failed or missing bench line: {output}"
+        expected = f"tree: run failed with exit code 124: {output}"
     return expect(
         message == expected and calls == timeouts,
         f"{mode}: {message!r}, timeouts={calls}",

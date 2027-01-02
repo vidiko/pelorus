@@ -1227,6 +1227,7 @@ test('mc-gain-self-test',
      args: ['-I', meson.project_source_root() / 'ffmpeg-patches' / 'test' / 'mc-gain-smoke.py',
             '--self-test'],
      workdir: meson.project_source_root(),
+     timeout: 180,
      suite: 'fast')
 if build_machine.system() != 'windows'
   # Check mode owns a 540 s budget, leaving 60 s before this test's timeout.
