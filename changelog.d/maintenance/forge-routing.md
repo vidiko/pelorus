@@ -1,2 +1,2 @@
-- The issue chooser and contributor instructions now point to the Vidiko repositories for Pelorus, VMAFx and FFmpeg patches.
+- The issue chooser, contributor guide, contributor instructions and patch-stack instructions now point to the Vidiko repositories for Pelorus, VMAFx and FFmpeg patches.
 - Guide links now use the current repositories. Opening an article and returning to it no longer carries an unrelated section from the previous page.

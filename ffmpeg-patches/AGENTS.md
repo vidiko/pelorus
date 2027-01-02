@@ -22,7 +22,7 @@ Layout tree: [patch reference](../docs/development/ffmpeg-patch-invariants.md#la
   `gh attestation verify`, base check; fail closed; needs network, cosign,
   authenticated `gh`), `git am` its `series.txt`, then Pelorus patches.
   `generate.sh` formats range above `SERIES_TIP`; names map by position.
-- Generic FFmpeg fix (stock file, no Pelorus name) -> VMAFx/ffmpeg-patches,
+- Generic FFmpeg fix (stock file, no Pelorus name) -> vidiko/ffmpeg-patches,
   never this stack. Series bump = `FFMPEG_SERIES_TAG`, `_COMMIT`, `_SHA256`
   together, `--self-test`, regenerate twice, replay.
 - Replay entire cumulative series with `test/build-and-run.sh`. Per-patch

@@ -12,7 +12,7 @@ The Pelorus grain path removes grain before the encoder ([`pelorus_denoise_vulka
 - The recon is the denoised signal plus coding error. Scored against the grainy source, it counts the removed grain as coding error. Scored against a denoised intermediate, it ignores the synthesised grain completely.
 - The decoded picture is what the viewer sees. Synthesised grain is random, so it lowers pixel-difference metrics such as PSNR against the source even when it looks right. The score has to include that effect, and only the decoded picture shows it.
 
-The VMAFx quality control plane needs the same rule for its scores ([VMAFx/vmafx#2144](https://github.com/vidiko/vmafx/issues/2144)).
+The VMAFx quality control plane needs the same rule for its scores ([vidiko/vmafx#2144](https://github.com/vidiko/vmafx/issues/2144)).
 
 ## Recipe
 
