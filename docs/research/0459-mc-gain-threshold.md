@@ -19,7 +19,7 @@ The canonical shader fixes the workgroup at 32×32 (`PEL_MC_BLOCK_DIM`, speciali
 
 Use FFmpeg n9.0.2 and the same device for all arms. Generate 64 frames with `-f lavfi -i testsrc2=size=1280x720:rate=30 -frames:v 64`. The chain is `format=yuv420p,hwupload[,pelorus_mc_vulkan=bsize=B],hwdownload,format=yuv420p`, output `-f null -`, and the wall time is `rtime` from `-benchmark` (`bench: utime=Xs stime=Ys rtime=Zs`). Subtract the passthrough median separately from each mc median.
 
-To reproduce the comparison, copy the patched FFmpeg tree, then replace only its mc reduction with the generated tree shader and rebuild that copy:
+The five-arm script and its record are no longer in the tree. To reproduce this comparison, check out `7b7a795` (#603), which holds both; the script of the same name in later revisions measures the paired comparison instead. In that checkout, copy the patched FFmpeg tree, then replace only its mc reduction with the generated tree shader and rebuild that copy:
 
 ```bash
 python3 -I ffmpeg-patches/test/mc-gain-smoke.py --tree-shader \
