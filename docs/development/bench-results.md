@@ -841,7 +841,7 @@ win. **Measured, the picture is narrower than that headline:**
   `imageLoad`s), not the sum. The real mc headroom is **shared-memory reference
   caching** (the diamond search reuses overlapping reference pixels across
   candidates) — a larger algorithmic change, tracked in
-  [#301](https://github.com/VMAFx/pelorus/issues/301).
+  [#301](https://github.com/vidiko/pelorus/issues/301).
 - **analyze / grain_estimate were not optimized**: they are already ~0.15–0.22 s
   (mostly the up/download floor), so a subgroup rewrite of their reductions would
   not move the end-to-end number — cargo-cult complexity for no measured gain.
@@ -873,7 +873,7 @@ not reductions. `scripts/bench/plot_rd.py` regenerates the graph.
 
 ## v0.20 — 10-bit deband re-proved on one `yuv420p10le` pipeline: filter works, gain does not survive NVENC (honest negative)
 
-Issue [#300](https://github.com/VMAFx/pelorus/issues/300). FFmpeg `n9.0.2` plus
+Issue [#300](https://github.com/vidiko/pelorus/issues/300). FFmpeg `n9.0.2` plus
 shared series `v0.3.0` plus the Pelorus stack, `hevc_nvenc` preset `p5` on an
 NVIDIA GeForce RTX 4090 (driver 615.78.08), scored with vmaf 3.2.0
 (`vmaf_v1.0.16`, `--feature cambi`, `--bitdepth 10`).
@@ -945,7 +945,7 @@ so a negative value reads as more banding.
 
 ## v0.21 — deband on synth-banding: step-gated dither, in-plane taps, ordered-dither bench pin (ADR-0225)
 
-Issue [#283](https://github.com/VMAFx/pelorus/issues/283). FFmpeg `n9.0.2` plus
+Issue [#283](https://github.com/vidiko/pelorus/issues/283). FFmpeg `n9.0.2` plus
 shared series `v0.3.0` plus the Pelorus stack, `hevc_nvenc` and `av1_nvenc`
 preset `p5` on an NVIDIA GeForce RTX 4090 (driver 615.78.08), vmaf 3.2.0
 (`vmaf_v1.0.16`, `--feature cambi`), `scripts/bench/bench.sh` on fresh corpus
@@ -983,7 +983,7 @@ baseline through NVENC at these rates.
 
 ## v0.22 — grain estimator against noise_model and grav1synth: calibrated AV1 mapping (ADR-0227)
 
-Issue [#203](https://github.com/VMAFx/pelorus/issues/203). FFmpeg `n9.0.2` plus shared series `v0.3.0` plus the Pelorus stack; `pelorus_grain_estimate_vulkan` on an NVIDIA GeForce RTX 4090 (driver 615.78.08); libaom 3.15.2 `noise_model`; grav1synth 0.2.0 `diff`. Known AV1 grain tables rendered with `aomenc` on 640×360 flat luma stripes (24 frames), estimated by each tool, and the estimate rendered again. Method and lag-1 figures: [research digest 0203](../research/0203-grain-estimate-accuracy.md).
+Issue [#203](https://github.com/vidiko/pelorus/issues/203). FFmpeg `n9.0.2` plus shared series `v0.3.0` plus the Pelorus stack; `pelorus_grain_estimate_vulkan` on an NVIDIA GeForce RTX 4090 (driver 615.78.08); libaom 3.15.2 `noise_model`; grav1synth 0.2.0 `diff`. Known AV1 grain tables rendered with `aomenc` on 640×360 flat luma stripes (24 frames), estimated by each tool, and the estimate rendered again. Method and lag-1 figures: [research digest 0203](../research/0203-grain-estimate-accuracy.md).
 
 | Truth | noise_model | grav1synth | Pelorus before | Pelorus | Pelorus `edge=0.12` |
 | --- | --- | --- | --- | --- | --- |
@@ -1030,8 +1030,8 @@ Verdict: the target (at least −11% CAMBI at equal bitrate, SSIMULACRA2 not wor
    survives the encoder (static `bayer8`, step-gated). A deband claim, and a
    change of the filter defaults, still needs a real banding-prone 10-bit
    clip in `corpus.lock`
-   ([#300](https://github.com/VMAFx/pelorus/issues/300),
-   [#283](https://github.com/VMAFx/pelorus/issues/283)).
+   ([#300](https://github.com/vidiko/pelorus/issues/300),
+   [#283](https://github.com/vidiko/pelorus/issues/283)).
 4. Harness fixes shipped: `--clean-reference` (decouple scoring ref from encoder
    input) and `--vmaf-timeout` (vmaf hangs at 0% CPU *after* writing its JSON;
    the harness bounds it and reads the already-flushed result).

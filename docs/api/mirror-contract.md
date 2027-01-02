@@ -60,11 +60,11 @@ end of file.
 - VMAFx sets `PELORUS_VENDOR_SHA` in `scripts/sync-pelorus-interop.sh` to a
   released Pelorus commit: the commit a `v*` tag points at (VMAFx ADR-1276).
   Unreleased `master` commits are never pinned.
-- The pinned commit must stay reachable in `VMAFx/pelorus`. Tags are never
+- The pinned commit must stay reachable in `vidiko/pelorus`. Tags are never
   moved or deleted, and `master` history is never rewritten past a released
   commit.
 - VMAFx reads the pinned git object, not a working tree. Its CI checks out
-  `VMAFx/pelorus` at the exact SHA; a checkout without that object fails
+  `vidiko/pelorus` at the exact SHA; a checkout without that object fails
   closed ("pinned Pelorus commit is unavailable").
 - The "released commits only" rule is a review rule (VMAFx ADR-1276). No
   script checks that the pinned SHA is tagged or on `master`.
@@ -122,11 +122,11 @@ Under VMAFx ADR-2478 (Rust core migration), host C and C++ in VMAFx is deleted b
 the VMAFx host-C removal release outside an exception list. That release is VMAFx
 milestone 1.2.0; ADR-2478 and the exception entries call it 3.0, its number before
 VMAFx restarted its version line at 0.x. Under [ADR-0197](../adr/0197-vmafx-interop-mirror-host-c-exception.md)
-(issue [#164](https://github.com/VMAFx/pelorus/issues/164)), the ten mirrored Pelorus interop
+(issue [#164](https://github.com/vidiko/pelorus/issues/164)), the ten mirrored Pelorus interop
 files are registered on VMAFx's ADR-2478 host-C exception list with owner `pelorus`,
 reason byte-identical ABI mirror (VMAFx ADR-1113), category A, and expiry at that release.
 The re-evaluation trigger is the release of Pelorus's dependency-free Rust interop crate
-in milestone 0.13.0 ([#115](https://github.com/VMAFx/pelorus/issues/115)), aligning with
+in milestone 0.13.0 ([#115](https://github.com/vidiko/pelorus/issues/115)), aligning with
 VMAFx Rust Phase 2 (VMAFx milestone 0.6.0). The `_Static_assert` pins in the mirrored `interop.h` and the shared conformance fixture
 ([`libpelorus/test/interop_test.c`](../../libpelorus/test/interop_test.c) and VMAFx
 `core/test/test_pelorus_interop.c`) remain the layout gate.

@@ -10,6 +10,11 @@ in workflows, where github.repository names the running repository. A
 `github.repository == 'vidiko/pelorus'` gate stays allowed: it keeps a job
 upstream-only on purpose. The same gate on the old owner never runs, so it fails.
 
+The issue chooser, contributor guide, root and patch-stack agent instructions,
+patch-stack README, reviewer persona, and patch-build skill may link upstream,
+but must not direct contributors to former organizations or the old Pages host
+(except the pinned Go module path under cordanaLLM/praetor/cmd/).
+
 Usage:
     python3 -I scripts/check-repo-name-literals.py
     python3 -I scripts/check-repo-name-literals.py [path ...]
@@ -42,6 +47,23 @@ FORBIDDEN_LITERALS = (
     "ghcr.io/vidiko/pelorus",
 )
 
+ROUTING_FILES = {
+    ".agents/agents/ffmpeg-patch-reviewer.md",
+    ".claude/skills/ffmpeg-build-patches/SKILL.md",
+    ".github/ISSUE_TEMPLATE/config.yml",
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "ffmpeg-patches/AGENTS.md",
+    "ffmpeg-patches/README.md",
+}
+OLD_ROUTE = re.compile(
+    r"(?<![\w.-])"
+    r"(?:vmafx/(?:pelorus|vmafx|ffmpeg-patches)"
+    r"|cordanallm/praetor(?!/cmd/)"
+    r"|vmafx\.github\.io/pelorus)"
+    r"(?:\.git)?(?![\w-]|\.[\w-])",
+    re.IGNORECASE,
+)
 WORKFLOW_PREFIX = ".github/workflows/"
 BARE_REPO = re.compile(r"(?<![\w./-])(?:vmafx|vidiko)/pelorus(?!\w)", re.IGNORECASE)
 UPSTREAM_GATE = "github.repository == 'vidiko/pelorus'"
@@ -115,15 +137,67 @@ def check_file_content(path: pathlib.Path, rel_path: str) -> list[str]:
     return violations
 
 
+def check_routing(path: pathlib.Path, rel: str) -> list[str]:
+    """Check contributor destinations independently of upstream literal exemptions."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as exc:
+        return [f"{rel}: could not read: {exc}"]
+    return [
+        f"{rel}:{number}: obsolete repository owner in {match.group()}"
+        for number, line in enumerate(lines, start=1)
+        for match in OLD_ROUTE.finditer(line)
+    ]
+
+
+def _check_stale_entries(
+    repo_root: pathlib.Path,
+    allowlist: dict[str, str],
+    routing_files: set[str] | None = None,
+) -> list[str]:
+    """Verify allowlist entries exist and still match, plus routing files when requested."""
+    stale_errors: list[str] = []
+    for route_path in sorted(routing_files or ()):
+        if not (repo_root / route_path).is_file():
+            stale_errors.append(
+                f"stale routing entry: '{route_path}' does not exist on disk"
+            )
+    for allow_path in sorted(allowlist.keys()):
+        full_path = repo_root / allow_path
+        if not full_path.is_file():
+            stale_errors.append(
+                f"stale allow-list entry: '{allow_path}' does not exist on disk"
+            )
+            continue
+        try:
+            content_lower = full_path.read_text(
+                encoding="utf-8", errors="replace"
+            ).lower()
+            has_literal = any(
+                literal in content_lower for literal in FORBIDDEN_LITERALS
+            )
+        except OSError:
+            has_literal = False
+        if not has_literal:
+            stale_errors.append(
+                f"stale allow-list entry: '{allow_path}' contains none of the forbidden literals"
+            )
+    return stale_errors
+
+
 def check_paths(
     paths: list[pathlib.Path],
     repo_root: pathlib.Path,
     allowlist: dict[str, str],
     check_stale_allowlist: bool = True,
+    routing_files: set[str] | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Check files against forbidden literals and validate allowlist entries."""
+    """Check files against forbidden literals and validate allowlist entries.
+
+    `routing_files` replaces the default routing set; naming it also requires each file to exist.
+    """
     violations: list[str] = []
-    stale_errors: list[str] = []
+    routes = ROUTING_FILES if routing_files is None else routing_files
 
     for path in paths:
         try:
@@ -131,6 +205,8 @@ def check_paths(
         except ValueError:
             rel = path.as_posix()
 
+        if rel in routes:
+            violations.extend(check_routing(path, rel))
         if rel.startswith("docs/") or rel.endswith(".md"):
             continue
 
@@ -138,35 +214,135 @@ def check_paths(
         if rel not in allowlist:
             violations.extend(file_violations)
 
-    if check_stale_allowlist:
-        for allow_path in sorted(allowlist.keys()):
-            full_path = repo_root / allow_path
-            if not full_path.is_file():
-                stale_errors.append(f"stale allow-list entry: '{allow_path}' does not exist on disk")
-                continue
-            has_literal = False
-            try:
-                content = full_path.read_text(encoding="utf-8", errors="replace")
-                content_lower = content.lower()
-                for literal in FORBIDDEN_LITERALS:
-                    if literal in content_lower:
-                        has_literal = True
-                        break
-            except OSError:
-                has_literal = False
-
-            if not has_literal:
-                stale_errors.append(
-                    f"stale allow-list entry: '{allow_path}' contains none of the forbidden literals"
-                )
-
+    stale_errors = (
+        _check_stale_entries(repo_root, allowlist, routing_files)
+        if check_stale_allowlist
+        else []
+    )
     return violations, stale_errors
 
 
-# (label, files {path: text}, allow-list, check stale entries, expected finding or None)
+def check_tracked(
+    files: list[pathlib.Path], repo_root: pathlib.Path, allowlist: dict[str, str]
+) -> tuple[list[str], list[str]]:
+    """Run the default check: every tracked file, each allow-list entry, each routing file."""
+    return check_paths(files, repo_root, allowlist, routing_files=ROUTING_FILES)
+
+
+# Written out, not derived from ROUTING_FILES, so that dropping an entry there fails the self-test.
+_EXPECTED_ROUTES = (
+    ".agents/agents/ffmpeg-patch-reviewer.md",
+    ".claude/skills/ffmpeg-build-patches/SKILL.md",
+    ".github/ISSUE_TEMPLATE/config.yml",
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "ffmpeg-patches/AGENTS.md",
+    "ffmpeg-patches/README.md",
+)
+
+# (label, files {path: text}, allow-list, check stale entries, expected finding(s) or None)
 _SELF_CASES: tuple[
-    tuple[str, dict[str, str], dict[str, str], bool, str | None], ...
+    tuple[str, dict[str, str], dict[str, str], bool, str | tuple[str, ...] | None],
+    ...,
 ] = (
+    (
+        "old contact despite allow-list",
+        {".github/ISSUE_TEMPLATE/config.yml": "url: https://github.com/VMAFx/vmafx"},
+        {".github/ISSUE_TEMPLATE/config.yml": "upstream links"},
+        False,
+        ("config.yml:1: obsolete repository owner in VMAFx/vmafx",),
+    ),
+    (
+        "old contributor command",
+        {"AGENTS.md": "gh repo set-default vmafx/pelorus"},
+        {},
+        False,
+        ("AGENTS.md:1: obsolete repository owner in vmafx/pelorus",),
+    ),
+    (
+        "old shared patches",
+        {"AGENTS.md": "Generic fix -> VMAFx/ffmpeg-patches."},
+        {},
+        False,
+        ("AGENTS.md:1: obsolete repository owner in VMAFx/ffmpeg-patches",),
+    ),
+    (
+        "old link in CONTRIBUTING.md",
+        {"CONTRIBUTING.md": "Sibling of https://github.com/VMAFx/vmafx.git.\n"},
+        {},
+        False,
+        ("CONTRIBUTING.md:1: obsolete repository owner in VMAFx/vmafx.git",),
+    ),
+    (
+        "two routing hits in one line",
+        {
+            "ffmpeg-patches/README.md": (
+                "([VMAFx/ffmpeg-patches](https://github.com/VMAFx/ffmpeg-patches))\n"
+            )
+        },
+        {},
+        False,
+        (
+            "ffmpeg-patches/README.md:1: obsolete repository owner in VMAFx/ffmpeg-patches",
+            "ffmpeg-patches/README.md:1: obsolete repository owner in VMAFx/ffmpeg-patches",
+        ),
+    ),
+    (
+        "old praetor link",
+        {
+            ".agents/agents/ffmpeg-patch-reviewer.md": (
+                "See https://github.com/cordanaLLM/praetor/issues/408.\n"
+            )
+        },
+        {},
+        False,
+        (
+            ".agents/agents/ffmpeg-patch-reviewer.md:1: obsolete repository owner in cordanaLLM/praetor",
+        ),
+    ),
+    (
+        "old pages host",
+        {
+            ".claude/skills/ffmpeg-build-patches/SKILL.md": (
+                "Docs: https://VMAFx.github.io/pelorus/usage/ffmpeg/.\n"
+            )
+        },
+        {},
+        False,
+        (
+            ".claude/skills/ffmpeg-build-patches/SKILL.md:1: obsolete repository owner in VMAFx.github.io/pelorus",
+        ),
+    ),
+    (
+        "current routes and unrelated names",
+        {
+            "AGENTS.md": (
+                "vidiko/vmafx vidiko/pelorus vidiko/ffmpeg-patches vmafx/pelorus-dev "
+                "not-vmafx/pelorus myvmafx/pelorus"
+            ),
+            ".github/ISSUE_TEMPLATE/config.yml": "url: https://github.com/vidiko/pelorus",
+        },
+        {".github/ISSUE_TEMPLATE/config.yml": "upstream links"},
+        True,
+        None,
+    ),
+    (
+        "module path dotted example and current routes",
+        {
+            "CONTRIBUTING.md": (
+                "go install github.com/cordanaLLM/praetor/cmd/standardsctl@2d23b2924173\n"
+                "https://github.com/vidiko/vmafx https://github.com/vidiko/ffmpeg-patches\n"
+            ),
+            "ffmpeg-patches/AGENTS.md": (
+                "vidiko/pelorus vmafx/pelorus-dev vmafx/pelorus.example "
+                "vmafx/pelorus.github cordanaLLM/praetor.example "
+                "vmafx.github.io/pelorus.example\n"
+            ),
+        },
+        {},
+        True,
+        None,
+    ),
     (
         "workflow literal",
         {
@@ -246,7 +422,9 @@ _SELF_CASES: tuple[
 
 def _run_case(
     tmp_dir: pathlib.Path,
-    case: tuple[str, dict[str, str], dict[str, str], bool, str | None],
+    case: tuple[
+        str, dict[str, str], dict[str, str], bool, str | tuple[str, ...] | None
+    ],
 ) -> str | None:
     """Plant one case in its own tree; return a failure text or None."""
     label, files, allowlist, stale, expected = case
@@ -257,11 +435,18 @@ def _run_case(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         paths.append(path)
-    violations, stale_errors = check_paths(paths, root, allowlist, check_stale_allowlist=stale)
+    violations, stale_errors = check_paths(
+        paths, root, allowlist, check_stale_allowlist=stale
+    )
     found = violations + stale_errors
     if expected is None:
         return f"{label}: refused: {found}" if found else None
-    if not any(expected in item for item in found):
+    if isinstance(expected, tuple):
+        if len(found) != len(expected) or not all(
+            exp in item for exp, item in zip(expected, found)
+        ):
+            return f"{label}: expected {expected!r}, got {found}"
+    elif not any(expected in item for item in found):
         return f"{label}: expected {expected!r}, got {found}"
     print(f"planted case '{label}' failing output:")
     for item in found:
@@ -269,14 +454,49 @@ def _run_case(
     return None
 
 
+def _run_default_check(tmp_dir: pathlib.Path) -> str | None:
+    """Prove the default check reads every routing file and misses none that is absent."""
+    root = tmp_dir / "default-check"
+    _, missing = check_tracked([], root, {})
+    expected = [
+        f"stale routing entry: '{rel}' does not exist on disk"
+        for rel in _EXPECTED_ROUTES
+    ]
+    if missing != expected:
+        return f"missing routing files: expected {expected}, got {missing}"
+    for rel in _EXPECTED_ROUTES:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("https://example.invalid/VMAFx/vmafx\n", encoding="utf-8")
+    violations, stale = check_tracked(
+        [root / rel for rel in _EXPECTED_ROUTES], root, {}
+    )
+    expected = [
+        f"{rel}:1: obsolete repository owner in VMAFx/vmafx" for rel in _EXPECTED_ROUTES
+    ]
+    if violations != expected or stale:
+        return f"old links: expected {expected}, got {violations + stale}"
+    note = root / "notes.md"
+    note.write_text("VMAFx/vmafx\n", encoding="utf-8")
+    violations, _ = check_paths([note], root, {}, False, {"notes.md"})
+    if violations != ["notes.md:1: obsolete repository owner in VMAFx/vmafx"]:
+        return f"named routing set: got {violations}"
+    return None
+
+
 def run_self_test() -> int:
     """Run the planted cases: violations, allow-list, stale entry, docs, bare workflow name."""
     with tempfile.TemporaryDirectory() as tmp_dir_str:
+        tmp_path = pathlib.Path(tmp_dir_str)
         for case in _SELF_CASES:
-            failure = _run_case(pathlib.Path(tmp_dir_str), case)
+            failure = _run_case(tmp_path, case)
             if failure:
                 print(f"self-test FAIL: {failure}", file=sys.stderr)
                 return 1
+        failure = _run_default_check(tmp_path)
+        if failure:
+            print(f"self-test FAIL: {failure}", file=sys.stderr)
+            return 1
     print("check-repo-name-literals self-test: ok")
     return 0
 
@@ -304,7 +524,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.paths:
         files = [p.resolve() for p in args.paths]
-        check_stale = False
+        violations, stale_errors = check_paths(
+            files, repo_root, ALLOWLIST, check_stale_allowlist=False
+        )
     else:
         git = shutil.which("git")
         if git is None or not pathlib.Path(git).is_file():
@@ -318,11 +540,7 @@ def main(argv: list[str] | None = None) -> int:
         except GitListError as exc:
             print(f"check-repo-name-literals: {exc}", file=sys.stderr)
             return 2
-        check_stale = True
-
-    violations, stale_errors = check_paths(
-        files, repo_root, ALLOWLIST, check_stale_allowlist=check_stale
-    )
+        violations, stale_errors = check_tracked(files, repo_root, ALLOWLIST)
 
     if violations or stale_errors:
         for err in violations:

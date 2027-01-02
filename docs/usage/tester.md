@@ -116,7 +116,7 @@ docker run --rm --device /dev/dri -v "$PWD/report:/report" ghcr.io/vidiko/peloru
 
 ## Windows zip (x64)
 
-The standalone tester zip `pelorus-tester-windows-x64-<sha8>.zip` provides an x64 Windows build of FFmpeg with the Pelorus filter and bitstream filter stack ([ADR-0213](../adr/0213-windows-replay-tester-zip.md), [#168](https://github.com/VMAFx/pelorus/issues/168)).
+The standalone tester zip `pelorus-tester-windows-x64-<sha8>.zip` provides an x64 Windows build of FFmpeg with the Pelorus filter and bitstream filter stack ([ADR-0213](../adr/0213-windows-replay-tester-zip.md), [#168](https://github.com/vidiko/pelorus/issues/168)).
 
 ### Download and extract
 
@@ -394,7 +394,7 @@ Flat content gives a blob that is mostly zero bytes. On an RTX 4090 with driver
 615.78.08, NVENC writes a SEI payload truncated when it needs more emulation
 prevention bytes than `ceil(P / 3) + 3` for a `P`-byte payload, which those
 zero runs reach, so the decoder drops the blob
-([issue #284](https://github.com/VMAFx/pelorus/issues/284)); a gradient never
+([issue #284](https://github.com/vidiko/pelorus/issues/284)); a gradient never
 shows this. The `maps=0` cases are the small blob that always survives.
 
 The reference for each case comes from the same chain run without an encoder,
@@ -402,7 +402,7 @@ with `showinfo` printing the blob as a hex dump into the log. The tester runs
 that graph with `-nostats`: the progress line is written by another thread and
 can land in the middle of a long hex dump, which cut a 12 408-byte reference
 down to a few kilobytes and failed a healthy carrier
-([issue #290](https://github.com/VMAFx/pelorus/issues/290)). Every reference
+([issue #290](https://github.com/vidiko/pelorus/issues/290)). Every reference
 blob is also checked against the `total_size` in its own header and against the
 picture count. A reference that fails the check is read once more; a second
 failure ends the stage as `incomplete` (exit code 2, a harness error) and never
@@ -490,7 +490,7 @@ two `synth-flat-*` clips, and the QSV bitrate-control legs `synth-motion`; a sta
 `not_run` rather than downloading.
 
 `netflix-bar` is not in the lock. Its licence is unconfirmed
-([#225](https://github.com/VMAFx/pelorus/issues/225)); it ships only after that
+([#225](https://github.com/vidiko/pelorus/issues/225)); it ships only after that
 is settled.
 
 ### Attribution

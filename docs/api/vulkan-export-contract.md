@@ -8,7 +8,7 @@ memory, and which handle type to ask for. Pelorus adds no option and no side
 data for this. The facts are already in FFmpeg's public frames and device
 contexts, and this page says which fields to read. Decision record:
 [ADR-0221](../adr/0221-vulkan-export-contract.md) (issue
-[#104](https://github.com/VMAFx/pelorus/issues/104)).
+[#104](https://github.com/vidiko/pelorus/issues/104)).
 
 ## Which pools
 

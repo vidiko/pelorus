@@ -22,7 +22,7 @@ Review `ffmpeg-patches/` against exact tag plus peeled commit in root `build-con
 4. **FFmpeg 9 idiom:** model `vf_gblur_vulkan.c` and `vf_nlmeans_vulkan.c`; readback filters model `vf_scdet_vulkan.c`. `FFVulkanContext` first; lazy init; `FILTER_SINGLE_PIXFMT(AV_PIX_FMT_VULKAN)`; `AVFILTER_FLAG_HWDEVICE`; explicit descriptors; build-time SPIR-V; LGPL-2.1 header. One shipped shader source: `files/vulkan/pelorus_<name>.comp.glsl`. Side data freed by `pel_blob_free` through `av_buffer_create`, NOT `av_free`.
 5. **Cumulative replay:** apply shared FFmpeg fix series (`build-config.env` `FFMPEG_SERIES_*`, ADR-0185), then WHOLE `series.txt`, with `git am --3way` onto pinned commit through `FFMPEG_REPO=/absolute/path ffmpeg-patches/test/build-and-run.sh`, NOT per-patch `git apply --check`. Require final link plus registration of all filters and `pelorus_fgs`.
 6. **Deliverables:** `series.txt` updated; `docs/rebase-notes.md` entry; `docs/metrics/<name>.md` present; changelog fragment present.
-7. **Routing:** generic FFmpeg fix (stock file, no Pelorus name) belongs in VMAFx/ffmpeg-patches; in this stack = must-fix. Number 0021 retired; 0022/0023 keep numbers.
+7. **Routing:** generic FFmpeg fix (stock file, no Pelorus name) belongs in vidiko/ffmpeg-patches; in this stack = must-fix. Number 0021 retired; 0022/0023 keep numbers.
 
 ## Output
 

@@ -257,5 +257,5 @@ No BD-rate / visual-match proof is shipped; that must be measured under the
 - The H.264 leg (the FGC SEI is also defined for AVC) and the VVC/H.266 leg.
 - Quality scoring: see [grain-scoring.md](../metrics/grain-scoring.md) for
   the scoring recipe and refusal rules for decoded grain synthesis vs
-  reconstruction ([#82](https://github.com/VMAFx/pelorus/issues/82),
+  reconstruction ([#82](https://github.com/vidiko/pelorus/issues/82),
   [ADR-0207](../adr/0207-grain-scoring-decoded-output.md)).

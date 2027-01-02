@@ -5,7 +5,7 @@
 > **Status: Implemented in ABI 1.6 (`PELORUS_ABI_MINOR` 6).**
 > The section `PEL_SEC_QUALITY` (bit 10, 96 bytes) in [`interop.h`](../../libpelorus/include/pelorus/interop.h),
 > the rational alignment helper, and encoder zone emitters in [`pelorus/quality.h`](../../libpelorus/include/pelorus/quality.h)
-> implement the oracle quality-feedback contract for issue [#83](https://github.com/VMAFx/pelorus/issues/83)
+> implement the oracle quality-feedback contract for issue [#83](https://github.com/vidiko/pelorus/issues/83)
 > ([ADR-0214](../adr/0214-quality-window-section.md)).
 
 ## In one paragraph
@@ -134,6 +134,6 @@ The quality window section and zone emitters respect this boundary:
 
 ## Reference loop integration
 
-The quality window section provides the wire format and emitter infrastructure for the closed-loop autotune control plane ([#166](https://github.com/VMAFx/pelorus/issues/166)). In this loop, VMAFx reads encoded stream telemetry, scores decoded windows against pristine reference frames, and adjusts filter parameters and encoder shot targets dynamically.
+The quality window section provides the wire format and emitter infrastructure for the closed-loop autotune control plane ([#166](https://github.com/vidiko/pelorus/issues/166)). In this loop, VMAFx reads encoded stream telemetry, scores decoded windows against pristine reference frames, and adjusts filter parameters and encoder shot targets dynamically.
 
 The reference closed loop is driven by the pure stateless quality loop controller declared in [`pelorus/qloop.h`](../../libpelorus/include/pelorus/qloop.h) (`PelQloopConfig`, `pel_qloop_next()`) and documented in [ADR-0215](../adr/0215-quality-threshold-loop.md). See the [Quality-threshold loop usage recipe](../usage/quality-loop.md) for step-by-step CLI usage and measured cross-encode drift results.

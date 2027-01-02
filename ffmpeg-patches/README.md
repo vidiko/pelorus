@@ -11,7 +11,7 @@ hardware encoder, and a downstream vmafx `vf_libvmaf*` can read it. See
 [docs/adr/0104-ffmpeg-patch-stack.md](../docs/adr/0104-ffmpeg-patch-stack.md).
 
 The stack applies **on top of the shared FFmpeg fix series**
-([VMAFx/ffmpeg-patches](https://github.com/VMAFx/ffmpeg-patches), release pinned
+([vidiko/ffmpeg-patches](https://github.com/vidiko/ffmpeg-patches), release pinned
 in root `build-config.env`), not on stock FFmpeg: see
 [Shared series first](#shared-series-first).
 
