@@ -1,0 +1,1 @@
+- The README links directly to the hardware results for the FFmpeg recipes. The project page and guide use a compact illustration on phones (ADR-0267).

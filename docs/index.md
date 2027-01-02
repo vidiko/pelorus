@@ -28,6 +28,11 @@ jagged lines, block edges or dirty borders. All filters are still experimental.
 
 <div class="vx-hero__command" markdown>
 
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/readme-phone.png">
+  <img src="assets/readme.png" width="100%" alt="Pelorus. A dolphin leaps beside a compass on a pier.">
+</picture>
+
 Deband on the GPU, encode on the GPU
 
 ```bash
