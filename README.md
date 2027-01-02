@@ -86,7 +86,7 @@ Every other encoder takes the frames in its own way:
 | NVENC | copied inside GPU memory | [NVENC](docs/usage/ffmpeg.md#nvenc-nvdec--vulkan-filters--nvenc) |
 | VAAPI, QSV on Linux | mapped, no copy | [VAAPI and QSV](docs/usage/ffmpeg.md#zero-copy-into-vaapi-and-qsv-encoders-linux) |
 | libaom, SVT-AV1, x265 | through system memory, which these encoders read | [Software encoders](docs/usage/ffmpeg.md#software-encoders-hwdownload-is-inherent) |
-| AMF | no path from Vulkan in FFmpeg n9.0.2 | [AMF](docs/usage/ffmpeg.md#amf-and-windows) |
+| AMF | no path from Vulkan in FFmpeg n9.1 | [AMF](docs/usage/ffmpeg.md#amf-and-windows) |
 
 The [tester images](docs/usage/tester.md#tester-images) check in a container what
 works on your GPU, and write a report. They do not convert your videos.
@@ -135,7 +135,7 @@ recommended order. "Stance" says how far a filter is proven.
 | `pelorus_deblock_vulkan` | Re-encode deblock/dering: gated `[1 2 1]` low-pass across the prior codec's DCT block grid, smooths blocking so the new encoder skips it as false residual (luma by default; optional selected chroma); runs early, before deband | `experimental` | Available for prior-codec block-grid cleanup today; promotion requires pinned-corpus deblocking quality and BD-rate evidence ([bench #202](https://github.com/vidiko/pelorus/issues/202)). |
 | `pelorus_borderfix_vulkan` | Dirty-line / border repair: clamp the dirty edge band onto the clean interior rect (the zero-copy GPU equivalent of `fillborders=smear`); all planes, per-plane-pixel widths; runs first, before any other stage | `experimental` | Available for deterministic dirty-border repair today; promotion requires pinned-corpus border-repair quality and BD-rate evidence ([bench #202](https://github.com/vidiko/pelorus/issues/202)). |
 
-The stack is 23 patches against FFmpeg n9.0.2, on top of the
+The stack is 23 patches against FFmpeg n9.1, on top of the
 [shared FFmpeg fixes](docs/development/build.md#the-shared-ffmpeg-fix-series-comes-first).
 
 ### Core library in `libpelorus/`

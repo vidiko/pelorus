@@ -11,7 +11,7 @@ says what works, what is measured and what is missing.
 | Latest release | [v0.4.2](https://github.com/vidiko/pelorus/releases/tag/v0.4.2), 2026-12-24 |
 | What a release contains | the FFmpeg patch stack with checksums, signatures, an SBOM and provenance; no prebuilt FFmpeg |
 | Interop ABI | 1.5 in v0.4.2, 1.6 on `master`; fields are only ever added ([interop ABI](api/interop-abi.md)) |
-| FFmpeg | n9.0.2 |
+| FFmpeg | n9.1 on `master`, n9.0.2 in v0.4.2 |
 
 ## What works
 
@@ -37,7 +37,7 @@ says what works, what is measured and what is missing.
 
 ## What is missing
 
-- AMD's AMF encoder has no zero-copy path from Vulkan in FFmpeg n9.0.2.
+- AMD's AMF encoder has no zero-copy path from Vulkan in FFmpeg n9.1.
 - Software encoders (libaom, SVT-AV1, x265) read system memory, so those
   recipes have to copy the frames out of GPU memory.
 - No outside hardware report has arrived yet. The [tester kit](usage/tester.md)

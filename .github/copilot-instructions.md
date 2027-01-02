@@ -110,7 +110,7 @@ Canonical cross-tool context. Read scoped `AGENTS.md` before edits. Rationale: `
 - GPU pre-encode pipeline: Vulkan compute + FFmpeg filters, zero-copy VRAM path; narrows fixed-function encoder BD-rate gap via deband, denoise, grain synthesis, motion hints. Film grain: AV1 AOM or HEVC/VVC H.274.
 - Sibling `VMAFx/vmafx`: quality oracle + autotune. Shared contract `PelorusSideData`: Pelorus writes, vmafx reads.
 - Release `v0.4.0` line: library 0.x, interop ABI 1.6 (`PELORUS_ABI_MAJOR` 1, `PELORUS_ABI_MINOR` 6; ADR-0183, ADR-0214), append-only.
-- FFmpeg base `n9.0.2` / `946fcce07b6dcd0331c8cc609192aeff5e1924f8` (`build-config.env`): build-time SPIR-V, no runtime GLSL (ADR-0143). Shared fix series pin: `build-config.env` (ADR-0185).
+- FFmpeg base `n9.1` / `74e4393595cf2b5857f0da925c4e0dd74ea306e5` (`build-config.env`): build-time SPIR-V, no runtime GLSL (ADR-0143). Shared fix series pin: `build-config.env` (ADR-0185).
 - Forge `VMAFx/pelorus`: `gh repo set-default vmafx/pelorus` before `gh`. Plan: `docs/roadmap.md`, milestones; local `.workingdir/{OPEN,STATE,BACKLOG}.md`.
 - Inventory: README "Modules" table; patch order `ffmpeg-patches/series.txt`. Architecture `docs/architecture/overview.md`; rules `docs/principles.md`.
 
@@ -120,7 +120,7 @@ Canonical cross-tool context. Read scoped `AGENTS.md` before edits. Rationale: `
 2. Public non-void APIs return `pel_result`; check each non-void call or cast `(void)`; no bare `return -1` across API.
 3. No mutable globals, no static-init side effects. Banned: `gets`, `strcpy`, `strcat`, `sprintf`, `strtok`, `atoi`, `atof`, `rand`, `system`.
 4. Shader source once: `ffmpeg-patches/files/vulkan/pelorus_<name>.comp.glsl`; no runtime or inline GLSL. `libpelorus/shaders/*.comp` = fast-gate references. Spec IDs `253`-`255` reserved (workgroup). Descriptor order + push layout match C.
-5. Consumer change -> `ffmpeg-patches/files/` + regenerated stack, same PR; full `series.txt` replay; per-patch apply check insufficient. Shared series applies first via `scripts/fetch-ffmpeg-series.sh` (fail closed). Generic FFmpeg fix -> VMAFx/ffmpeg-patches.
+5. Consumer change -> `ffmpeg-patches/files/` + regenerated stack, same PR; full `series.txt` replay; per-patch apply check insufficient. Shared series applies first via `scripts/fetch-ffmpeg-series.sh` (fail closed). Generic FFmpeg fix -> vidiko/ffmpeg-patches.
 6. Touched files: `-Wall -Wextra -Werror`, clang-format, clang-tidy clean; `// NOLINT` cites reason. New Meson C unit -> `.config/clang-tidy/lane-files.txt` (ADR-0168).
 7. Every commit: zero warnings, fast suite green, deband shader compiles (glslang).
 8. Library code: no `printf`/`fprintf(stderr)`; return `pel_result`, host logs.

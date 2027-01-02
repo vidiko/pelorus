@@ -36,17 +36,17 @@ Measured on an Arc A380 (iHD 26.3.5, vpl-gpu-rt 26.3.5, libvpl 2.17.0),
 at 640x360, 1920x1080 and 3840x2160 alike. Depends on patches 0019 and
 0022.
 ---
- libavcodec/pelorus_sei_fit_qsv.h | 134 ++++++++++++++++++++
- libavcodec/qsvenc.c              |  89 +++++++++++--
+ libavcodec/pelorus_sei_fit_qsv.h | 144 ++++++++++++++++++++
+ libavcodec/qsvenc.c              |  89 ++++++++++--
  libavcodec/qsvenc.h              |   2 +
- 3 files changed, 213 insertions(+), 12 deletions(-)
+ 3 files changed, 223 insertions(+), 12 deletions(-)
 
 diff --git a/libavcodec/pelorus_sei_fit_qsv.h b/libavcodec/pelorus_sei_fit_qsv.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..a943decd0d8fe3b81ef4e53d4dee7ce2322c6863
+index 0000000000000000000000000000000000000000..a41165802ba7da863879271c81f77419cafa7d50
 --- /dev/null
 +++ b/libavcodec/pelorus_sei_fit_qsv.h
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,144 @@
 +/*
 + * Copyright 2026 Lusoris
 + *
@@ -104,6 +104,12 @@ index 0000000000000000000000000000000000000000..a943decd0d8fe3b81ef4e53d4dee7ce2
 + * prevention bytes). */
 +#define PEL_SEI_QSV_HEVC_BUDGET 4040u
 +#define PEL_SEI_QSV_H264_BUDGET 40960u
++
++/* Largest payload the encoder control can describe: mfxPayload.NumBit is an
++ * mfxU32 count of bits, and qsvenc.c keeps 16 bytes of header room. A payload
++ * above it never fits a budget (the budgets above are far smaller), so the
++ * bound changes no valid decision. */
++#define PEL_SEI_QSV_MAX_PAYLOAD ((size_t)(UINT32_MAX / 8u - 16u))
 +
 +/* Bytes of the SEI message the encoder is handed for an `n`-byte payload:
 + * type byte, n / 255 + 1 size bytes, the payload (mfxPayload.BufSize);
@@ -168,7 +174,11 @@ index 0000000000000000000000000000000000000000..a943decd0d8fe3b81ef4e53d4dee7ce2
 +{
 +    size_t keep;
 +
-+    if (pel_sei_qsv_cost(p, n, escaped, budget) <= budget) {
++    /* The cost is never below n (the message length saturates upward), so a
++     * payload that fits has n <= budget; a saturated cost (SIZE_MAX) equals a
++     * budget of SIZE_MAX only, which this bound excludes for the copy. */
++    if (n <= budget && n <= PEL_SEI_QSV_MAX_PAYLOAD &&
++        pel_sei_qsv_cost(p, n, escaped, budget) <= budget) {
 +        memcpy(out, p, n);
 +        return n;
 +    }

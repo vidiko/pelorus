@@ -50,10 +50,10 @@ analyze filter already emits -- no new producer. ADR-0121.
  1 file changed, 386 insertions(+)
 
 diff --git a/libavcodec/libsvtav1.c b/libavcodec/libsvtav1.c
-index 0bcc176243d4a810f8c3b0885928dd3c8a97b0d5..83b893e1e674b4cc5e16f1526a8a20b194e0a89b 100644
+index c4b67d57f9d1aea1f49eca75e4052e77f59db19a..debd79d9463ddcd2d5d56ede474d195640786ca7 100644
 --- a/libavcodec/libsvtav1.c
 +++ b/libavcodec/libsvtav1.c
-@@ -50,6 +50,14 @@ typedef enum eos_status {
+@@ -53,6 +53,14 @@ typedef enum eos_status {
      EOS_RECEIVED
  }EOS_STATUS;
  
@@ -68,7 +68,7 @@ index 0bcc176243d4a810f8c3b0885928dd3c8a97b0d5..83b893e1e674b4cc5e16f1526a8a20b1
  typedef struct SvtContext {
      const AVClass *class;
  
-@@ -70,6 +78,62 @@ typedef struct SvtContext {
+@@ -73,6 +81,62 @@ typedef struct SvtContext {
  
      uint8_t *stats_buf;
  
@@ -131,7 +131,7 @@ index 0bcc176243d4a810f8c3b0885928dd3c8a97b0d5..83b893e1e674b4cc5e16f1526a8a20b1
      // User options.
      AVDictionary *svtav1_opts;
      int enc_mode;
-@@ -441,8 +505,280 @@ static int config_enc_params(EbSvtAv1EncConfiguration *param,
+@@ -469,9 +533,281 @@ static int config_enc_params(EbSvtAv1EncConfiguration *param,
          cpb_props->avg_bitrate = avctx->bit_rate;
      }
  
@@ -216,9 +216,9 @@ index 0bcc176243d4a810f8c3b0885928dd3c8a97b0d5..83b893e1e674b4cc5e16f1526a8a20b1
 +    if (svt_enc->pelorus_roi_nevts > svt_enc->pelorus_roi_peak)
 +        svt_enc->pelorus_roi_peak = svt_enc->pelorus_roi_nevts;
 +    svt_enc->pelorus_roi_sticky = !neutral;
-+    return 0;
-+}
-+
+     return 0;
+ }
+ 
 +/* Pelorus: a frame without usable ROI data must not inherit the sticky event of
 + * an earlier frame. When the sticky event is non-neutral, build and queue a
 + * neutral one (every superblock in segment 0, zero delta); otherwise nothing
@@ -406,13 +406,14 @@ index 0bcc176243d4a810f8c3b0885928dd3c8a97b0d5..83b893e1e674b4cc5e16f1526a8a20b1
 +        return ret;
 +    }
 +    *out_evt = evt;
-     return 0;
- }
++    return 0;
++}
 +#endif /* SVT_AV1_CHECK_VERSION(1, 6, 0) */
- 
++
  static int read_in_data(EbSvtAv1EncConfiguration *param, const AVFrame *frame,
                           EbBufferHeaderType *header_ptr)
-@@ -595,6 +931,29 @@ static int eb_send_frame(AVCodecContext *avctx, const AVFrame *frame)
+ {
+@@ -884,6 +1220,29 @@ static int eb_send_frame(AVCodecContext *avctx, const AVFrame *frame)
      if (avctx->gop_size == 1)
          headerPtr->pic_type = EB_AV1_KEY_PICTURE;
  
@@ -442,7 +443,7 @@ index 0bcc176243d4a810f8c3b0885928dd3c8a97b0d5..83b893e1e674b4cc5e16f1526a8a20b1
      sd = av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_METADATA);
      if (svt_enc->dovi.cfg.dv_profile && sd) {
          const AVDOVIMetadata *metadata = (const AVDOVIMetadata *)sd->data;
-@@ -618,6 +977,12 @@ static int eb_send_frame(AVCodecContext *avctx, const AVFrame *frame)
+@@ -939,6 +1298,12 @@ static int eb_send_frame(AVCodecContext *avctx, const AVFrame *frame)
      if (svt_ret != EB_ErrorNone)
          return svt_print_error(avctx, svt_ret, "Error sending a frame to encoder");
  
@@ -455,7 +456,7 @@ index 0bcc176243d4a810f8c3b0885928dd3c8a97b0d5..83b893e1e674b4cc5e16f1526a8a20b1
      return 0;
  }
  
-@@ -730,6 +1095,13 @@ static int eb_receive_packet(AVCodecContext *avctx, AVPacket *pkt)
+@@ -1051,6 +1416,13 @@ static int eb_receive_packet(AVCodecContext *avctx, AVPacket *pkt)
      memcpy(pkt->data, headerPtr->p_buffer, headerPtr->n_filled_len);
      memset(pkt->data + headerPtr->n_filled_len, 0, AV_INPUT_BUFFER_PADDING_SIZE);
  
@@ -469,7 +470,7 @@ index 0bcc176243d4a810f8c3b0885928dd3c8a97b0d5..83b893e1e674b4cc5e16f1526a8a20b1
      pkt->size = headerPtr->n_filled_len;
      pkt->pts  = headerPtr->pts;
      pkt->dts  = headerPtr->dts;
-@@ -779,6 +1151,18 @@ static av_cold int eb_enc_close(AVCodecContext *avctx)
+@@ -1100,6 +1472,18 @@ static av_cold int eb_enc_close(AVCodecContext *avctx)
          av_freep(&svt_enc->in_buf);
      }
  
@@ -488,7 +489,7 @@ index 0bcc176243d4a810f8c3b0885928dd3c8a97b0d5..83b893e1e674b4cc5e16f1526a8a20b1
      av_buffer_pool_uninit(&svt_enc->pool);
      av_frame_free(&svt_enc->frame);
      ff_dovi_ctx_unref(&svt_enc->dovi);
-@@ -823,6 +1207,8 @@ static const AVOption options[] = {
+@@ -1161,6 +1545,8 @@ static const AVOption options[] = {
          { LEVEL("7.3", 73) },
  #undef LEVEL
  

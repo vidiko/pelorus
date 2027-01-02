@@ -56,6 +56,12 @@
 #define PEL_SEI_QSV_HEVC_BUDGET 4040u
 #define PEL_SEI_QSV_H264_BUDGET 40960u
 
+/* Largest payload the encoder control can describe: mfxPayload.NumBit is an
+ * mfxU32 count of bits, and qsvenc.c keeps 16 bytes of header room. A payload
+ * above it never fits a budget (the budgets above are far smaller), so the
+ * bound changes no valid decision. */
+#define PEL_SEI_QSV_MAX_PAYLOAD ((size_t)(UINT32_MAX / 8u - 16u))
+
 /* Bytes of the SEI message the encoder is handed for an `n`-byte payload:
  * type byte, n / 255 + 1 size bytes, the payload (mfxPayload.BufSize);
  * saturates at SIZE_MAX (#389). */
@@ -119,7 +125,11 @@ static inline size_t pel_sei_qsv_fit(const uint8_t *p, size_t n, int escaped, si
 {
     size_t keep;
 
-    if (pel_sei_qsv_cost(p, n, escaped, budget) <= budget) {
+    /* The cost is never below n (the message length saturates upward), so a
+     * payload that fits has n <= budget; a saturated cost (SIZE_MAX) equals a
+     * budget of SIZE_MAX only, which this bound excludes for the copy. */
+    if (n <= budget && n <= PEL_SEI_QSV_MAX_PAYLOAD &&
+        pel_sei_qsv_cost(p, n, escaped, budget) <= budget) {
         memcpy(out, p, n);
         return n;
     }

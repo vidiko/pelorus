@@ -48,6 +48,7 @@
 #include "libavutil/opt.h"
 #include "libavutil/pixdesc.h"
 #include "libavutil/rational.h"
+#include "libavutil/refstruct.h"
 #include "pelorus_analyze_maps.h"
 #include "pelorus_sidedata.h"
 #include "pelorus_sidedata_attach.h"
@@ -77,7 +78,7 @@ typedef struct PelorusAnalyzeVulkanContext {
     FFVkExecPool e;
     AVVulkanDeviceQueueFamily *qf;
     FFVulkanShader shd;
-    AVBufferPool *stat_buf_pool;
+    AVRefStructPool *stat_buf_pool;
 
     double flat_thr; /* per-tile variance below which a tile is banding-prone */
 
@@ -641,13 +642,15 @@ static int analyze_dispatch(PelorusAnalyzeVulkanContext *s, AVFrame *in, FFVkBuf
     FFVkExecContext *exec = ff_vk_exec_get(vkctx, &s->e);
     int err;
 
-    ff_vk_exec_start(vkctx, exec);
+    err = ff_vk_exec_start(vkctx, exec);
+    if (err < 0)
+        return err; /* nothing recorded, nothing to discard */
     err = ff_vk_exec_add_dep_frame(vkctx, exec, in, VK_PIPELINE_STAGE_2_NONE,
                                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
     if (err >= 0)
         err = ff_vk_create_imageviews(vkctx, exec, views, in, FF_VK_REP_FLOAT);
     if (err < 0) {
-        ff_vk_exec_discard_deps(vkctx, exec);
+        ff_vk_exec_discard(vkctx, exec);
         return err;
     }
     ff_vk_shader_update_img_array(vkctx, exec, &s->shd, in, views, 0, 0, VK_IMAGE_LAYOUT_GENERAL,
@@ -660,7 +663,7 @@ static int analyze_dispatch(PelorusAnalyzeVulkanContext *s, AVFrame *in, FFVkBuf
     err = ff_vk_shader_update_desc_buffer(vkctx, exec, &s->shd, 0, 1, 0, buf_vk, 0, buf_vk->size,
                                           VK_FORMAT_UNDEFINED);
     if (err < 0) {
-        ff_vk_exec_discard_deps(vkctx, exec);
+        ff_vk_exec_discard(vkctx, exec);
         return err;
     }
     ff_vk_exec_bind_shader(vkctx, exec, &s->shd);
@@ -669,7 +672,7 @@ static int analyze_dispatch(PelorusAnalyzeVulkanContext *s, AVFrame *in, FFVkBuf
     vk->CmdDispatch(exec->buf, (uint32_t)s->grid_cols, (uint32_t)s->grid_rows, 1);
     analyze_record_host_barrier(vk, exec, buf_vk);
 
-    err = ff_vk_exec_submit(vkctx, exec); /* discards its dependencies on failure */
+    err = ff_vk_exec_submit(vkctx, exec); /* discards the exec itself on failure */
     if (err < 0)
         return err;
     ff_vk_exec_wait(vkctx, exec);
@@ -679,7 +682,7 @@ static int analyze_dispatch(PelorusAnalyzeVulkanContext *s, AVFrame *in, FFVkBuf
 /* Run the reduction into a pooled host-visible buffer (five uint spans,
  * var/edge/grad/valid/mean, each grid_cols * grid_rows long) and point `tv` at
  * them. The caller keeps *buf alive while it reads `tv`. */
-static int analyze_reduce(PelorusAnalyzeVulkanContext *s, AVFrame *in, AVBufferRef **buf,
+static int analyze_reduce(PelorusAnalyzeVulkanContext *s, AVFrame *in, FFVkBuffer **buf,
                           PelAnTiles *tv)
 {
     FFVulkanContext *vkctx = &s->vkctx;
@@ -702,7 +705,7 @@ static int analyze_reduce(PelorusAnalyzeVulkanContext *s, AVFrame *in, AVBufferR
             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     if (err < 0)
         return err;
-    buf_vk = (FFVkBuffer *)(*buf)->data;
+    buf_vk = *buf;
     err = analyze_dispatch(s, in, buf_vk, &pc);
     if (err < 0)
         return err;
@@ -722,7 +725,7 @@ static int analyze_vulkan_filter_frame(AVFilterLink *link, AVFrame *in)
 {
     AVFilterContext *ctx = link->dst;
     PelorusAnalyzeVulkanContext *s = ctx->priv;
-    AVBufferRef *buf = NULL;
+    FFVkBuffer *buf = NULL;
     PelAnTiles tv;
     int err = 0;
 
@@ -743,7 +746,7 @@ static int analyze_vulkan_filter_frame(AVFilterLink *link, AVFrame *in)
     }
     if (err >= 0 && s->roi)
         err = attach_roi(s, in);
-    av_buffer_unref(&buf);
+    av_refstruct_unref(&buf);
     if (err < 0) {
         av_frame_free(&in);
         return err;
@@ -758,7 +761,7 @@ static void analyze_vulkan_uninit(AVFilterContext *avctx)
 
     ff_vk_exec_pool_free(vkctx, &s->e);
     ff_vk_shader_free(vkctx, &s->shd);
-    av_buffer_pool_uninit(&s->stat_buf_pool);
+    av_refstruct_pool_uninit(&s->stat_buf_pool);
     analyze_free_grid(s);
     ff_vk_uninit(&s->vkctx);
     s->initialized = 0;

@@ -23,7 +23,7 @@ worktree, and preserves the caller checkout. It applies the shared FFmpeg fix
 series first (`scripts/fetch-ffmpeg-series.sh`, ADR-0185; needs network access,
 `cosign` and an authenticated `gh`) and formats the range above the series tip,
 so a generic FFmpeg fix never lands in a Pelorus patch: it goes to
-VMAFx/ffmpeg-patches.
+vidiko/ffmpeg-patches.
 
 Run the command twice and prove every numbered patch is byte-identical. Then
 use `ffmpeg-apply-patches`; regeneration alone is not verification.

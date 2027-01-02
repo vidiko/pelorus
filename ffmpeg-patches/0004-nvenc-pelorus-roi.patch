@@ -35,10 +35,10 @@ Requires the ffnvcodec headers' qpDeltaMap support (guarded; no-ops without it).
  5 files changed, 170 insertions(+)
 
 diff --git a/libavcodec/nvenc.c b/libavcodec/nvenc.c
-index d30b8645d3b37280be1d4bd757376835b1008f68..606b40b2226385d158c391d6aea01fd92f038f0a 100644
+index 9a4e84f870b27ebe7d6e7462cedc8e7c6ceb4d25..edaf4995ab5ccc1f6e5ffcdc186d76e757578668 100644
 --- a/libavcodec/nvenc.c
 +++ b/libavcodec/nvenc.c
-@@ -993,6 +993,39 @@ static av_cold int nvenc_recalc_surfaces(AVCodecContext *avctx)
+@@ -1015,6 +1015,39 @@ static av_cold int nvenc_recalc_surfaces(AVCodecContext *avctx)
      return 0;
  }
  
@@ -78,7 +78,7 @@ index d30b8645d3b37280be1d4bd757376835b1008f68..606b40b2226385d158c391d6aea01fd9
  static av_cold int nvenc_setup_rate_control(AVCodecContext *avctx)
  {
      NvencContext *ctx = avctx->priv_data;
-@@ -1065,6 +1098,28 @@ static av_cold int nvenc_setup_rate_control(AVCodecContext *avctx)
+@@ -1087,6 +1120,28 @@ static av_cold int nvenc_setup_rate_control(AVCodecContext *avctx)
          av_log(avctx, AV_LOG_VERBOSE, "Temporal AQ enabled.\n");
      }
  
@@ -107,7 +107,7 @@ index d30b8645d3b37280be1d4bd757376835b1008f68..606b40b2226385d158c391d6aea01fd9
      if (ctx->rc_lookahead > 0) {
          int lkd_bound = FFMIN(ctx->nb_surfaces, ctx->async_depth) -
                          ctx->encode_config.frameIntervalP - 4;
-@@ -2062,6 +2117,7 @@ av_cold int ff_nvenc_encode_close(AVCodecContext *avctx)
+@@ -2087,6 +2142,7 @@ av_cold int ff_nvenc_encode_close(AVCodecContext *avctx)
      av_frame_free(&ctx->frame);
  
      av_freep(&ctx->sei_data);
@@ -115,7 +115,7 @@ index d30b8645d3b37280be1d4bd757376835b1008f68..606b40b2226385d158c391d6aea01fd9
  
      if (ctx->nvencoder) {
          p_nvenc->nvEncDestroyEncoder(ctx->nvencoder);
-@@ -2988,6 +3044,95 @@ static int nvenc_set_mastering_display_data(AVCodecContext *avctx, const AVFrame
+@@ -3039,6 +3095,95 @@ static int nvenc_set_mastering_display_data(AVCodecContext *avctx, const AVFrame
  }
  #endif
  
@@ -211,7 +211,7 @@ index d30b8645d3b37280be1d4bd757376835b1008f68..606b40b2226385d158c391d6aea01fd9
  static int nvenc_send_frame(AVCodecContext *avctx, const AVFrame *frame)
  {
      NVENCSTATUS nv_status;
-@@ -3123,6 +3268,10 @@ static int nvenc_send_frame(AVCodecContext *avctx, const AVFrame *frame)
+@@ -3174,6 +3319,10 @@ static int nvenc_send_frame(AVCodecContext *avctx, const AVFrame *frame)
          if (res < 0)
              return res;
  
@@ -223,10 +223,10 @@ index d30b8645d3b37280be1d4bd757376835b1008f68..606b40b2226385d158c391d6aea01fd9
      } else {
          pic_params.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
 diff --git a/libavcodec/nvenc.h b/libavcodec/nvenc.h
-index 738fc0e8c99d9fd52ac56ad42fc9273fbfa5f126..212e1fda7e8229130bf05976b399609faf1b88b4 100644
+index 7bb74a17a980963410da1f3cd42a18052b1231ef..44464ee678223970e2b603d37b070bb145f35e8a 100644
 --- a/libavcodec/nvenc.h
 +++ b/libavcodec/nvenc.h
-@@ -276,6 +276,21 @@ typedef struct NvencContext
+@@ -277,6 +277,21 @@ typedef struct NvencContext
      int cbr_padding;
      int multiview, multiview_supported;
      int display_sei_sent;

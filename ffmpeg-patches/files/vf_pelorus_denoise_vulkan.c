@@ -60,6 +60,7 @@
 #include "libavutil/mem.h"
 #include "libavutil/opt.h"
 #include "libavutil/pixdesc.h"
+#include "libavutil/refstruct.h"
 #include "pelorus_mc_handoff.h"
 #include "pelorus_sidedata.h"
 #include "pelorus_sidedata_attach.h"
@@ -120,7 +121,7 @@ typedef struct PelorusDenoiseVulkanContext {
     FFVkExecPool e;
     AVVulkanDeviceQueueFamily *qf;
     FFVulkanShader shd;
-    AVBufferPool *stat_buf_pool;
+    AVRefStructPool *stat_buf_pool;
 
     /* push constants — mirror the std430 block in the .comp.glsl, byte-for-byte */
     struct {
@@ -178,8 +179,8 @@ typedef struct PelorusDenoiseVulkanContext {
 
     /* Per-frame MV (quarter-pel int16 (dx,dy)) + confidence (uint8) grids,
      * parsed from PEL_SEC_MOTION / PEL_SEC_MOTION_CONF and uploaded as SSBOs. */
-    AVBufferPool *mv_buf_pool;
-    AVBufferPool *conf_buf_pool;
+    AVRefStructPool *mv_buf_pool;
+    AVRefStructPool *conf_buf_pool;
     int mc_grid_warned; /* the unmappable-grid warning was logged once */
     int mc_grid_assumed_warned; /* the assumed-default-bsize warning was logged once */
 
@@ -522,7 +523,7 @@ static void denoise_set_grid(PelorusDenoiseVulkanContext *s, int gc, int gr, int
 }
 
 static int denoise_take_motion(PelorusDenoiseVulkanContext *s, const AVFrame *cur, uint64_t seq,
-                               int width, int height, AVBufferRef **mv, AVBufferRef **conf)
+                               int width, int height, FFVkBuffer **mv, FFVkBuffer **conf)
 {
     PelorusMcEntry entry;
     int pitch;
@@ -548,9 +549,9 @@ static int denoise_take_motion(PelorusDenoiseVulkanContext *s, const AVFrame *cu
 }
 
 static int denoise_alloc_motion_buffers(PelorusDenoiseVulkanContext *s, const uint8_t *mv_field,
-                                       const uint8_t *conf_field, int gc, int gr, int pitch,
-                                       uint64_t cells, AVBufferRef **mvbuf_out,
-                                       AVBufferRef **confbuf_out)
+                                        const uint8_t *conf_field, int gc, int gr, int pitch,
+                                        uint64_t cells, FFVkBuffer **mvbuf_out,
+                                        FFVkBuffer **confbuf_out)
 {
     int err;
     uint64_t ncells = mv_field ? cells : 1;
@@ -573,8 +574,8 @@ static int denoise_alloc_motion_buffers(PelorusDenoiseVulkanContext *s, const ui
     if (err < 0)
         return err;
 
-    mvbuf_vk = (FFVkBuffer *)(*mvbuf_out)->data;
-    confbuf_vk = (FFVkBuffer *)(*confbuf_out)->data;
+    mvbuf_vk = *mvbuf_out;
+    confbuf_vk = *confbuf_out;
 
     if (mv_field) {
         uint32_t *md = (uint32_t *)mvbuf_vk->mapped_mem;
@@ -595,9 +596,9 @@ static int denoise_alloc_motion_buffers(PelorusDenoiseVulkanContext *s, const ui
     return 0;
 }
 
-static int denoise_setup_buffers(PelorusDenoiseVulkanContext *s, const AVFrame *cur,
-                                uint64_t seq, int width, int height, AVBufferRef **buf,
-                                AVBufferRef **mvbuf, AVBufferRef **confbuf)
+static int denoise_setup_buffers(PelorusDenoiseVulkanContext *s, const AVFrame *cur, uint64_t seq,
+                                 int width, int height, FFVkBuffer **buf, FFVkBuffer **mvbuf,
+                                 FFVkBuffer **confbuf)
 {
     int err;
     const uint8_t *mv_field = NULL, *conf_field = NULL;
@@ -687,17 +688,17 @@ static int denoise_add_dep_frames(FFVulkanContext *vkctx, FFVkExecContext *exec,
 
 static int denoise_bind_descriptors(PelorusDenoiseVulkanContext *s, FFVkExecContext *exec,
                                     AVFrame *out, AVFrame *cur, AVFrame *const bound_prev[],
-                                    AVFrame *bound_next, const DenoiseViews *views,
-                                    FFVkBuffer *buf_vk, AVBufferRef **mvbuf, AVBufferRef **confbuf)
+                                    AVFrame *bound_next, DenoiseViews *views, FFVkBuffer *buf_vk,
+                                    FFVkBuffer **mvbuf, FFVkBuffer **confbuf)
 {
     int err, i;
     FFVulkanContext *vkctx = &s->vkctx;
-    FFVkBuffer *mvbuf_vk = (FFVkBuffer *)(*mvbuf)->data;
-    FFVkBuffer *confbuf_vk = (FFVkBuffer *)(*confbuf)->data;
+    FFVkBuffer *mvbuf_vk = *mvbuf;
+    FFVkBuffer *confbuf_vk = *confbuf;
 
     /* Bind: cur=0, prev0..prev3 = 1..4, stat_buffer=5, mv_grid=6, conf_grid=7,
-     * output=8, next0=9 (forward-lookahead, LAST). The MV/conf buffers are handed
-     * to the exec as deps so they outlive an async (meta=0) submit. */
+     * output=8, next0=9 (forward-lookahead, LAST). The MV/conf buffers are moved
+     * into the exec's refstruct deps so they outlive an async (meta=0) submit. */
     ff_vk_shader_update_img_array(vkctx, exec, &s->shd, cur, views->cur, 0, 0,
                                   VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE);
     for (i = 0; i < PEL_DENOISE_MAX_PREV; i++)
@@ -717,14 +718,8 @@ static int denoise_bind_descriptors(PelorusDenoiseVulkanContext *s, FFVkExecCont
                                          confbuf_vk->size, VK_FORMAT_UNDEFINED);
     if (err < 0)
         return err;
-    err = ff_vk_exec_add_dep_buf(vkctx, exec, mvbuf, 1, 0);
-    if (err < 0)
-        return err;
-    *mvbuf = NULL;
-    err = ff_vk_exec_add_dep_buf(vkctx, exec, confbuf, 1, 0);
-    if (err < 0)
-        return err;
-    *confbuf = NULL;
+    ff_vk_exec_move_dep_refstruct(vkctx, exec, mvbuf);   /* *mvbuf is NULL from here */
+    ff_vk_exec_move_dep_refstruct(vkctx, exec, confbuf); /* *confbuf is NULL from here */
     ff_vk_shader_update_img_array(vkctx, exec, &s->shd, out, views->out, 0, 8,
                                   VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE);
     ff_vk_shader_update_img_array(vkctx, exec, &s->shd, bound_next, views->next, 0, 9,
@@ -855,8 +850,8 @@ static void denoise_post_dispatch_barrier(FFVulkanFunctions *vk, FFVkExecContext
 }
 
 static int denoise_finish_exec(PelorusDenoiseVulkanContext *s, FFVkExecContext *exec,
-                               FFVkBuffer *buf_vk, AVBufferRef **buf,
-                               const PelorusDenoiseBuf **acc_out, AVBufferRef **buf_out)
+                               FFVkBuffer *buf_vk, FFVkBuffer **buf,
+                               const PelorusDenoiseBuf **acc_out, FFVkBuffer **buf_out)
 {
     int err;
     FFVulkanContext *vkctx = &s->vkctx;
@@ -876,10 +871,7 @@ static int denoise_finish_exec(PelorusDenoiseVulkanContext *s, FFVkExecContext *
     /* meta=0: no readback, no sync point — just submit and return. The stat
      * buffer bound at 5 is never read back, but it must outlive the async submit
      * (same treatment as the mv/conf buffers above). */
-    err = ff_vk_exec_add_dep_buf(vkctx, exec, buf, 1, 0);
-    if (err < 0)
-        return err;
-    *buf = NULL;
+    ff_vk_exec_move_dep_refstruct(vkctx, exec, buf); /* *buf is NULL from here */
     return ff_vk_exec_submit(vkctx, exec);
 }
 
@@ -893,16 +885,16 @@ static int denoise_finish_exec(PelorusDenoiseVulkanContext *s, FFVkExecContext *
  * bound to cur as filler and actual_next is 0 (the forward tap never fires). */
 static int denoise_dispatch(PelorusDenoiseVulkanContext *s, AVFrame *out, AVFrame *cur,
                             uint64_t seq, AVFrame *const prev[], int actual_prev, AVFrame *next,
-                            const PelorusDenoiseBuf **acc_out, AVBufferRef **buf_out)
+                            const PelorusDenoiseBuf **acc_out, FFVkBuffer **buf_out)
 {
     int err = 0, i;
     FFVulkanContext *vkctx = &s->vkctx;
-    FFVkExecContext *exec = NULL;
+    FFVkExecContext *exec;
     AVFrame *bound_prev[PEL_DENOISE_MAX_PREV], *bound_next = next ? next : cur;
     DenoiseViews views;
     VkImageMemoryBarrier2 img_bar[64];
     int nb_img_bar = 0;
-    AVBufferRef *buf = NULL, *mvbuf = NULL, *confbuf = NULL;
+    FFVkBuffer *buf = NULL, *mvbuf = NULL, *confbuf = NULL;
     FFVkBuffer *buf_vk;
 
     *acc_out = NULL;
@@ -918,15 +910,22 @@ static int denoise_dispatch(PelorusDenoiseVulkanContext *s, AVFrame *out, AVFram
     s->opts.want_meta = s->meta;
 
     RET(denoise_setup_buffers(s, cur, seq, out->width, out->height, &buf, &mvbuf, &confbuf));
-    buf_vk = (FFVkBuffer *)buf->data;
+    buf_vk = buf;
 
     exec = ff_vk_exec_get(vkctx, &s->e);
     RET(ff_vk_exec_start(vkctx, exec));
 
-    RET(denoise_add_dep_frames(vkctx, exec, out, cur, bound_prev, actual_prev, next, bound_next,
-                               &views));
-    RET(denoise_bind_descriptors(s, exec, out, cur, bound_prev, bound_next, &views, buf_vk, &mvbuf,
-                                 &confbuf));
+    /* A failed ff_vk_exec_start() leaves nothing to release (RET above). From
+     * here until submit, a recording failure discards the started exec; a
+     * failed submit (denoise_finish_exec) cleans up after itself. */
+    err = denoise_add_dep_frames(vkctx, exec, out, cur, bound_prev, actual_prev, next, bound_next,
+                                 &views);
+    if (err >= 0)
+        err = denoise_bind_descriptors(s, exec, out, cur, bound_prev, bound_next, &views, buf_vk,
+                                       &mvbuf, &confbuf);
+    if (err < 0)
+        ff_vk_exec_discard(vkctx, exec);
+    RET(err);
 
     denoise_collect_barriers(vkctx, exec, out, cur, bound_prev, actual_prev, next, bound_next,
                              img_bar, &nb_img_bar);
@@ -937,11 +936,9 @@ static int denoise_dispatch(PelorusDenoiseVulkanContext *s, AVFrame *out, AVFram
     return 0;
 
 fail:
-    if (exec)
-        ff_vk_exec_discard_deps(vkctx, exec);
-    av_buffer_unref(&buf);
-    av_buffer_unref(&mvbuf);
-    av_buffer_unref(&confbuf);
+    av_refstruct_unref(&buf);
+    av_refstruct_unref(&mvbuf);
+    av_refstruct_unref(&confbuf);
     return err;
 }
 
@@ -952,7 +949,7 @@ static int denoise_run(AVFilterContext *ctx, AVFrame *out, AVFrame *cur, uint64_
     PelorusDenoiseVulkanContext *s = ctx->priv;
     AVFrame *const *prev = (AVFrame *const *)s->ring;
     const PelorusDenoiseBuf *acc = NULL;
-    AVBufferRef *buf = NULL;
+    FFVkBuffer *buf = NULL;
     int actual_prev;
 
     if (!s->initialized) {
@@ -974,18 +971,18 @@ static int denoise_run(AVFilterContext *ctx, AVFrame *out, AVFrame *cur, uint64_
     s->frame_idx++;
     err = av_frame_copy_props(out, cur);
     if (err < 0) {
-        av_buffer_unref(&buf);
+        av_refstruct_unref(&buf);
         return err;
     }
 
     if (s->meta && acc) {
         err = attach_interop(s, out, acc);
         if (err < 0) {
-            av_buffer_unref(&buf);
+            av_refstruct_unref(&buf);
             return err;
         }
     }
-    av_buffer_unref(&buf);
+    av_refstruct_unref(&buf);
     return 0;
 }
 
@@ -1128,9 +1125,9 @@ static void denoise_vulkan_uninit(AVFilterContext *avctx)
 
     ff_vk_exec_pool_free(vkctx, &s->e);
     ff_vk_shader_free(vkctx, &s->shd);
-    av_buffer_pool_uninit(&s->stat_buf_pool);
-    av_buffer_pool_uninit(&s->mv_buf_pool);
-    av_buffer_pool_uninit(&s->conf_buf_pool);
+    av_refstruct_pool_uninit(&s->stat_buf_pool);
+    av_refstruct_pool_uninit(&s->mv_buf_pool);
+    av_refstruct_pool_uninit(&s->conf_buf_pool);
     ff_vk_uninit(&s->vkctx);
     s->initialized = 0;
 }

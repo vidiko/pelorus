@@ -1,6 +1,6 @@
-# Ordered list of Pelorus patches against FFmpeg n9.0.2 at
-# 946fcce07b6dcd0331c8cc609192aeff5e1924f8, on top of the shared FFmpeg fix
-# series pinned in root build-config.env (FFMPEG_SERIES_*, VMAFx/ffmpeg-patches,
+# Ordered list of Pelorus patches against FFmpeg n9.1 at
+# 74e4393595cf2b5857f0da925c4e0dd74ea306e5, on top of the shared FFmpeg fix
+# series pinned in root build-config.env (FFMPEG_SERIES_*, vidiko/ffmpeg-patches,
 # ADR-0185). Apply that series first, in its own series.txt order, then this
 # list; scripts/fetch-ffmpeg-series.sh of the Pelorus repository fetches and
 # verifies it, and the NOTICE of a released archive names its tag and sha256.

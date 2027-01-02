@@ -340,7 +340,8 @@ and the replay then fails unless `NVENC_SMOKE_SKIP` (SEI smoke),
 `DOC_RECIPES_SKIP` (documented zero-copy recipes,
 [ADR-0240](../adr/0240-doc-recipes-run-verbatim.md)) and
 `MC_GAIN_SKIP` (mc subgroup gain check,
-[ADR-0256](../adr/0256-mc-sad-gain-wall-time-threshold.md))
+[ADR-0256](../adr/0256-mc-sad-gain-wall-time-threshold.md),
+[ADR-0264](../adr/0264-mc-gain-paired-comparison.md))
 name the reason each smoke prints, so a GPU host whose driver or device went
 missing cannot pass by accident
 ([ADR-0189](../adr/0189-named-nvenc-smoke-skip.md)). On a machine without an
@@ -357,17 +358,30 @@ NVENC_SMOKE_SKIP="Cannot load libcuda.so.1" \
   FFMPEG_REPO=/absolute/path/to/ffmpeg ./test/build-and-run.sh
 ```
 
-The Meson `mc-gain` test runs serially (`meson.build`) to keep other GPU tests
-from distorting its wall-time arms. Its runner requires explicit device-list
-end markers and errors at the eight-index cap. A known driver mismatch returns
-`SKIP: inconclusive` before measurement; the normal `no guarded device` allowance
-does not cover it. Re-record with `--make-record --tree-ffmpeg BIN` after a driver
-or workload change. Replace matching device entries with the emitted lines;
-after a workload change, replace the whole `devices` list because old entries
-are bound to the old workload. Entries include `workload_sha256` and require
-bsize=8/32; the command validates rounded JSON lines and fails if none are emitted
-([ADR-0256](../adr/0256-mc-sad-gain-wall-time-threshold.md),
-`ffmpeg-patches/test/mc-gain-smoke.py --self-test`).
+The mc gain check times two builds of the same stack in the same rounds: the
+shipped one and one whose `pelorus_mc` shader reduces through the barrier tree
+([ADR-0264](../adr/0264-mc-gain-paired-comparison.md)). The replay builds the
+second binary itself, then links the shipped one again and requires it to be
+byte-identical. To run the check by hand, set `FFMPEG_BIN` to the shipped binary
+and `TREE_FFMPEG_BIN` to the tree binary. Generate the tree shader with
+`ffmpeg-patches/test/mc-gain-smoke.py --tree-shader IN OUT`. Copy the shipped
+`ffmpeg` out of the patched FFmpeg tree first, because the next step overwrites
+it. Then put the generated shader in place of
+`libavfilter/vulkan/pelorus_mc.comp.glsl` in that tree and run `make ffmpeg`
+there. On a host with a recorded device, an unset
+`TREE_FFMPEG_BIN` exits 77 with its own reason, which the
+`no guarded device` allowance does not cover. Two identical files are an error.
+
+A driver that differs from the record prints a note, and the check still
+measures. Run a shader change against the existing record first. If it fails,
+the gain is lost: fix the shader, and never re-record to make a slowdown pass.
+Re-record with `--make-record --tree-ffmpeg BIN` after a workload change. Replace matching device
+entries with the emitted lines; after a workload change, replace the whole
+`devices` list, because every entry carries its `workload_sha256`. The command
+validates each emitted line and fails if none are emitted. The Meson `mc-gain`
+test runs serially (`meson.build`) to keep other GPU tests off the device.
+`ffmpeg-patches/test/mc-gain-smoke.py --self-test` covers these rules without a
+GPU.
 
 ### Windows replay (MSYS2 UCRT64)
 
@@ -377,7 +391,7 @@ bsize=8/32; the command validates rounded JSON lines and fails if none are emitt
 
 Pelorus's 23 patches do not apply to stock FFmpeg. They apply on top of the
 shared FFmpeg fix series, a separate release of
-[VMAFx/ffmpeg-patches](https://github.com/VMAFx/ffmpeg-patches) that holds the
+[vidiko/ffmpeg-patches](https://github.com/vidiko/ffmpeg-patches) that holds the
 FFmpeg fixes every VMAFx project needs
 ([ADR-0185](../adr/0185-shared-ffmpeg-fix-series.md)). You do not download it
 by hand: `generate.sh`, `test/build-and-run.sh` and
@@ -439,7 +453,7 @@ grep -Ev '^(#|$)' ffmpeg-patches/series.txt | sed "s#^#$PWD/ffmpeg-patches/#" | 
 ```
 
 `build-config.env` holds the pin: `FFMPEG_SERIES_REPO` (the series
-repository, `VMAFx/ffmpeg-patches`), `FFMPEG_SERIES_TAG`, `FFMPEG_SERIES_COMMIT`
+repository, `vidiko/ffmpeg-patches`), `FFMPEG_SERIES_TAG`, `FFMPEG_SERIES_COMMIT`
 (the commit the tag names) and `FFMPEG_SERIES_SHA256` (of the tarball). To
 move to another series release, change the last three together from that
 release's notes, run `scripts/fetch-ffmpeg-series.sh --self-test` (it

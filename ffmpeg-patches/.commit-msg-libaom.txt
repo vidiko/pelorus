@@ -24,8 +24,9 @@ region wins on overlap). Reuses the same standard ROI side data the merged
 vf_pelorus_analyze (roi=1, ADR-0114 Tier 0) already emits — no new producer.
 
 Portable + graceful degrade (ships to all users, not the dev box):
-- the ROI segment map is allocated once at the encoder's mode-info grid
-  (frame size aligned to 8 luma px, /4); libaom deep-copies it per control call.
+- the ROI segment map is allocated at init and again on each reconfiguration
+  (the old map is freed first), at the encoder's mode-info grid (frame size
+  aligned to 8 luma px, /4); libaom deep-copies it per control call.
 - a frame with no ROI side data, or whose regions all resolve to delta 0,
   pushes nothing, so encoder behaviour is unchanged.
 - AOME_SET_ROI_MAP control failure is non-fatal: one warning, then the frame
