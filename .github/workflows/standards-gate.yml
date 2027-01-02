@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     env:
-      PRAETOR_REF: 159e6ea613fd149e1fcb0d73c9cbd6f04c2971b9
+      PRAETOR_REF: 45a87cfd20530e450bdbe59956edd7ce3a998b07
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
