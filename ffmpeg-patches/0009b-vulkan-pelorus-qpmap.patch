@@ -78,10 +78,10 @@ R32_SINT map without a fillable usage, so the probe disables steering there.
  6 files changed, 1741 insertions(+)
 
 diff --git a/configure b/configure
-index c48d505ef83e256ef1c58707be12ae899c42fba3..778d4611dc130086e92de19574212f8842a4c926 100755
+index 88719f708160317158610f67e55ee35a23bc7322..425d4261e99d2883b5966060490a0d971f2c011e 100755
 --- a/configure
 +++ b/configure
-@@ -2765,6 +2765,7 @@ CONFIG_EXTRA="
+@@ -2766,6 +2766,7 @@ CONFIG_EXTRA="
      msmpeg4dec
      msmpeg4enc
      mss34dsp
@@ -89,7 +89,7 @@ index c48d505ef83e256ef1c58707be12ae899c42fba3..778d4611dc130086e92de19574212f88
      pixblockdsp
      qpeldsp
      qsv
-@@ -3538,6 +3539,11 @@ vaapi_encode_deps="vaapi"
+@@ -3539,6 +3540,11 @@ vaapi_encode_deps="vaapi"
  vulkan_1_4_deps="vulkan"
  vulkan_encode_deps="vulkan"
  vulkan_seg_gather_deps="vulkan spirv_compiler"

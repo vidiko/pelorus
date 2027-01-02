@@ -51,7 +51,7 @@ encoders need a `hwdownload`.
 | 2 | `pelorus_dehalo_vulkan` | **ringing / "halos"** around the line-art | `blur` (de-ring radius), `darkstr` / `brightstr` (dark/bright halo strength) |
 | 3 | `pelorus_aa_vulkan` | **jaggies / aliasing** on lines (warp AA + line-darkening) | `depth` (warp strength), `blur`, `darkstr` (line darkening) |
 | 4 | `pelorus_deband_vulkan` | **banding** on the flats (smart f3kdb + dither) | `range`, `thry`, `dither=bluenoise`, `dynamic=1`, `protect=1` |
-| — | `-pelorus_roi 1` (supported encoder) | the encoder **honors** the stage-1 ROI map; representation is encoder-specific (dense NVENC map, eligible HEVC QSV MBQP, stock QSV rectangles otherwise, or segmented/native maps) | prefer constant-QP, AQ off; see encoder-specific scope |
+| — | `-pelorus_roi 1` (supported encoder) | the encoder **honors** the stage-1 ROI map; representation is encoder-specific (dense NVENC map, eligible HEVC QSV MBQP, stock QSV rectangles otherwise, or segmented/native maps) | prefer constant-QP, AQ off; some QSV encoders ignore the map ([which ones](../backends/qsv-roi.md#which-encoders-act-on-roi)) |
 
 Per-filter docs: [analyze](../metrics/analyze.md) · [dehalo](../metrics/dehalo.md)
 · [aa](../metrics/aa.md) · [deband](../metrics/deband.md). Encoder ROI steering:
@@ -75,13 +75,7 @@ suit your source:
 
 ## The 10-bit rule (do not skip)
 
-The chain runs at **10-bit end to end** (`format=yuv420p10le` in, `format=p010le`
-out). This is not optional for deband: at 8-bit and low bitrate the encoder
-**quantizes the dither away and re-bands**, so the banding reduction never
-reaches the decoded output — the documented v0.1 "8-bit wash" lesson
-([bench-results.md v0.1](../development/bench-results.md), [research 0101](../research/0101-smart-deband.md)).
-10-bit gives the dithered gradient the headroom to survive quantization. Prefer
-10-bit output even for 8-bit delivery.
+Prefer **10-bit end to end** (`format=yuv420p10le` in, `format=p010le` out), even for 8-bit delivery. At low bitrates an 8-bit encode can bring back the bands that the filter removed ([v0.1 benchmark](../development/bench-results.md#v010--deband-synthetic-banding-gradient-8-bit-640360-24f), [research 0101](../research/0101-smart-deband.md)). In the [v0.20 benchmark](../development/bench-results.md#v020--10-bit-deband-re-proved-on-one-yuv420p10le-pipeline-filter-works-gain-does-not-survive-nvenc-honest-negative), `hevc_nvenc` quantized away the default dither even at 10 bits. On gradients that still show banding, try the [static `bayer8` settings](../metrics/deband.md#interactions--limitations) and check the encoded clip.
 
 ## The encoder-steering rule
 
@@ -93,6 +87,9 @@ right rate control:
 - **QSV dense maps are HEVC-only.** `-q:v N` sets the QScale flag needed for
   CQP; `-global_quality N` alone selects ICQ and falls back to stock rectangles.
   `av1_qsv` has no `-pelorus_roi` option.
+- **A UHD Graphics 770 under Windows ignores the rectangles** for `hevc_qsv` at
+  constant QP unless `-low_power 1` is set, and logs no warning
+  ([which QSV encoders act on ROI](../backends/qsv-roi.md#which-encoders-act-on-roi)).
 - **Native Vulkan-Video encoders honour the map only where the driver allows.**
   Mesa RADV (25.0.7 and 26.2.4) encodes `h264_vulkan` and `hevc_vulkan` but
   currently ignores `-pelorus_roi 1`; the encoder logs a pass-through warning

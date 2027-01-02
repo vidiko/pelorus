@@ -4,7 +4,7 @@
 Pelorus ships ordered patch stack against exact FFmpeg tag and peeled commit
 in root `build-config.env`, applied on top of shared FFmpeg fix series pinned
 there (`FFMPEG_SERIES_*`, ADR-0185). Current baseline: FFmpeg n9.1, series
-`v0.8.0-rc.1`. Parent rules in
+`v0.8.0`. Parent rules in
 [`../AGENTS.md`](../AGENTS.md) also apply;
 [ADR-0104](../docs/adr/0104-ffmpeg-patch-stack.md) governs delivery model.
 
@@ -115,6 +115,7 @@ before touching that patch, header or smoke.
 17. Mc predictors (ADR-0260): `pelorus_mc_pred.comp.glsl` stays bit-exact with
     `pel_mc_build_predictors()`; `PelorusMcPrefix` handoff offset
     `static_assert` stays valid.
+    `meta=1` (ADR-0262): submit first, wait oldest fence, publish at emit only.
 
 ## Required checks
 

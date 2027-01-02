@@ -16,13 +16,14 @@ it is never reported as `pass`.
 
 There is one image per kit, each with a `-source` companion that holds the
 corresponding source ([ADR-0180](../adr/0180-tester-vendor-images.md)). The
-report goes to the directory you mount on `/report`.
+report goes to the directory you mount on `/report`. Images published before the
+repository moved (tags up to `20261017`) stay under `ghcr.io/vmafx/pelorus`.
 
 | Image tag | Kit | Encoders inside | Give the container |
 | --- | --- | --- | --- |
-| `ghcr.io/vmafx/pelorus:tester-<date>-<sha8>` | `generic` | Vulkan Video only | nothing: no GPU driver, every GPU stage is `no_device` |
-| `ghcr.io/vmafx/pelorus:tester-nvidia-<date>-<sha8>` | `nvidia` | NVENC (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc`), Vulkan Video | `--gpus all` |
-| `ghcr.io/vmafx/pelorus:tester-intel-<date>-<sha8>` | `intel` | QSV (`h264_qsv`, `hevc_qsv`, `av1_qsv`), Vulkan Video | `--device /dev/dri` |
+| `ghcr.io/vidiko/pelorus:tester-<date>-<sha8>` | `generic` | Vulkan Video only | nothing: no GPU driver, every GPU stage is `no_device` |
+| `ghcr.io/vidiko/pelorus:tester-nvidia-<date>-<sha8>` | `nvidia` | NVENC (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc`), Vulkan Video | `--gpus all` |
+| `ghcr.io/vidiko/pelorus:tester-intel-<date>-<sha8>` | `intel` | QSV (`h264_qsv`, `hevc_qsv`, `av1_qsv`), Vulkan Video | `--device /dev/dri` |
 
 Without its device, a vendor image still exits 0 with a valid report: the GPU
 stages are `no_device` and the reason names the option to add. The images set
@@ -33,7 +34,7 @@ stages are `no_device` and the reason names the option to add. The images set
 
 ```bash
 mkdir -p report
-docker run --rm --gpus all -v "$PWD/report:/report" ghcr.io/vmafx/pelorus:tester-nvidia-<date>-<sha8>
+docker run --rm --gpus all -v "$PWD/report:/report" ghcr.io/vidiko/pelorus:tester-nvidia-<date>-<sha8>
 ```
 
 - Needs an NVIDIA driver on the host and the
@@ -67,7 +68,7 @@ docker run --rm --gpus all -v "$PWD/report:/report" ghcr.io/vmafx/pelorus:tester
 
 ```bash
 mkdir -p report
-docker run --rm --device /dev/dri -v "$PWD/report:/report" ghcr.io/vmafx/pelorus:tester-intel-<date>-<sha8>
+docker run --rm --device /dev/dri -v "$PWD/report:/report" ghcr.io/vidiko/pelorus:tester-intel-<date>-<sha8>
 ```
 
 - The image carries Mesa's Vulkan drivers (ANV for Intel), the oneVPL

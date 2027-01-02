@@ -12,9 +12,30 @@ permissions:
   contents: read
 
 jobs:
+  # First gate (ADR-0266): the forge must read the pushed tag as verified and by
+  # the declared tagger. A manual run on a tag is checked too: its files are
+  # signed as refs/tags/<tag>. A run on a branch has nothing to check here.
+  tag-identity:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load build configuration
+        uses: ./.github/actions/load-build-config
+      - name: Tag is verified and by the declared tagger
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I scripts/release/check-tag-identity.py forge "$GITHUB_REF_NAME" \
+            --sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"
+
   # Full CI (core, FFmpeg patch-stack replay + link, sanitizers, Windows, docs)
   # must pass on the tagged commit before anything is built for release.
   ci:
+    needs: tag-identity
     uses: ./.github/workflows/ci.yml
 
   # Build, SBOM, SLSA provenance and cosign signature in the reusable workflow

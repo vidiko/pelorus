@@ -37,10 +37,10 @@ Research: docs/research/0101-smart-deband.md
  12 files changed, 1966 insertions(+)
 
 diff --git a/configure b/configure
-index 7a7afe64b45e668a6b1e7ff4c396d885bfa381e8..0a60dc405ca9095a6560869240ed31da1fb338b0 100755
+index 0402146ca385f68e526c43c4f1e77714af16175c..200ff0ae0f975b2ef695ff84b08a91c449b1ad21 100755
 --- a/configure
 +++ b/configure
-@@ -4222,6 +4222,7 @@ overlay_qsv_filter_deps="libmfx"
+@@ -4223,6 +4223,7 @@ overlay_qsv_filter_deps="libmfx"
  overlay_qsv_filter_select="qsvvpp"
  overlay_vaapi_filter_deps="vaapi VAProcPipelineCaps_blend_flags"
  overlay_vulkan_filter_deps="vulkan spirv_compiler"
@@ -48,7 +48,7 @@ index 7a7afe64b45e668a6b1e7ff4c396d885bfa381e8..0a60dc405ca9095a6560869240ed31da
  owdenoise_filter_deps="gpl"
  pad_opencl_filter_deps="opencl"
  pan_filter_deps="swresample"
-@@ -7379,6 +7380,8 @@ enabled libvidstab        && require_pkg_config libvidstab "vidstab >= 0.98" vid
+@@ -7381,6 +7382,8 @@ enabled libvidstab        && require_pkg_config libvidstab "vidstab >= 0.98" vid
  enabled libvmaf           && require_pkg_config libvmaf "libvmaf >= 2.0.0" libvmaf.h vmaf_init &&
                               { check_pkg_config libvmaf_cuda "libvmaf >= 2.0.0" libvmaf_cuda.h vmaf_cuda_state_init;
                                 check_pkg_config libvmaf_picture_wrap "libvmaf >= 2.0.0" libvmaf.h vmaf_picture_wrap; }
@@ -58,7 +58,7 @@ index 7a7afe64b45e668a6b1e7ff4c396d885bfa381e8..0a60dc405ca9095a6560869240ed31da
                                 require libvo_amrwbenc vo-amrwbenc/enc_if.h E_IF_init -lvo-amrwbenc; }
  enabled libvorbis         && require_pkg_config libvorbis vorbis vorbis/codec.h vorbis_info_init &&
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index ce0d2c598acecb8dd27b701195530c77d1787649..8a34a3b34c33d0f9eb6d709c3080e3066e4b84b8 100644
+index e530e9fccf395b0714345c165a462042c3bfeb4f..85679f81ef3ed0ee8a02e1e299a601d4605c11b7 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -445,6 +445,7 @@ OBJS-$(CONFIG_PAD_CUDA_FILTER)               += vf_pad_cuda.o vf_pad_cuda.ptx.o

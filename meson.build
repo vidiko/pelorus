@@ -94,6 +94,13 @@ test('codeql-workflow',
      workdir: meson.project_source_root(),
      suite: 'fast')
 
+# Issue #672: a job uses a local action only after it checked the source out.
+test('local-action-order',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'check-local-action-order.py', '--self-test'],
+     workdir: meson.project_source_root(),
+     suite: 'fast')
+
 # Issue #502: interop ABI minor bump guard and consistency check across sites.
 test('bump-abi-check',
      python_prog,
@@ -134,6 +141,13 @@ test('release-tag-rules',
 test('candidate-legs',
      python_prog,
      args: ['-I', meson.project_source_root() / 'scripts' / 'release' / 'check-candidate-legs.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     suite: 'fast')
+# ADR-0266: a release tag is signed and names the declared tagger.
+test('release-tag-identity',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'release' / 'check-tag-identity.py',
             '--self-test'],
      workdir: meson.project_source_root(),
      suite: 'fast')
@@ -704,6 +718,42 @@ test('python-mixed-returns-self-test',
      timeout: 90,
      suite: 'fast')
 
+# Every `${{ steps.ID.outputs.NAME }}` reference in workflows and composite
+# actions must name an earlier step that writes NAME to GITHUB_OUTPUT or a
+# local action declaring NAME (pull request 513). Only the tree scan needs git.
+if build_machine.system() != 'windows'
+  test('step-outputs',
+       python_prog,
+       args: ['-I', meson.project_source_root() / 'scripts' / 'check-step-outputs.py'],
+       workdir: meson.project_source_root(),
+       timeout: 90,
+       suite: 'fast')
+endif
+
+# The standards audit reads the forge with the job token; an anonymous read hits the rate limit.
+test('standards-gate-token',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'check-standards-gate-token.py'],
+     workdir: meson.project_source_root(),
+     timeout: 60,
+     suite: 'fast')
+
+test('standards-gate-token-self-test',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'check-standards-gate-token.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     timeout: 60,
+     suite: 'fast')
+
+test('step-outputs-self-test',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'check-step-outputs.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     timeout: 90,
+     suite: 'fast')
+
 # No call may name keyword K and also forward its function's **kw unless K is
 # removed from kw first: a caller passing K gets a TypeError (pull request 579,
 # _run_git in scripts/tracked_python.py). The tree scan lists files with git,
@@ -846,6 +896,22 @@ test('python-argv-self-test',
      timeout: 60,
      suite: 'fast')
 
+# A workflow that runs on every pull request also needs the merge_group trigger.
+test('merge-group-triggers',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'check-merge-group-triggers.py'],
+     workdir: meson.project_source_root(),
+     timeout: 60,
+     suite: 'fast')
+
+test('merge-group-triggers-self-test',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'check-merge-group-triggers.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     timeout: 60,
+     suite: 'fast')
+
 # Every tracked file outside docs/ and an explicit allow-list must avoid hardcoded
 # upstream repository and container registry name literals (#499).
 # The tree scan lists files with git, which Windows CI does not guarantee on PATH.
@@ -937,6 +1003,13 @@ test('bench-make-record',
      python_prog,
      args: ['-I', bench_make_record_script, '--self-test'],
      suite: 'fast')
+
+bench_deband_compare_script = meson.project_source_root() / 'scripts' / 'bench' / 'deband-compare.py'
+# The comparison calls bd_rate.py, which needs NumPy; not every fast-suite runner has it.
+test('bench-deband-compare',
+     python_prog,
+     args: ['-I', bench_deband_compare_script, '--self-test'],
+     suite: 'numpy')
 
 json_shape_script = meson.project_source_root() / 'tools' / 'tester' / 'pelorus_json_shape.py'
 test('json-shape',
@@ -1146,8 +1219,9 @@ if build_machine.system() != 'windows'
        suite: 'fast')
 endif
 
-# The mc subgroup gain uses a per-device wall-time ratio record (ADR-0256).
-# Self-tests use a stub; the hardware smoke skips when FFMPEG_BIN is unset.
+# The mc subgroup gain is timed against a barrier-tree build, with one recorded
+# ratio per device (ADR-0256, ADR-0264). Self-tests use a stub; the hardware
+# smoke skips when FFMPEG_BIN or, on a recorded device, TREE_FFMPEG_BIN is unset.
 test('mc-gain-self-test',
      python_prog,
      args: ['-I', meson.project_source_root() / 'ffmpeg-patches' / 'test' / 'mc-gain-smoke.py',
@@ -1184,6 +1258,23 @@ test('mc-denoise-handoff-ab-self-test',
      args: ['-I', meson.project_source_root() / 'ffmpeg-patches' / 'test' / 'mc-denoise-handoff-ab.py',
             '--self-test'],
      workdir: meson.project_source_root(),
+     suite: 'fast')
+
+# Deferred motion readback (ADR-0262). Only the canned logs run here.
+test('mc-readback-ab-self-test',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'ffmpeg-patches' / 'test' / 'mc-readback-ab.py',
+            '--self-test'],
+     workdir: meson.project_source_root(),
+     suite: 'fast')
+
+# GPU motion handoff on the host (#691): 42 harness builds x 150 s deadline + margin.
+test('mc-handoff-fallback',
+     python_prog,
+     args: ['-I', meson.project_source_root() / 'scripts' / 'test-mc-handoff-fallback.py',
+            '--self-test', '--cc'] + meson.get_compiler('c').cmd_array(),
+     workdir: meson.project_source_root(),
+     timeout: 6420,
      suite: 'fast')
 
 # The hardware rows of vulkan-format-matrix.sh decode the analyze maps with
@@ -1257,6 +1348,16 @@ test('semgrep-smoke-skip-reason',
      args: [meson.project_source_root() / 'scripts' / 'test-semgrep-smoke-skip-reason.py'],
      workdir: meson.project_source_root(),
      timeout: 600,
+     suite: 'fast')
+
+# grep -q behind a pipe turns a match into a failure under pipefail when the
+# writer dies of SIGPIPE: the two pelorus-shell-pipe-into-grep-q rules and
+# their planted cases; four Semgrep scans at 180 s each stay under 780 s.
+test('semgrep-pipe-grep-q',
+     python_prog,
+     args: [meson.project_source_root() / 'scripts' / 'test-semgrep-pipe-grep-q.py'],
+     workdir: meson.project_source_root(),
+     timeout: 780,
      suite: 'fast')
 
 # Executables from shutil.which reach subprocess only after a resolve,

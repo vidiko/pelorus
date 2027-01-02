@@ -37,10 +37,10 @@ ADR: docs/adr/0124-anime-aa.md
  6 files changed, 608 insertions(+)
 
 diff --git a/configure b/configure
-index cb4dba7dbf0c341d232367a6c652579e571a8784..e6a586b344c86a1595af357cdb1cec2abe6b9500 100755
+index ed88f7bab0274f1494262d62d2e8e04e79607f31..c51c6ac8dc77c35d30ec974f5b76ba4127dd3a7b 100755
 --- a/configure
 +++ b/configure
-@@ -4229,6 +4229,7 @@ overlay_qsv_filter_deps="libmfx"
+@@ -4230,6 +4230,7 @@ overlay_qsv_filter_deps="libmfx"
  overlay_qsv_filter_select="qsvvpp"
  overlay_vaapi_filter_deps="vaapi VAProcPipelineCaps_blend_flags"
  overlay_vulkan_filter_deps="vulkan spirv_compiler"
@@ -49,7 +49,7 @@ index cb4dba7dbf0c341d232367a6c652579e571a8784..e6a586b344c86a1595af357cdb1cec2a
  pelorus_deband_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_dehalo_vulkan_filter_deps="vulkan spirv_compiler"
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index a2928ee3c7cfc8ac716862dc8dffcee9b270bbac..6bb1d989a2570b1a6d69d19e3919ca3617889080 100644
+index 7345ab4aa02952ea64641e76f6378219d302d1de..93fe0428e43c3f5b5baa8d4345e6c2551dcd5c5b 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -445,6 +445,7 @@ OBJS-$(CONFIG_PAD_CUDA_FILTER)               += vf_pad_cuda.o vf_pad_cuda.ptx.o

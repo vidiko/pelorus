@@ -10,6 +10,16 @@
 # resolution/format. Output: <corpus-dir>/<name>.yuv (+ a .meta with dims).
 # Makes the bench reproducible from a pinned source on any machine.
 #
+# Lock rows use name | url | sha256 | seek | scale | pixfmt | frames | fps | licence.
+# For large sources, append #bytes=N-M to an HTTP URL to fetch and hash just
+# those M-N+1 bytes (both endpoints inclusive). Other URLs fetch the whole file.
+# WxH scales to that size. WxH+X+Y crops at native resolution from offset X,Y.
+# A crop row is converted to pixfmt first. A crop outside the frame or off the
+# chroma grid of pixfmt fails the extraction.
+# Dimensions are positive. Offsets and byte positions may be zero. All use
+# decimal integers of at most 18 digits without leading zeros. Generated
+# lavfi:gradients clips take a WxH size only, with no byte range.
+#
 #   FFMPEG=/path/to/ffmpeg CORPUS=.bench-corpus ./fetch-corpus.sh [name...]
 #   CORPUS_LOCK=<file> overrides the pin list.
 #   CURL_MAX_TIME=<seconds, default 600> sets the per-attempt deadline.
@@ -31,7 +41,7 @@ FFMPEG="${FFMPEG:-ffmpeg}"
 CORPUS="${CORPUS:-$ROOT/.bench-corpus}"
 LOCK="${CORPUS_LOCK:-$HERE/corpus.lock}"
 CATEGORIES="${CORPUS_CATEGORIES:-$HERE/corpus.categories}"
-# Per-attempt transfer deadline in seconds (clips are tens of MB).
+# Per-attempt transfer deadline in seconds for whole files and byte ranges.
 CURL_MAX_TIME="${CURL_MAX_TIME:-600}"
 [[ "$CURL_MAX_TIME" =~ ^[1-9][0-9]*$ ]] || {
     echo "fetch-corpus: CURL_MAX_TIME must be a positive decimal integer: $CURL_MAX_TIME" >&2
@@ -111,6 +121,32 @@ mkdir -p "$CORPUS"
 want=("$@")
 want_clip() { [ ${#want[@]} -eq 0 ] && return 0; for w in "${want[@]}"; do [ "$w" = "$1" ] && return 0; done; return 1; }
 
+# Limit arithmetic to decimal values that fit even after the inclusive +1.
+positive='[1-9][0-9]{0,17}'
+offset="(0|$positive)"
+range_re="^bytes=$offset-$offset$"
+geometry_re="^($positive)x($positive)([+]${offset}[+]${offset})?$"
+
+valid_size() {
+    [[ -z "$2" || "$(stat -Lc%s "$1")" == "$2" ]]
+}
+
+download() {
+    local url=$1 dest=$2 range=$3 size=$4 status
+    local -a options=()
+    if [[ -n "$range" ]]; then
+        # Bound ignored ranges during transfer. Even a matching length can be a 200.
+        options=(--range "$range" --max-filesize "$size" --write-out '%{response_code}')
+    fi
+    # 6 retries with exponential backoff absorb transient release-asset 504s (run 42044634889).
+    # Stall detection retries hung transfers before the retry window expires (run 42464703696).
+    status="$(curl --fail --show-error --silent --location \
+        --connect-timeout "$CURL_STALL_TIME" --speed-time "$CURL_STALL_TIME" \
+        --max-time "$CURL_MAX_TIME" --retry 6 --retry-max-time "$CURL_RETRY_WINDOW" \
+        ${options[@]+"${options[@]}"} --output "$dest" -- "$url")" || return 1
+    [[ -z "$range" || "$status" == 206 ]] && valid_size "$dest" "$size"
+}
+
 while IFS='|' read -r name url sha seek scale pixfmt frames fps licence; do
     # Skip blanks/comments BEFORE xargs: xargs treats quotes as syntax and dies on
     # an apostrophe in a comment ("unmatched single quote"), which made a prose
@@ -118,8 +154,11 @@ while IFS='|' read -r name url sha seek scale pixfmt frames fps licence; do
     case "$(printf '%s' "$name" | tr -d '[:space:]')" in ''|\#*) continue;; esac
     name="$(echo "$name" | xargs)"
     want_clip "$name" || continue
-    url="$(echo "$url" | xargs)"; sha="$(echo "$sha" | xargs)"; seek="$(echo "$seek" | xargs)"
-    scale="$(echo "$scale" | xargs)"; pixfmt="$(echo "$pixfmt" | xargs)"
+    # Trim padding without letting xargs consume quotes or escapes before validation.
+    read -r url <<< "$url"
+    read -r scale <<< "$scale"
+    sha="$(echo "$sha" | xargs)"; seek="$(echo "$seek" | xargs)"
+    pixfmt="$(echo "$pixfmt" | xargs)"
     frames="$(echo "$frames" | xargs)"; fps="$(echo "$fps" | xargs)"; licence="$(echo "${licence:-}" | xargs)"
     # Allow-list: every set names its licence, and only licences that permit
     # local measurement are pinned (ADR-0228). Checked before any download.
@@ -128,7 +167,37 @@ while IFS='|' read -r name url sha seek scale pixfmt frames fps licence; do
         '') echo "  NO LICENCE PINNED: $name (corpus.lock needs a licence column)" >&2; exit 1;;
         *) echo "  UNKNOWN LICENCE: $name ($licence)" >&2; exit 1;;
     esac
-    w="${scale%x*}"; h="${scale#*x}"
+    range=""
+    range_size=""
+    if [[ "$url" == *'#'* ]]; then
+        fragment="${url#*#}"
+        url="${url%%#*}"
+        if [[ "$url" == lavfi:gradients || ! "$fragment" =~ $range_re ]] ||
+            (( BASH_REMATCH[1] > BASH_REMATCH[2] )); then
+            echo "  BAD RANGE: $name (#$fragment)" >&2
+            exit 1
+        fi
+        range="${fragment#bytes=}"
+        range_size=$((BASH_REMATCH[2] - BASH_REMATCH[1] + 1))
+    fi
+    if [[ ! "$scale" =~ $geometry_re || ( "$url" == lavfi:gradients && "$scale" == *+* ) ]]; then
+        echo "  BAD GEOMETRY: $name ($scale)" >&2
+        exit 1
+    fi
+    w="${BASH_REMATCH[1]}"; h="${BASH_REMATCH[2]}"
+    if [[ -n "${BASH_REMATCH[3]:-}" ]]; then
+        x="${BASH_REMATCH[4]}"; y="${BASH_REMATCH[5]}"
+        # ffmpeg moves a crop that leaves the frame and rounds one off the chroma
+        # grid, both without an error. Size -1 makes it refuse them instead.
+        # The leading format fixes the order: without it ffmpeg converts before
+        # the crop only when the row has a seek, and the grid depends on that.
+        # The trailing format is for packed formats such as yuyv422: crop cannot
+        # take them, so ffmpeg crops another layout and would write that one.
+        filter="format=$pixfmt,crop='if(gte(iw,$x+$w)*not(mod($x,hsub))*not(mod($w,hsub)),$w,-1)'"
+        filter+=":'if(gte(ih,$y+$h)*not(mod($y,vsub))*not(mod($h,vsub)),$h,-1)':$x:$y,format=$pixfmt"
+    else
+        filter="scale=$w:$h:flags=bicubic,format=$pixfmt"
+    fi
     yuv="$CORPUS/$name.yuv"
 
     echo "== $name (${scale} ${pixfmt} ${frames}f@${fps}, ${licence}; local measurement only, never redistributed) =="
@@ -155,20 +224,16 @@ while IFS='|' read -r name url sha seek scale pixfmt frames fps licence; do
         mv -- "$tmp_yuv" "$yuv"
         echo "  sha256 OK (generated)"
     else
-        local_dl="$CORPUS/$(basename "$url")"
-        if [ ! -f "$local_dl" ] || [ "$(sha256sum "$local_dl" | cut -d' ' -f1)" != "$sha" ]; then
+        local_dl="$CORPUS/$(basename "$url")${range:+.$range}"
+        if [ ! -f "$local_dl" ] || ! valid_size "$local_dl" "$range_size" ||
+            [ "$(sha256sum "$local_dl" | cut -d' ' -f1)" != "$sha" ]; then
             echo "  downloading $url"
             # Download to a temporary name, verify, then publish: a failed or
             # corrupt transfer must never leave a file where the corpus belongs.
             # --fail turns an HTTP error into a non-zero exit instead of saving
             # the error page; --max-time bounds every attempt (HISS-02).
             tmp_dl="$(mktemp "$local_dl.XXXXXX.part")"
-            # 6 retries with exponential backoff absorb transient release-asset 504s (run 42044634889).
-            # Stall detection retries hung transfers before the retry window expires (run 42464703696).
-            if ! curl --fail --show-error --silent --location \
-                --connect-timeout "$CURL_STALL_TIME" --speed-time "$CURL_STALL_TIME" \
-                --max-time "$CURL_MAX_TIME" --retry 6 --retry-max-time "$CURL_RETRY_WINDOW" \
-                --output "$tmp_dl" -- "$url"; then
+            if ! download "$url" "$tmp_dl" "$range" "$range_size"; then
                 rm -f -- "$tmp_dl"
                 echo "  DOWNLOAD FAILED: $name ($url)" >&2
                 exit 1
@@ -186,10 +251,10 @@ while IFS='|' read -r name url sha seek scale pixfmt frames fps licence; do
         echo "  sha256 OK; extracting pinned segment $seek -> $yuv"
         # shellcheck disable=SC2086
         if ! "$FFMPEG" -hide_banner -loglevel error -y $seek -i "$local_dl" \
-            -vf "scale=${w}:${h}:flags=bicubic,format=${pixfmt}" \
+            -vf "$filter" \
             -frames:v "$frames" -an -f rawvideo "$yuv"; then
             rm -f -- "$yuv"
-            echo "  EXTRACT FAILED: $name (ffmpeg extraction failed)" >&2
+            echo "  EXTRACT FAILED: $name (ffmpeg extraction failed, geometry $scale)" >&2
             exit 1
         fi
     fi

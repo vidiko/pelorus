@@ -1,4 +1,4 @@
-# Paperclip Operating Rules (VMAFx/pelorus)
+# Paperclip Operating Rules (vidiko/pelorus)
 
 ## Operating Contract
 

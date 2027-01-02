@@ -59,10 +59,10 @@ docs/adr/0133-analyze-coarse-banding-cambi.md, docs/adr/0177-analyze-per-cell-ma
  7 files changed, 1539 insertions(+)
 
 diff --git a/configure b/configure
-index 0a60dc405ca9095a6560869240ed31da1fb338b0..9a789cf1f7b1a8d664ae8ea0e0614f90f39afc57 100755
+index 200ff0ae0f975b2ef695ff84b08a91c449b1ad21..8d174c58f07281cccc9413dfc4ce5cc25fccc76f 100755
 --- a/configure
 +++ b/configure
-@@ -4222,6 +4222,7 @@ overlay_qsv_filter_deps="libmfx"
+@@ -4223,6 +4223,7 @@ overlay_qsv_filter_deps="libmfx"
  overlay_qsv_filter_select="qsvvpp"
  overlay_vaapi_filter_deps="vaapi VAProcPipelineCaps_blend_flags"
  overlay_vulkan_filter_deps="vulkan spirv_compiler"
@@ -70,7 +70,7 @@ index 0a60dc405ca9095a6560869240ed31da1fb338b0..9a789cf1f7b1a8d664ae8ea0e0614f90
  pelorus_deband_vulkan_filter_deps="vulkan spirv_compiler"
  owdenoise_filter_deps="gpl"
  pad_opencl_filter_deps="opencl"
-@@ -7382,6 +7383,8 @@ enabled libvmaf           && require_pkg_config libvmaf "libvmaf >= 2.0.0" libvm
+@@ -7384,6 +7385,8 @@ enabled libvmaf           && require_pkg_config libvmaf "libvmaf >= 2.0.0" libvm
                                 check_pkg_config libvmaf_picture_wrap "libvmaf >= 2.0.0" libvmaf.h vmaf_picture_wrap; }
  pelorus_deband_vulkan_filter_extralibs="libpelorus_extralibs"
  enabled pelorus_deband_vulkan_filter && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/interop.h pel_blob_pack
@@ -80,7 +80,7 @@ index 0a60dc405ca9095a6560869240ed31da1fb338b0..9a789cf1f7b1a8d664ae8ea0e0614f90
                                 require libvo_amrwbenc vo-amrwbenc/enc_if.h E_IF_init -lvo-amrwbenc; }
  enabled libvorbis         && require_pkg_config libvorbis vorbis vorbis/codec.h vorbis_info_init &&
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 8a34a3b34c33d0f9eb6d709c3080e3066e4b84b8..76244b28c47af9f20ab52526ed07b4ebb9a64d68 100644
+index 85679f81ef3ed0ee8a02e1e299a601d4605c11b7..de2bd7b9bdf17ff5714a8afffa346d919e62c1ae 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -445,6 +445,7 @@ OBJS-$(CONFIG_PAD_CUDA_FILTER)               += vf_pad_cuda.o vf_pad_cuda.ptx.o

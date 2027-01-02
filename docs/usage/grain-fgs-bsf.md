@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # pelorus_fgs — H.274 film-grain SEI bitstream filter (HEVC)
 
-**Stance:** `experimental` — Available to insert static or per-frame H.274 film-grain metadata today; promotion requires pinned-corpus grain-synthesis BD-rate evidence ([bench #197](https://github.com/VMAFx/pelorus/issues/197)).
+**Stance:** `experimental` — Available to insert static or per-frame H.274 film-grain metadata today; promotion requires pinned-corpus grain-synthesis BD-rate evidence ([bench #197](https://github.com/vidiko/pelorus/issues/197)).
 
 `pelorus_fgs` is a libavcodec **bitstream filter** (BSF) that inserts an ITU-T
 H.274 **Film Grain Characteristics (FGC) SEI** message into an HEVC elementary
@@ -201,8 +201,11 @@ ffmpeg -i grainless.hevc -c:v copy \
 # FFmpeg applies H.274 grain when decoding; export it instead to decode clean:
 ffmpeg -i out.hevc -f rawvideo with-grain.yuv
 ffmpeg -export_side_data film_grain -i out.hevc -f rawvideo without-grain.yuv
+```
 
-# Inspect the inserted SEI:
+Inspect the inserted SEI:
+
+```bash
 ffmpeg -i out.hevc -c:v copy -bsf:v trace_headers -f null - 2>&1 | grep -A12 "Film Grain Characteristics"
 ```
 

@@ -40,6 +40,18 @@
       "effect_class": "reporting",
       "tunable": false,
       "help": "read back and attach motion side data (direct GPU handoff works with either setting)"
+    },
+    {
+      "name": "async_depth",
+      "type": "int",
+      "min": 1,
+      "max": 4,
+      "default": 2,
+      "unit": null,
+      "constants": [],
+      "effect_class": "topology",
+      "tunable": false,
+      "help": "maximum submitted frames awaiting motion readback (meta=1 only)"
     }
   ]
 }

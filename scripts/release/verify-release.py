@@ -3,10 +3,12 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Release tag rules for final releases and release candidates (ADR-0176).
 
-  verify-release.py tag TAG [--tags-file FILE]
+  verify-release.py tag TAG [--tags-file FILE] [--releases-file FILE]
       Tag shape and rc numbering against the tags that already exist (one name
       per line; default: `git tag --list`). Prints `prerelease=...`,
-      `latest=...` and `base=...` lines for GITHUB_OUTPUT.
+      `latest=...` and `base=...` lines for GITHUB_OUTPUT. FILE of
+      --releases-file holds the forge's releases, as printed by
+      `gh api --paginate --slurp repos/OWNER/NAME/releases`.
   verify-release.py version TAG --meson-version V --header PATH
       The tag, the meson.build version and pelorus.h agree, number for number.
   verify-release.py --self-test
@@ -14,7 +16,10 @@
 
 Rules: the tag is `vX.Y.Z` or `vX.Y.Z-rc.N` (no leading zeros, N >= 1).
 `rc.N` needs `rc.(N-1)` to exist and no later rc and no final tag of the same
-version. A final `vX.Y.0` from 0.4.0 on needs at least one rc of that version.
+version. A final `vX.Y.0` from 0.4.0 on needs at least one rc of that version,
+and the newest one must be a published prerelease: a tag alone can belong to a
+candidate whose release run was refused. Without --releases-file such a final is
+refused.
 An rc is a prerelease and never `latest`. The version string of an rc is the
 full tag without `v`; there is no fallback to the numeric core.
 
@@ -24,6 +29,7 @@ Exit status: 0 accepted, 1 rejected (each reason on stderr), 2 usage.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -47,7 +53,38 @@ def parse_tag(tag: str) -> tuple[tuple[int, int, int], int | None] | None:
     return (int(major), int(minor), int(patch)), (None if rc is None else int(rc))
 
 
-def check_tag(tag: str, existing: list[str]) -> tuple[list[str], dict[str, str]]:
+def published_prereleases(text: str) -> set[str]:
+    """Return the tags of the published prereleases in the forge's paged list."""
+    pages = json.loads(text)
+    if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+        raise ValueError("the release list is not a list of pages")
+    return {
+        release["tag_name"]
+        for page in pages
+        for release in page
+        if release["draft"] is False and release["prerelease"] is True
+    }
+
+
+def candidate_errors(
+    tag: str, base: str, rcs: list[int], published: set[str] | None
+) -> list[str]:
+    """A final minor release follows a candidate that was really published."""
+    if not rcs:
+        return [f"{tag}: v{base} needs a release candidate first (v{base}-rc.1)"]
+    newest = f"v{base}-rc.{max(rcs)}"
+    if published is None:
+        return [
+            f"{tag}: no release list to show that {newest} was published (--releases-file)"
+        ]
+    if newest not in published:
+        return [f"{tag}: {newest} is no published prerelease; cut the next candidate"]
+    return []
+
+
+def check_tag(
+    tag: str, existing: list[str], published: set[str] | None = None
+) -> tuple[list[str], dict[str, str]]:
     """Return (errors, outputs) for one tag against the existing tag names."""
     parsed = parse_tag(tag)
     if parsed is None:
@@ -63,8 +100,8 @@ def check_tag(tag: str, existing: list[str]) -> tuple[list[str], dict[str, str]]
     errors: list[str] = []
     if rc is None:
         needs_rc = core[:2] >= RC_REQUIRED_FROM and core[2] == 0
-        if needs_rc and not rcs:
-            errors.append(f"{tag}: v{base} needs a release candidate first (v{base}-rc.1)")
+        if needs_rc:
+            errors.extend(candidate_errors(tag, base, rcs, published))
     else:
         if f"v{base}" in others:
             errors.append(f"{tag}: v{base} is already released")
@@ -123,9 +160,91 @@ def _header(major: int, minor: int, patch: int, string: str) -> str:
     )
 
 
+def _releases(*rows: tuple[str, bool, bool]) -> str:
+    """The forge's list with one page per (tag, draft, prerelease) row."""
+    return json.dumps(
+        [[{"tag_name": t, "draft": d, "prerelease": p}] for t, d, p in rows]
+    )
+
+
+def _published_cases() -> list[tuple[str, str, list[str], str | None, str | None]]:
+    """Name, tag, existing tags, release list and expected error of each case."""
+    one, two = ["v0.4.0-rc.1"], ["v0.4.0-rc.1", "v0.4.0-rc.2"]
+    first = ("v0.4.0-rc.1", False, True)
+    second = ("v0.4.0-rc.2", False, True)
+    refused = "is no published prerelease"
+    return [
+        ("published candidate", "v0.4.0", one, _releases(first), None),
+        (
+            "newest candidate on the second page",
+            "v0.4.0",
+            two,
+            _releases(first, second),
+            None,
+        ),
+        ("candidate tag without a release", "v0.4.0", one, _releases(), refused),
+        (
+            "candidate as a draft",
+            "v0.4.0",
+            one,
+            _releases(("v0.4.0-rc.1", True, True)),
+            refused,
+        ),
+        (
+            "candidate as a normal release",
+            "v0.4.0",
+            one,
+            _releases(("v0.4.0-rc.1", False, False)),
+            refused,
+        ),
+        (
+            "only the older candidate",
+            "v0.4.0",
+            two,
+            _releases(first),
+            "v0.4.0-rc.2 is no published",
+        ),
+        (
+            "candidate of another version",
+            "v0.4.0",
+            one,
+            _releases(("v0.5.0-rc.1", False, True)),
+            refused,
+        ),
+        ("no release list", "v0.4.0", one, None, "no release list"),
+        (
+            "release without its tag",
+            "v0.4.0",
+            [],
+            _releases(first),
+            "needs a release candidate",
+        ),
+        ("patch release without a list", "v0.4.1", ["v0.4.0"], None, None),
+    ]
+
+
+def self_test_published() -> list[str]:
+    """Only a published prerelease of the newest candidate admits a final minor."""
+    failures: list[str] = []
+    for name, tag, existing, releases, expected in _published_cases():
+        published = None if releases is None else published_prereleases(releases)
+        errors, _ = check_tag(tag, existing, published)
+        if expected is None and errors:
+            failures.append(f"verify-release: {name} was rejected: {errors}")
+        if expected is not None and not any(expected in e for e in errors):
+            failures.append(f"verify-release: {name} was accepted")
+    for text in ('{"message": "Not Found"}', '[{"message": "Not Found"}]'):
+        try:
+            published_prereleases(text)
+        except ValueError:
+            continue
+        failures.append(f"verify-release: {text} was read as a release list")
+    return failures
+
+
 def self_test() -> list[str]:
     """Each case names the error fragment that must appear; None means accepted."""
-    failures: list[str] = []
+    failures = self_test_published()
     cases: list[tuple[str, str, list[str], str | None]] = [
         ("rc.1 first", "v0.4.0-rc.1", [], None),
         ("rc.2 after rc.1", "v0.4.0-rc.2", ["v0.4.0-rc.1"], None),
@@ -135,7 +254,6 @@ def self_test() -> list[str]:
         ("rc.2 repeated after rc.3", "v0.4.0-rc.2", ["v0.4.0-rc.1", "v0.4.0-rc.3"], "only increase"),
         ("rc after final", "v0.4.0-rc.2", ["v0.4.0-rc.1", "v0.4.0"], "already released"),
         ("rc of another version", "v0.4.0-rc.2", ["v0.5.0-rc.1"], "do not skip"),
-        ("final after rc", "v0.4.0", ["v0.4.0-rc.1"], None),
         ("final minor without rc", "v0.4.0", [], "needs a release candidate"),
         ("final 1.0.0 without rc", "v1.0.0", ["v0.9.0"], "needs a release candidate"),
         ("final patch without rc", "v0.4.1", ["v0.4.0"], None),
@@ -189,6 +307,7 @@ def main(argv: list[str]) -> int:
     tag_cmd = sub.add_parser("tag")
     tag_cmd.add_argument("tag")
     tag_cmd.add_argument("--tags-file")
+    tag_cmd.add_argument("--releases-file")
     version_cmd = sub.add_parser("version")
     version_cmd.add_argument("tag")
     version_cmd.add_argument("--meson-version", required=True)
@@ -204,7 +323,12 @@ def main(argv: list[str]) -> int:
             if args.tags_file
             else git_tags()
         )
-        errors, outputs = check_tag(args.tag, existing)
+        published = (
+            published_prereleases(Path(args.releases_file).read_text(encoding="utf-8"))
+            if args.releases_file
+            else None
+        )
+        errors, outputs = check_tag(args.tag, existing, published)
         if not errors:
             print("\n".join(f"{k}={v}" for k, v in outputs.items()))
     elif args.command == "version":

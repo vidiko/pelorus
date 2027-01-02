@@ -6,6 +6,8 @@ name: CodeQL
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [master]
   schedule:
@@ -39,7 +41,16 @@ jobs:
     steps:
       - name: Stop on a draft pull request
         if: github.event.pull_request.draft == true
-        uses: ./.github/actions/draft-gate
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event.pull_request.draft != true
         with:
@@ -54,7 +65,7 @@ jobs:
       - name: Configure libpelorus (pre-init to exclude probe files from CodeQL DB)
         if: github.event.pull_request.draft != true && matrix.language == 'c-cpp'
         run: meson setup --werror "${{ runner.temp }}/build"
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: github.event.pull_request.draft != true
         with:
           languages: ${{ matrix.language }}
@@ -63,7 +74,7 @@ jobs:
       - name: Build libpelorus (manual build mode for c-cpp)
         if: github.event.pull_request.draft != true && matrix.language == 'c-cpp'
         run: ninja -C "${{ runner.temp }}/build"
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: github.event.pull_request.draft != true
         with:
           category: /language:${{ matrix.language }}

@@ -48,10 +48,10 @@ ADR: docs/adr/0112-temporal-denoise.md
  7 files changed, 2048 insertions(+)
 
 diff --git a/configure b/configure
-index 9a789cf1f7b1a8d664ae8ea0e0614f90f39afc57..770d7203d282fdd469d149ecb717086650036f22 100755
+index 8d174c58f07281cccc9413dfc4ce5cc25fccc76f..0ce8e0ce218318daaa0c06713e126277d3172373 100755
 --- a/configure
 +++ b/configure
-@@ -4224,6 +4224,7 @@ overlay_vaapi_filter_deps="vaapi VAProcPipelineCaps_blend_flags"
+@@ -4225,6 +4225,7 @@ overlay_vaapi_filter_deps="vaapi VAProcPipelineCaps_blend_flags"
  overlay_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_analyze_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_deband_vulkan_filter_deps="vulkan spirv_compiler"
@@ -59,7 +59,7 @@ index 9a789cf1f7b1a8d664ae8ea0e0614f90f39afc57..770d7203d282fdd469d149ecb7170866
  owdenoise_filter_deps="gpl"
  pad_opencl_filter_deps="opencl"
  pan_filter_deps="swresample"
-@@ -7385,6 +7386,8 @@ pelorus_deband_vulkan_filter_extralibs="libpelorus_extralibs"
+@@ -7387,6 +7388,8 @@ pelorus_deband_vulkan_filter_extralibs="libpelorus_extralibs"
  enabled pelorus_deband_vulkan_filter && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/interop.h pel_blob_pack
  pelorus_analyze_vulkan_filter_extralibs="libpelorus_extralibs"
  enabled pelorus_analyze_vulkan_filter && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/interop.h pel_blob_pack
@@ -69,7 +69,7 @@ index 9a789cf1f7b1a8d664ae8ea0e0614f90f39afc57..770d7203d282fdd469d149ecb7170866
                                 require libvo_amrwbenc vo-amrwbenc/enc_if.h E_IF_init -lvo-amrwbenc; }
  enabled libvorbis         && require_pkg_config libvorbis vorbis vorbis/codec.h vorbis_info_init &&
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 76244b28c47af9f20ab52526ed07b4ebb9a64d68..0068574ee6cee48c1cfc0362f2f35d5ebfeabad2 100644
+index de2bd7b9bdf17ff5714a8afffa346d919e62c1ae..fd4f2d0d9eae331a09e188a8a25668bf4aec19d3 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -447,6 +447,7 @@ OBJS-$(CONFIG_PALETTEGEN_FILTER)             += vf_palettegen.o palette.o

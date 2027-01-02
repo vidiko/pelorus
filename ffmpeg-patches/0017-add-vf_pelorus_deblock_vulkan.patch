@@ -33,10 +33,10 @@ ADR: docs/adr/0127-deblock.md
  6 files changed, 458 insertions(+)
 
 diff --git a/configure b/configure
-index e0ac83e40b2259f6d6e6d7f260ac86f19a3e8bee..c101f89e02bb1be90cf8183fdbee876788790b9f 100755
+index 270a01d6fc112383651c3e4bfc2afc05308d3467..1f84c9cbf44db626bd9cbe53b9690d804e598974 100755
 --- a/configure
 +++ b/configure
-@@ -4232,6 +4232,7 @@ overlay_vulkan_filter_deps="vulkan spirv_compiler"
+@@ -4233,6 +4233,7 @@ overlay_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_aa_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_analyze_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_deband_vulkan_filter_deps="vulkan spirv_compiler"
@@ -45,7 +45,7 @@ index e0ac83e40b2259f6d6e6d7f260ac86f19a3e8bee..c101f89e02bb1be90cf8183fdbee8767
  pelorus_denoise_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_grain_estimate_vulkan_filter_deps="vulkan spirv_compiler"
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 24f48088d3f9e89797ca225b0e21141eb4fd9ba1..b5db3013df63bf7752dee61420572e70865502a4 100644
+index 8d0d85166756b374415347e0bd76e9068465498b..2f8f6dd916cdab2b288b5ef06b61ad7fb1c833c2 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -448,6 +448,7 @@ OBJS-$(CONFIG_PALETTEUSE_FILTER)             += vf_paletteuse.o framesync.o pale

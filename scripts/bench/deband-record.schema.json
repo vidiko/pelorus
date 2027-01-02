@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "clip", "reference", "encoder", "preset", "encoder_device",
+    "frames", "fps", "width", "height", "pixfmt", "arms", "iso_bitrate"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "clip": { "$ref": "#/$defs/text" },
+    "reference": { "type": "string", "enum": ["encoder-input", "clean"] },
+    "encoder": { "$ref": "#/$defs/text" },
+    "preset": { "$ref": "#/$defs/text" },
+    "encoder_device": { "$ref": "#/$defs/text" },
+    "frames": { "type": "integer", "minimum": 1 },
+    "fps": { "type": "number", "minimum": 0 },
+    "width": { "type": "integer", "minimum": 1 },
+    "height": { "type": "integer", "minimum": 1 },
+    "pixfmt": { "type": "string", "enum": ["yuv420p", "yuv420p10le"] },
+    "arms": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["baseline"],
+      "properties": {
+        "baseline": { "$ref": "#/$defs/arm" },
+        "pelorus": { "$ref": "#/$defs/arm" },
+        "libplacebo": { "$ref": "#/$defs/arm" },
+        "neo_f3kdb": { "$ref": "#/$defs/arm" }
+      }
+    },
+    "iso_bitrate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["targets_kbps", "arms"],
+      "properties": {
+        "targets_kbps": {
+          "type": "array",
+          "minItems": 3,
+          "items": { "type": "number", "minimum": 0 }
+        },
+        "arms": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "pelorus": { "$ref": "#/$defs/comparison" },
+            "libplacebo": { "$ref": "#/$defs/comparison" },
+            "neo_f3kdb": { "$ref": "#/$defs/comparison" }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "text": { "type": "string", "minLength": 1, "pattern": "\\S" },
+    "info": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "version", "settings", "device"],
+      "properties": {
+        "tool": { "$ref": "#/$defs/text" },
+        "version": { "$ref": "#/$defs/text" },
+        "settings": { "$ref": "#/$defs/text" },
+        "device": { "$ref": "#/$defs/text" }
+      }
+    },
+    "arm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["info", "points"],
+      "properties": {
+        "info": { "$ref": "#/$defs/info" },
+        "points": {
+          "type": "array",
+          "minItems": 4,
+          "items": { "$ref": "#/$defs/point" }
+        }
+      }
+    },
+    "point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cq", "bitrate_kbps", "ssimulacra2", "vmaf", "cambi"],
+      "properties": {
+        "cq": { "type": "integer" },
+        "bitrate_kbps": { "type": "number", "minimum": 0 },
+        "ssimulacra2": { "type": "number" },
+        "vmaf": { "type": "number" },
+        "cambi": { "type": "number" }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ssimulacra2", "vmaf", "cambi"],
+      "properties": {
+        "ssimulacra2": { "type": "number" },
+        "vmaf": { "type": "number" },
+        "cambi": { "type": "number" }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["values", "delta"],
+      "properties": {
+        "values": { "$ref": "#/$defs/metrics" },
+        "delta": { "$ref": "#/$defs/metrics" }
+      }
+    },
+    "comparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["targets", "mean_delta", "flags"],
+      "properties": {
+        "targets": {
+          "type": "array",
+          "minItems": 3,
+          "items": { "$ref": "#/$defs/target" }
+        },
+        "mean_delta": { "$ref": "#/$defs/metrics" },
+        "bd_rate_pct": { "type": "number" },
+        "bd_rate_error": { "$ref": "#/$defs/text" },
+        "flags": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["ss2-worse", "cambi-worse"] }
+        }
+      }
+    }
+  }
+}

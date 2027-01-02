@@ -1,13 +1,11 @@
 <!-- markdownlint-disable MD013 -->
 # `pelorus_deband_vulkan` — smart deband
 
-**Stance:** `experimental` — Available for smart debanding today; promotion requires pinned-corpus BD-rate evidence that survives encoding ([bench #200](https://github.com/VMAFx/pelorus/issues/200)).
+**Stance:** `experimental` — Available for smart debanding today; promotion requires pinned-corpus BD-rate evidence that survives encoding ([bench #200](https://github.com/vidiko/pelorus/issues/200)).
 
-A Vulkan compute debander that flattens the false contours a hardware encoder
-amplifies, then re-injects sub-visible blue-noise so the gradient survives
-quantization. Zero-copy: it operates on `AV_PIX_FMT_VULKAN` frames and never
-leaves VRAM. Algorithm background: [research 0101](../research/0101-smart-deband.md);
-decision: [ADR-0102](../adr/0102-flagship-smart-deband.md).
+This Vulkan compute filter smooths false contours that a hardware encoder can amplify. By default it adds sub-visible blue noise to help gradients survive quantization. See [Against libplacebo and neo_f3kdb](#against-libplacebo-and-neo_f3kdb) for what remains after encoding.
+
+The filter processes `AV_PIX_FMT_VULKAN` frames entirely in VRAM. [Research 0101](../research/0101-smart-deband.md) describes the algorithm and [ADR-0102](../adr/0102-flagship-smart-deband.md) records the design decision.
 
 ## What it does
 
@@ -54,8 +52,9 @@ ffmpeg -init_hw_device vulkan=vk:0 -filter_hw_device vk \
        -c:v hevc_vulkan -pix_fmt vulkan -qp 28 out.mkv  # or av1_vulkan
 ```
 
-The filter is pure pre-processing — it improves HEVC (rivaling x265) and AV1
-encodes identically; pick whatever hardware encoder you target.
+The filter is pure pre-processing, so it runs in front of any encoder. What it
+gains or costs depends on the clip, the encoder and the settings; see
+[the measured comparison](#against-libplacebo-and-neo_f3kdb).
 
 Output: a debanded video stream; with `meta=1`, each frame additionally carries
 a Pelorus side-data blob (`PEL_SEC_BANDING`) a downstream `vf_libvmaf*` can read
@@ -78,13 +77,21 @@ Interlaced frames (`AV_FRAME_FLAG_INTERLACED`) are refused with `EINVAL`, becaus
   *measured* per-cell maps come from `vf_pelorus_analyze` (roadmap).
 - **`coupling`** (all-planes-agree, requires 4:4:4) is intentionally not exposed
   yet — pre-encode wants per-plane independence.
-- **VMAF caveat**: a per-frame deband-vs-source score may drop slightly (added
-  dither reads as "error"); the win is on the encode round-trip. Tune amplitude
-  with VMAF-in-the-loop (below), not against per-frame scores.
+- **VMAF caveat.** VMAF can count added dither as an error against the source, and the [score loss can persist after encoding](#against-libplacebo-and-neo_f3kdb). Judge the dither strength on the encoded clip at your target bitrate.
 - **Dither and the encoder**: at low rates NVENC quantises the hashed
   `bluenoise` dither away, more so with `dynamic=1`. The pinned bench uses
   `dither=bayer8:grainy=0.012:dynamic=0`, which survives `hevc_nvenc` and
   `av1_nvenc` on `synth-banding` ([research 0283](../research/0283-deband-step-gated-dither.md)).
+
+## Against libplacebo and neo_f3kdb
+
+Measured after the encoder at equal bitrate, on four 8-bit 640x360 clips with `hevc_nvenc` and `av1_nvenc` ([research 0271](../research/0271-deband-encoder-in-loop.md)):
+
+- With defaults, no tool wins overall. Of the three, Pelorus keeps the most SSIMULACRA2 in two of the eight clip and encoder pairs and the least in three. Against the unfiltered source it loses 0.03 to 0.98 on the three natural clips, and it raises CAMBI by 0.001 to 0.38 on all four.
+- With the bench settings above, it lowers CAMBI by 1.2 to 2.1 on the two clips that band, and loses 1.4 to 4.8 SSIMULACRA2 there. Use them when visible contours matter more than fidelity to the source.
+- On a clip without banding, leave the filter out: with defaults it lost 0.03 to 0.15 SSIMULACRA2 on `bbb` and did not lower CAMBI.
+
+10-bit sources are not covered yet. To repeat the comparison, see [Comparing debanders after the encoder](../development/benchmarking.md#comparing-debanders-after-the-encoder-adr-0271-200).
 
 ## VMAF-measured tuning loop
 

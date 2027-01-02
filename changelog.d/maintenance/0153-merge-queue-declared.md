@@ -1,0 +1,1 @@
+- The standards audit now fails when a workflow that carries a required check loses its `merge_group` trigger, because `.standards.yaml` declares the merge queue. A new check, `scripts/check-merge-group-triggers.py`, fails for a workflow that runs on every pull request without that trigger ([ADR-0153](docs/adr/0153-praetor-full-adoption.md)).

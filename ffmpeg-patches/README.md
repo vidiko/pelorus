@@ -41,7 +41,7 @@ verifies it (sha256 pin, signed `SHA256SUMS` with `cosign`, build provenance
 with `gh attestation verify`, FFmpeg base) and unpacks it to `<new-dir>/series`.
 It needs network access, `cosign` and an authenticated `gh`, and it fails
 closed. `generate.sh` and both replay scripts call it themselves. Release
-`v0.8.0-rc.1` holds 43 patches:
+`v0.8.0` holds 46 patches:
 
 - 0001 to 0007: the Vulkan queue family fix that was Pelorus patch 0021,
   GCC 14 and 16 diagnostics, 0003, the backport of FFmpeg `96b7f8281a`, which
@@ -49,14 +49,18 @@ closed. `generate.sh` and both replay scripts call it themselves. Release
   picture above 512 bytes, VAAPI GR1616 chroma for P010 and P012 DRM import,
   the image format list for the Vulkan export query, a CPU wait before mapping
   RADV frames to DRM, and the CUDA re-import in `hwcontext_vulkan`.
-- 0008 to 0032: a QSV decoder edit-list fix, the `dovi_reshape` filter,
-  `bt2408_hable` tone mapping with peak detection, hqdn3d on Vulkan, CUDA,
-  OpenCL and VideoToolbox, and a same-colour YUV repack in swscale.
-- 0033 to 0036: vmafx fixes in checkasm, `aom_film_grain`, VVC intra prediction
+- 0008 to 0034: a QSV decoder edit-list fix, the `dovi_reshape` filter,
+  `bt2408_hable` tone mapping with peak detection, the release of OpenCL objects
+  after a failed initialisation, hqdn3d on Vulkan, CUDA, OpenCL and
+  VideoToolbox, and a same-colour YUV repack in swscale.
+- 0035 to 0038: vmafx fixes in checkasm, `aom_film_grain`, VVC intra prediction
   and the WMA lossless decoder that no Pelorus patch touches.
-- 0037 to 0043: `libvmaf` pixel formats and CUDA fixes, one `-qpfile` parser
-  across `libx264`, `libsvtav1` and `libaom`, GPU decoding in a loopback
-  decoder, and tests for the Vulkan hqdn3d filter.
+- 0039 to 0043: `libvmaf` pixel formats and CUDA fixes, one `-qpfile` parser
+  across `libx264`, `libsvtav1` and `libaom`, and GPU decoding in a loopback
+  decoder.
+- 0044 to 0046: tests for the Vulkan hqdn3d filter, a build fix for
+  Vulkan-Headers 1.4.370, and the release of a partly created Vulkan execution
+  pool.
 
 Three patches of `v0.5.0` are gone because FFmpeg `n9.1` contains the fixes:
 the Vulkan queue de-phase that ends the `hevc_vulkan` hang under
@@ -151,7 +155,7 @@ stays unused); the `[PATCH n/22]` subject of a patch counts its position.
 ## Use
 
 ```bash
-# zero-copy: decode -> deband (VRAM) -> hardware AV1 encode
+# zero-copy: decode, then deband (VRAM), then hardware AV1 encode
 ffmpeg -init_hw_device vulkan -hwaccel vulkan -hwaccel_output_format vulkan \
        -i input.mkv \
        -vf "pelorus_deband_vulkan=range=15:thry=0.012:dither=bluenoise:dynamic=1,hwdownload,format=p010le" \

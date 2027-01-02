@@ -49,7 +49,7 @@ on_patch_branch() {
 check() {
     local ref="$1" runner="$2" sha="" candidate
     [ -n "$ref" ] || ref="$runner"
-    if ! printf '%s' "$ref" | grep -Eqx '[A-Za-z0-9._/-]{1,100}'; then
+    if ! [[ "$ref" =~ ^[A-Za-z0-9._/-]{1,100}$ ]]; then
         fail "ref '${ref}' is not a plain commit, branch or tag name"
     fi
     for candidate in "$ref" "origin/$ref" "refs/tags/$ref"; do
@@ -104,7 +104,7 @@ expect_refused() {
     if out="$(cd "$CLONE" && fixture_env "$SELF" "$ref" "$runner" 2>&1)"; then
         fail "self-test: $name was accepted: $out"
     fi
-    printf '%s' "$out" | grep -q -- "$expect" || fail "self-test: $name failed elsewhere: $out"
+    [[ "$out" == *"$expect"* ]] || fail "self-test: $name failed elsewhere: $out"
     echo "self-test: $name refused ($expect)"
 }
 

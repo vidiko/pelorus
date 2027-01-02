@@ -8,7 +8,7 @@ Meson + Ninja.
 ```bash
 meson setup build
 ninja -C build
-meson test -C build --suite=fast      # interop ABI + UTF-8 paths + shader-compile checks
+python3 scripts/run-meson-test.py -C build --suite=fast  # interop ABI + UTF-8 paths + shader-compile checks
 ninja -C build install                # install lib + headers + pkg-config
 ```
 
@@ -340,7 +340,8 @@ and the replay then fails unless `NVENC_SMOKE_SKIP` (SEI smoke),
 `DOC_RECIPES_SKIP` (documented zero-copy recipes,
 [ADR-0240](../adr/0240-doc-recipes-run-verbatim.md)) and
 `MC_GAIN_SKIP` (mc subgroup gain check,
-[ADR-0256](../adr/0256-mc-sad-gain-wall-time-threshold.md))
+[ADR-0256](../adr/0256-mc-sad-gain-wall-time-threshold.md),
+[ADR-0264](../adr/0264-mc-gain-paired-comparison.md))
 name the reason each smoke prints, so a GPU host whose driver or device went
 missing cannot pass by accident
 ([ADR-0189](../adr/0189-named-nvenc-smoke-skip.md)). On a machine without an
@@ -357,17 +358,27 @@ NVENC_SMOKE_SKIP="Cannot load libcuda.so.1" \
   FFMPEG_REPO=/absolute/path/to/ffmpeg ./test/build-and-run.sh
 ```
 
-The Meson `mc-gain` test runs serially (`meson.build`) to keep other GPU tests
-from distorting its wall-time arms. Its runner requires explicit device-list
-end markers and errors at the eight-index cap. A known driver mismatch returns
-`SKIP: inconclusive` before measurement; the normal `no guarded device` allowance
-does not cover it. Re-record with `--make-record --tree-ffmpeg BIN` after a driver
-or workload change. Replace matching device entries with the emitted lines;
-after a workload change, replace the whole `devices` list because old entries
-are bound to the old workload. Entries include `workload_sha256` and require
-bsize=8/32; the command validates rounded JSON lines and fails if none are emitted
-([ADR-0256](../adr/0256-mc-sad-gain-wall-time-threshold.md),
-`ffmpeg-patches/test/mc-gain-smoke.py --self-test`).
+The mc gain check times two builds of the same stack in the same rounds: the
+shipped one and one whose `pelorus_mc` shader reduces through the barrier tree
+([ADR-0264](../adr/0264-mc-gain-paired-comparison.md)). The replay builds the
+second binary itself, then links the shipped one again and requires it to be
+byte-identical. To run the check by hand, set `FFMPEG_BIN` to the shipped binary
+and `TREE_FFMPEG_BIN` to the tree binary. Generate the tree shader with
+`ffmpeg-patches/test/mc-gain-smoke.py --tree-shader IN OUT`, put it in place of
+`libavfilter/vulkan/pelorus_mc.comp.glsl` in a patched FFmpeg tree and run
+`make ffmpeg` there. On a host with a recorded device, an unset
+`TREE_FFMPEG_BIN` exits 77 with its own reason, which the
+`no guarded device` allowance does not cover. Two identical files are an error.
+
+A driver that differs from the record prints a note, and the check still
+measures. Re-record with `--make-record --tree-ffmpeg BIN` after a workload
+change or a deliberate change of the reduction's speed. Replace matching device
+entries with the emitted lines; after a workload change, replace the whole
+`devices` list, because every entry carries its `workload_sha256`. The command
+validates each emitted line and fails if none are emitted. The Meson `mc-gain`
+test runs serially (`meson.build`) to keep other GPU tests off the device.
+`ffmpeg-patches/test/mc-gain-smoke.py --self-test` covers these rules without a
+GPU.
 
 ### Windows replay (MSYS2 UCRT64)
 
@@ -423,8 +434,10 @@ The provenance check looks the attestation up by owner, not by repository:
 once a repository moves to another owner, GitHub answers 404 for the
 repository-scoped lookup (`--repo`) of attestations made before the move, while
 the owner that made them still serves them (CI run 44437030385). The signer
-workflow, source ref and source commit stay pinned, so an attestation from any
-other repository of that owner still fails.
+workflow, source ref and source commit stay pinned, so an attestation from
+another signer workflow, tag or commit fails. The lookup itself no longer names
+the repository that asked for the attestation; the pinned sha256 of the archive
+still fixes its bytes.
 
 Apply order, wherever FFmpeg is patched: the series in its own `series.txt`
 order, then `ffmpeg-patches/series.txt`. To do it by hand, in an FFmpeg
@@ -605,7 +618,11 @@ which refuses a misplaced, bare or reasonless marker, plus formatter comments
 tree; `suppression-markers-self-test` runs the planted cases alone
 (`--self-test-only`) on every platform, Windows included. Each Python file is
 read in its declared encoding (PEP 263), and one that does not decode is a
-finding.
+finding. In JavaScript and TypeScript a marker reads
+`// nosemgrep: <full rule id> - <reason>` (` -- ` also separates the reason) and
+sits behind the code or on the line directly before it
+([ADR-0265](../adr/0265-js-suppression-marker-binding.md)). Markers in other
+languages are refused.
 
 Every Python `except` clause with a bare `pass` body must carry an explanatory
 comment documenting why ignoring the exception is safe. The fast-suite test
@@ -631,6 +648,102 @@ Add an explicit return after the `match`.
 A `with` statement counts as fall-through only when it names `contextlib.suppress`;
 other context managers that swallow exceptions are not recognised.
 `python-mixed-returns-self-test` runs the planted cases on every platform.
+
+Every `steps.<id>.outputs.<name>` reference in `.github/workflows/*.{yml,yaml}`
+and in any tracked `action.{yml,yaml}` must name a step defined earlier in the
+same job or composite action. Job-level and composite-action `outputs:` and a
+job's `environment:` are evaluated after all steps finish. An `id:` alone
+produces no output (pull request 513). The fast-suite test `step-outputs`
+(`scripts/check-step-outputs.py`) checks this without a YAML dependency:
+
+- a referenced `run:` step must send `<name>=` or `<name><<` to `GITHUB_OUTPUT`.
+  Accepted forms (`scripts/step_output_writes.py`) are a redirected command,
+  here-document or `{ }`, `( )`, loop, `if` or `case` block, a pipe into `tee`, a file
+  the step wrote before and then copies, and a repository script that opens
+  `GITHUB_OUTPUT` itself or whose standard output is redirected to it. The last
+  redirect of a command counts, and in nested blocks the innermost redirect.
+  Names compare without regard to letter case,
+  as in the Actions runner;
+- a referenced local `uses: ./path` action must declare `<name>` in its
+  `outputs:`. The path starts at the repository root. A path with no `action.yml`
+  or `action.yaml` in this checkout, such as one in a second checkout, is reported
+  as not verified.
+  Remote `uses:` actions are skipped because their metadata lives outside the
+  repository.
+
+Only `echo` and `printf` count as printing their arguments, and the name must start
+a line with no blank before it. Only `cat`, `tee`, `sort`, `uniq`, `head`, `tail`, `tr`, `sed`, `grep` and
+`awk` count as passing on what they read, and only when they name no other input
+(`echo v=1 | cat < file` does not count). What these filters change or drop is not
+worked out. In Python (`scripts/python_output_writes.py`) the check starts at each
+`write`, `writelines`, `write_text` and `print` that reaches the output file and
+follows the text back to its strings. A `name=` string that never reaches such a
+call does not count. `strip()`, `lstrip()` and `dedent()` change a whole text
+as Python does, with the characters they are given, before the check looks for the
+name. `dedent()` of a text with an inserted value is worked out only when the script
+shows every value it can have and none has a line end; otherwise the indented name is
+reported as missing. It is also reported as missing when `%` or `format()` fills the text
+before `dedent()` gets it, unless the filled text goes back into the same variable: that
+indented name still counts as written. A text put together from parts keeps the blanks of each part, so
+`f"{x}\n".strip()` is reported as missing when `x` starts with a blank. A line end that
+such a call takes off one part is not worked out. A `strip()` that can take a letter,
+digit or `=` off is not followed.
+
+The check reads text and runs nothing: a write that can never execute still counts.
+So does text in a file that a later `>` overwrites before the step copies the file.
+So does a `name=` text whose line an earlier write already began without ending it.
+A variable in a key can have any value that a `NAME=value` in the script gives it,
+before or after the use; the values of a `for` variable are not read.
+Any other form, such as `jq`, `python3 -c`, a key built from the arguments of a shell
+function or by a command (`$(name)=1`), a here-document inside `$( )` or a PowerShell
+string, is reported as missing.
+Also reported as missing are an `exec >>` for the rest of the script, a redirect at the
+call of a shell function, `${GITHUB_OUTPUT:?}`, and a script named through a variable
+(`"$PWD/w.py"`) or after a Python option with its own value (`-X utf8`).
+A `name=` line inside a longer value (`body<<EOF`) counts as a write. The `\n` of a
+plain `echo` or of a `%s` argument is no line break, as in bash.
+Script paths start in the step's `working-directory`, or in the one from
+`defaults.run`. From the first `cd` or `pushd` on, or when that directory is an
+expression, an absolute path or a value that goes on in the next line, a script the step runs is not
+read. The finding then
+names the script and says that its working directory is not known. A script that runs
+before the first `cd` is read. A file that the step writes and then copies must be the
+same file at both places: after `cd sub`, `t.out` is another file and `../t.out` is the
+same one. `name/../t.out` is never taken for `t.out`, since `name` can be a symbolic link.
+When a statement of the script holds the word `ln`, `../t.out` after `cd name` is not
+taken for it either; there, a link that is checked in, or that another script makes, is
+not seen. With `set -P` or `set -o physical` anywhere in the script, the directory after
+`cd sub/..`, or after `cd sub` and `cd ..`, counts as not known. The step's own shell has
+the same effect when it is `bash -P {0}` or `bash -o physical {0}`: the check takes
+`shell:` of the step, else `defaults.run.shell` of the job, else that of the workflow. The
+options are read as bash reads them: the last of `-P` and `+P` counts, and options behind
+the script name, as in `bash x.sh -DP=1`, do not. A shell from an expression counts as
+`bash -P`. So does one whose plain value goes on in the next line, and in `defaults.run`
+every value that does. The check then reports a file copied after `cd sub` and `cd ..` as
+missing. A block value (`shell: >-`) of a step is joined and read like a value on one line.
+The name `SHELLOPTS` counts, even in a comment, for the steps that can get the variable
+and for the scripts they start: in a step for that step, in a job outside its steps for
+the job, and outside the jobs for all. An earlier step of the job counts when its `run:`
+text has the name and the step names `GITHUB_ENV` or `github.env`. Not seen is a variable
+that an action, a script or another workflow file sets. The first line of a script
+(`#!/bin/bash -P`) counts when the script is started by its own name, not after `bash`.
+A here-document ends only at a line that is exactly its end word: with a blank behind
+the word, the lines after it belong to the text. For `<<-` the tabs in front of the end
+word are removed first.
+A `cd` in a pipeline or a background job moves only that job. With `shopt -s lastpipe`
+bash runs the last part of a pipeline in the script's own shell; the check does not read
+that option and takes such a `cd` as not moving the script. A `cd` that never runs,
+as in `true || cd sub`, is followed all the same. A path that starts with a
+variable counts as absolute unless the script gives the variable a relative path;
+`$PWD/t.out` is `t.out` in the current directory.
+Unrecognised YAML, an `if:` or `run:` over several lines without `|` or `>`, any other
+expression over several lines outside such a block, dynamic `steps[...]` forms and `steps` passed as
+a whole fail closed with `file:line`. So does a workflow, an action or a local
+`uses:` path that leads out of the repository through a link or `..`, whether or not a
+step reads an output of that action; a file named on the command line may be anywhere.
+In a `|` or `>` block an expression may run over several lines; a finding names the
+line it stands on, and an expression without an end the line that opens it.
+`step-outputs-self-test` runs the planted cases on every platform.
 
 No call may name a keyword argument and also forward its function's `**kw`
 unless the function removes that keyword from `kw` first. In
@@ -698,7 +811,25 @@ and refuses:
   `argv is None` stays allowed;
 - the same `argv` operations anywhere in a module that has a command line (it
   reads `sys.argv` or defines `main` or `parse_args`) but does not import
-  `argparse`.
+  `argparse`;
+- `parser.parse_args()` on an `ArgumentParser` that defines at least one option
+  together with a positional `nargs` shape that refuses mixed positional and
+  option arguments (`FILE --opt FILE`, pull request 507): `*`, `+`, an integer
+  `>= 2`, or `?` when the parser defines two or more positionals (refused by
+  Python 3.10 to 3.12.3, not by 3.12.14; the other shapes by 3.10 to 3.15). Such parsers
+  must go through `parse_mixed_args()` in `scripts/cli_args.py`. A direct
+  `parse_intermixed_args()` is refused too: Python 3.10 to 3.12.3 read an
+  option after `--` as an option, so `-- --self-test` did not check a file
+  named `--self-test`. Parsers using `add_subparsers()`,
+  `argparse.REMAINDER`, `argparse.PARSER`, or a positional inside
+  `add_mutually_exclusive_group()` are exempt because `parse_intermixed_args()`
+  raises `TypeError` on them. The check follows parser variables, including
+  module-level ones used in a function, plain aliases, argument groups,
+  `parents=[...]` lists, and helper functions in the same module that return a
+  parser. Parsers imported from other modules, passed as parameters, stored on
+  attributes or containers, or configured with non-literal flag names, dynamic
+  `nargs`, or `*args`/`**kwargs`, and a method kept in a name
+  (`parse = parser.parse_args`) are not followed. `parse_known_args()` is not checked.
 
 A module without a command line, such as a test helper whose `argv` is a
 recorded subprocess call, is out of scope. Two files are excepted in the script
@@ -760,7 +891,8 @@ A Ruff finding the code answers on purpose carries
 and `S607` are left to Bandit and its reviewed `# nosec` markers.
 
 `make verify-native` also runs `changed-lint`: its self-test plants a cppcheck
-`unreadVariable` and an unformatted Python file before the real scan
+`unreadVariable`, an unformatted Python file, and changed undocumented Python
+functions before the real scan
 ([ADR-0258](../adr/0258-changed-code-lint-gate.md)). Install `cppcheck` from your
 system packages, or point `CPPCHECK=/path/to/cppcheck` (the script's `--cppcheck`
 option) at another build; Ruff comes from `make python-lint`. The scan in
@@ -770,8 +902,15 @@ It refuses new cppcheck findings in `.config/clang-tidy/lane-files.txt` units
 when C, headers or that list change. Finding counts keyed by file, rule and
 source text preserve existing debt through line moves. The FFmpeg-tree lane
 is outside this scan; Codacy remains its cppcheck barrier. For Python, new
-files must be formatted; existing files are checked only on added lines with
-`ruff format --check --range`, respecting `ruff.toml` exclusions.
+files, and files renamed to `.py` or `.pyi` from another suffix, must be formatted;
+other files are checked only on added lines with
+`ruff format --check --range`, respecting `ruff.toml` exclusions. Every
+top-level Python function or class method whose text, decorators included,
+differs from the function of the same name in the base must carry a non-empty
+docstring (`path:line: function NAME changed without a docstring`). Exempt are
+bodies of at most three statements (nested statements counted), `__*__` names,
+`@overload` signatures, functions nested inside another function, and functions
+that only moved within the file or with a renamed Python file.
 
 The checker exits 0 for clean changes, 1 for findings and 2 for tool or Git
 errors. Fix format findings with the printed `ruff format --range START-END
@@ -870,10 +1009,8 @@ standardsctl baseline --verify
 Two hosted workflows run on every pull request. `Standards` installs Praetor at
 the commit in [ADR-0168](../adr/0168-praetor-engine-492a00f.md), prints
 the module version Go recorded for it, verifies generated contexts, and runs
-the two ratchet steps above. The live `master` protection, a classic branch
-rule, requires `Standards` and the `core`, `ffmpeg-stack`, and `docs` jobs; the
-committed ruleset requires all nine pull-request checks once it is applied
-([Branch ruleset](#branch-ruleset)). `Praetor Documentation Governance` is Praetor's locked
+the two ratchet steps above. The ruleset on `master` requires 16
+checks ([Branch ruleset](#branch-ruleset)). `Praetor Documentation Governance` is Praetor's locked
 workflow for the `docs:seo-portal` facet: it runs the same Markdown and figure
 checks as `make docs-lint docs-figures`. On a draft pull request its first
 step, `Stop on a draft pull request`, fails on purpose and the checks do not
@@ -883,6 +1020,97 @@ workflow, `tools/markdownlint/`, `tools/figures/`, the documentation block in
 the `Makefile`, and the managed block at the end of `.gitattributes` byte for
 byte with the pinned engine's assets. Refresh them only with the adoption
 command in the ADR, never by hand.
+
+### Checks in a merge queue
+
+A GitHub merge queue tests each group of pull requests on a temporary branch and
+merges only when every required check reports there. Each workflow that carries a
+required check therefore also has the `merge_group` trigger.
+
+| Kind of check | In a merge group |
+| --- | --- |
+| Builds, tests, scans, documentation and lint | Run on the merged content; diffs start at the group's base commit, and the Markdown check covers every file |
+| Commit messages, DCO sign-off, co-change rules, 20 h changelog render limit | Decided on the pull request; a step in the same job says so |
+
+`overrides.branch_protection.merge_queue: true` in `.standards.yaml` makes
+`make audit` derive the required checks from the workflows with that trigger and
+compare them with `.github/rulesets/main.json`. A workflow that loses the trigger
+then fails the audit in the standards gate, and in the commit and push hooks where
+they are installed. The message starts with:
+
+```text
+[FAIL] Documentation required status context is not reconciled in the branch ruleset: ruleset differs from declared branch protection policy
+```
+
+For `praetor-docs.yml` the message instead says that the file differs from the locked
+Praetor asset.
+
+The audit does not report a new workflow that lacks the trigger and is missing from
+`main.json`. `scripts/check-merge-group-triggers.py`, part of the fast test suite,
+does: it fails for every workflow that has the `pull_request` trigger without a
+`paths:` filter and no `merge_group` trigger. A filter counts only when it is sure to
+leave paths out: every pattern names a file or begins with a fixed directory name, as in
+`'src/**'`. Names use ASCII letters, digits, `_`, `-` and `.`. The script does not work
+out what other lists match, such as `'**.md'` or one with a `'!'` exclusion; a workflow
+with such a list needs the trigger. From the top of the file to the end of the triggers
+the script accepts only YAML forms that are complete on one line, and fails for any
+other.
+`pull_request_target` is not covered; no workflow here uses it.
+
+The audit step of `standards-gate.yml` passes the job token as `GITHUB_TOKEN`. The audit reads a shared Renovate preset from GitHub, and without a token that read counts against the runner's address, so the gate failed with HTTP 403 whenever other jobs had used up the anonymous limit. `scripts/check-standards-gate-token.py` (fast-suite test `standards-gate-token`) fails when a workflow step runs the audit without that token, when a job or a whole workflow sets it instead of the step, or when that step or its job has an `if:`, which may skip the audit while the gate passes.
+
+With the token, the audit also compares the live branch protection and the repository visibility with `.standards.yaml`. It fails when it reads that GitHub enforces less than declared, or that the visibility differs; stricter branch protection passes. A setting changed on GitHub can therefore turn the gate red on a pull request that did not touch it.
+
+The comparison is partial, so a green gate proves only what its `[PASS]` lines name. These cases do not fail it:
+
+- **Failed read**: when GitHub refuses or does not answer a read, for example with a rate limit, HTTP 403 or a server error, the audit prints a `[SKIP]` line for that comparison and passes.
+- **Classic branch protection rule**: the audit judges branch protection from the rulesets alone. Its `[PASS]` line says so.
+- **Merge queue**: a declared queue that is missing on GitHub gives `[SKIP]` lines while the audit cannot tell whether a merge group reports every required check. When GitHub requires a name that no job of the checkout has, other than the old name of the one rename below, the audit can tell: it fails with `Merge queue: declared required, live not enforced`.
+- **Auto-merge and the squash commit message**: each gives a `[SKIP]` line.
+- **Up-to-date branches, bypass actors and the Copilot review rule**: the audit does not compare them, and prints nothing about them.
+- **A required check in a new workflow file**: the audit leaves the check out while the file has no completed run on `master`, and says `not compared yet` in an `[INFO]` line. Sync from `master` once the change is merged: after the first run there, the gate compares the check, and fails until GitHub requires it.
+- **One renamed required check**: for a job that keeps its ID, the audit accepts the old name on GitHub, and names both in an `[INFO]` line as a `pending required status check rename`.
+
+Any other change to the names fails the gate until the ruleset on GitHub matches: a new job in a workflow that already runs on `master`, a second renamed check in the same pull request, a rename that also changes the job ID, or a removed check. The steps by hand under [Branch ruleset](#branch-ruleset) say how to land such a change.
+
+When you add a required check to `.github/rulesets/main.json`, or change a job that
+carries one:
+
+- give its workflow the `merge_group` trigger, which the audit checks;
+- set no `if:` on the job that can skip it, because GitHub counts a skipped job as
+  passed; the audit does not count such a job as a check and fails the same way,
+  except for the two conditions it knows: the repository guard and the one that skips
+  Renovate's pull requests;
+- set no `needs:` on it, for the same reason (the audit does not check this);
+- take a diff base from `github.event.merge_group.base_sha`, because
+  `github.base_ref` and the pull request fields are empty in a merge group (the audit
+  does not check this either).
+
+After the queue rule is switched on, look at one merge group and compare its check
+names with the ruleset.
+
+To go back to merging without a queue, remove the queue rule on GitHub first;
+otherwise the queue waits for checks that never report. Pull requests then merge
+directly, and the triggers do no harm. Next, in one pull request:
+
+1. delete `merge_queue: true` from `.standards.yaml`. With it, the next
+   `sync --remote` switches the queue on again. The audit also derives the required
+   checks only from workflows with the trigger then, so `.github/rulesets/main.json`
+   stops matching as soon as one of them loses it, whether a queue is active or not;
+2. to remove the triggers too, first delete `scripts/check-merge-group-triggers.py`
+   and its two tests in `meson.build`, which otherwise fail for each workflow without
+   a path filter;
+3. remove the `merge_group` triggers, except the one in `praetor-docs.yml`: that file
+   must stay equal to the locked Praetor asset;
+4. run `make audit`. It compares the required checks with
+   `.github/rulesets/main.json` again; that file needs no change.
+
+A changelog render pull request can pass on its own and fail in the queue, when a
+pull request ahead of it brings a new fragment. The rendered `CHANGELOG.md` then
+lacks that fragment, so the failure is correct. Once the fragment has landed, the
+hourly render workflow refreshes its pull request and arms auto-merge again as
+soon as a render is due; a render made by hand needs a new render on the current
+`master`.
 
 ### CodeQL code scanning
 
@@ -899,21 +1127,28 @@ SHA pinning with `# v` comments, draft PR gates, trigger matrix, and
 least-privilege permissions). The fast test suite runs its `--self-test`
 battery on all platforms.
 
+`scripts/check-local-action-order.py` covers every workflow. A job may use an
+action from this repository (`uses: ./...`) only after its checkout step, and
+each draft gate must be the first step with the agreed text. A draft pull
+request therefore fails with the notice "Gate not run on a draft" and nothing
+else.
+
 Since [ADR-0153](../adr/0153-praetor-full-adoption.md) the manifest declines
-no adoption step. A local audit therefore also needs two things CI does not
-check:
+no adoption step. A local audit therefore also needs two things:
 
 - **An installed pre-commit hook.** The audit requires Lefthook's
   `pre-commit` hook in the Git hooks directory that every linked worktree
   shares; run `make hooks-install` once ([Git hooks](#git-hooks-opt-in-per-clone)).
   CI installs no hooks, and the audit skips that check when `CI` is set.
-- **Live branch protection that matches the ruleset.** With a forge token
+- **Live branch protection that matches the declared policy.** With a forge token
   (`GITHUB_TOKEN`, `GH_TOKEN`, or a `gh` login) and an `origin` that names
-  `VMAFx/pelorus`, the audit compares the protection GitHub enforces on
-  `master` with `.github/rulesets/main.json`. Until the ruleset is applied,
-  that comparison fails ([Branch ruleset](#branch-ruleset)). The hosted job
-  has no token and reports the check as not made. `AUDIT_FLAGS=--offline`
-  (or `--offline`) skips it locally.
+  `vidiko/pelorus`, the audit compares the protection GitHub enforces on
+  `master` with the policy in `.standards.yaml` and the checks the workflows
+  report, and fails when GitHub enforces less
+  ([Branch ruleset](#branch-ruleset)). A read that GitHub refuses gives a
+  `[SKIP]` line and no failure. The hosted job makes the same
+  comparison with its job token.
+  `AUDIT_FLAGS=--offline` (or `--offline`) skips it locally.
 
 Do not create a placeholder hook file, weaken the manifest, or run remote sync
 to get past a failing check.
@@ -996,15 +1231,16 @@ executes. The audit verifies the lock, the baseline, generated surfaces, the
 documentation gate, build warnings, clang-tidy coverage, and the release
 provenance, signature, and SBOM ([Release](#release)). It does not check the
 controls below, and no workflow implements them; they are declared only
-([ADR-0145](../adr/0145-praetor-governance-adoption.md)).
+([ADR-0145](../adr/0145-praetor-governance-adoption.md)). Signed commits, review
+rules and required checks are not in the table: GitHub enforces them, and the
+audit compares them ([Branch ruleset](#branch-ruleset)).
 
 | Declared by | Control | Current state |
 | --- | --- | --- |
-| `native-gpu-systems`, `security:high`, `api:public-contract` | Signed commits, stale-review dismissal, review-thread resolution, 16 required checks | Committed in `.github/rulesets/main.json`, not applied yet; live `master` protection requires linear history and four checks, no signatures. Approving reviews: zero under `review_mode: single_maintainer` ([Branch ruleset](#branch-ruleset)) |
 | `native-gpu-systems` | `semgrep`, `cppcheck`, `clippy` | `semgrep` runs in CI (`semgrep` job) and via the fast suite (`scripts/test-semgrep-float-identity.py`, ADR-0239); `cppcheck` compares finding deltas in declared C units through `make changed-lint` ([ADR-0258](../adr/0258-changed-code-lint-gate.md)); Pelorus has no Rust for `clippy` |
 | `security:high` | `gitleaks`, `trivy` | Not run; `.gitleaks.toml` only configures a manual `gitleaks` run |
 | `api:public-contract` | `buf`, `spectral`, OpenAPI drift, `Migration:` footer check | Not run; Pelorus has no protobuf or OpenAPI surface. The append-only C ABI is guarded by the interop conformance fixture and review |
-| `docs:seo-portal` | Schema.org JSON-LD, sitemap, `robots.txt`, Core Web Vitals | Not applicable; Pelorus builds no documentation site. The facet's locked Markdown and figure gate does run |
+| `docs:seo-portal` | Schema.org JSON-LD, sitemap, `robots.txt`, Core Web Vitals | The [documentation site](#documentation-site) has a sitemap; it has no JSON-LD and no `robots.txt`, and nothing measures its Web Vitals. The facet's locked Markdown and figure gate does run |
 | `native-gpu-systems` | No per-frame dynamic allocation | HISS-03, by C review only |
 
 The declared linters that do run are `semgrep` (the `semgrep` CI job and
@@ -1101,7 +1337,7 @@ make hooks-install   # runs `lefthook install`
 and `verify-all` are the Pelorus additions. The pre-push
 `gate` job needs a clean working tree, and admits a Meson repository without
 signing a receipt. The pre-push `audit` and `verify-all` read the forge, so
-they fail while live `master` protection differs from the committed ruleset
+they fail while live `master` protection differs from the declared policy
 ([Branch ruleset](#branch-ruleset)). Installed hooks need `praetorctl` (or
 `standardsctl`), `lefthook` 2.1.14 or newer, `make`, Python 3.10 or newer, and,
 for a push, the native and documentation toolchains of `make verify-all`.
@@ -1172,7 +1408,8 @@ lefthook uninstall
 `.github/rulesets/main.json` is the ruleset `praetor-main-protection` that the
 engine renders for `master` and `lts-*`. `.standards.yaml` declares
 `overrides.branch_protection.review_mode: single_maintainer` (Praetor's
-`docs/guides/review-policy.md`), so the rendering requires:
+`docs/guides/review-policy.md`), so the file contains these rules. GitHub
+differs from it in the points named below the table:
 
 | Rule | Value |
 | --- | --- |
@@ -1181,32 +1418,92 @@ engine renders for `master` and `lts-*`. `.standards.yaml` declares
 | History | signed commits, linear history, no force push, no deletion |
 | Bypass | repository admin role, pull requests only |
 
+On 2026-12-31 the live ruleset had no bypass actor, so nobody could merge past
+it. It did not require a branch to be up to date with `master` (the "strict"
+setting), and it covered `master` only; `praetor-lts-protection` covers `lts-*`.
+The audit reports none of these differences.
+
 The engine derives the checks from the workflows: a job is required when every
 pull request reports it. The `Dev container image` workflow is path-filtered,
 so it adds none. The audit re-renders the file and fails on any drift; never
 edit it by hand. A change to a job name or a trigger changes the rendering, so
 regenerate the file with the adoption command in ADR-0153 in the same change.
 
-The ruleset is committed, not applied. After the change that adds it lands,
-the maintainer applies it from an up-to-date `master`:
+The ruleset is active on GitHub. After a change to the file lands, the
+maintainer applies it again from an up-to-date `master`:
 
 ```bash
 praetorctl plan --remote    # preview; reads GITHUB_TOKEN or GH_TOKEN
-praetorctl sync --remote    # writes the ruleset, labels and repository metadata
+praetorctl sync --remote    # writes to GitHub
 ```
 
-`sync --remote` writes rulesets only: the first run creates
-`praetor-main-protection` with its bypass actor, a later run keeps the checks
-it finds there, and each run prints a review setting it lowers. The classic
-`master` rule stays until it is removed by hand. The repository merges by squash only; GitHub signs a squash
-commit made in the web interface, which the signed-commit rule needs. Until
-the ruleset is applied, an audit with a forge token fails like this:
+Never sync from a pull request branch. Both commands take the required checks
+from the workflows of the checkout they run in, so jobs that only the branch has
+would block every other pull request until someone removes them by hand.
+
+**After each sync, take `lts-*` out of `praetor-main-protection` again.** The sync
+adds `refs/heads/lts-*` to that ruleset, next to `master`. A patch branch would then
+need every check of `master` as well as those of `praetor-lts-protection`. On
+2026-12-31 `lts-0.4` had no job for seven of the 16: `arm64`, `semgrep`, the two
+`windows-msvc` checks and the three `CodeQL` legs. No pull request into it could
+merge. In the ruleset settings on GitHub, remove the target `lts-*` from
+`praetor-main-protection` and leave `praetor-lts-protection` as it is. Then read the
+result back; it must name `refs/heads/master` only:
+
+```bash
+gh api repos/vidiko/pelorus/rulesets/24738112 --jq .conditions.ref_name.include
+```
+
+`sync --remote` writes more than the ruleset. It switches on the merge queue that
+`.standards.yaml` declares, if GitHub offers one, and allows auto-merge. In the
+ruleset it requires branches to be up to date again, but it keeps the live bypass
+actors, so it does not add the admin role. It also
+writes two things that `plan --remote` does not preview, so review them first:
+
+- the labels in `.config/labels.yaml`;
+- the repository description, homepage and topics in `.standards.yaml`, when set.
+  All three are empty today.
+
+The sync keeps every check it finds in `praetor-main-protection`, and each run
+prints a review setting it lowers.
+
+Four changes therefore need a step by hand in the ruleset settings on GitHub:
+
+- **A stricter policy**, such as `review_mode: independent`. The Standards gate
+  fails the pull request while GitHub enforces less than the change declares.
+  Raise the setting on GitHub first: the gate accepts a live setting that is
+  stricter than the declared one. Then merge, and sync from `master`.
+- **A new required check in an existing workflow.** Add its name to the ruleset.
+- **A renamed required check.** Replace the old name with the new one in the
+  ruleset. GitHub still requires the old name, which no job of the pull request
+  reports any more.
+- **A removed required check.** Remove its name from the ruleset, for the same
+  reason.
+
+For the last three, follow this order:
+
+1. Wait until every other check of the pull request is green, the new or renamed
+   one included. The Standards gate stays red until step 3, except for a single
+   rename that keeps the job ID.
+2. Edit the ruleset.
+3. Run the Standards gate again. It now passes.
+4. Merge at once.
+
+Between steps 2 and 4 the Standards gate fails on every other pull request, because
+the names there no longer match the ruleset. After the merge, each of them needs
+`master` merged in. The same holds after the first sync that adds a check from a new
+workflow file.
+
+The classic `master` rule is gone. The repository merges by squash only; GitHub
+signs a squash commit made in the web interface, which the signed-commit rule
+needs. When GitHub enforces less than the declared policy, an audit with a forge
+token fails like this:
 
 ```text
-[FAIL] Live branch protection of master on GitHub does not match the declared policy (protected by branch protection):
+[FAIL] Live branch protection of master on GitHub does not match the declared policy (protected by ruleset "praetor-main-protection" #<id>):
   Dismiss stale reviews: declared required, live not enforced
   Signed commits: declared required, live not enforced
-  Required status checks: declared 8, live 4 of 8 required; missing: ...
+  Required status checks: declared 16, live 15 of 16 required; missing: ...
 ```
 
 ### Dev container
@@ -1233,7 +1530,7 @@ SHA-256. The `Dev container image` workflow
 | Trigger | Job | Result |
 | --- | --- | --- |
 | Pull request touching `.devcontainer/base/**`, the licence gate, `scripts/check-devcontainer-image.py`, the `Makefile`, or the workflow | `build` | builds and loads the image, runs `make verify-offline` offline inside it, pushes nothing; on a draft its first step fails by design |
-| Push to `master` touching the same paths, or manual dispatch | `publish` | builds and loads the image, runs `make verify-offline` offline inside it, pushes `ghcr.io/vmafx/pelorus-dev` by digest without a tag, requires the pushed digest to equal the loaded one, attests SLSA build provenance for that digest, and only then points the commit SHA and `latest` tags at it |
+| Push to `master` touching the same paths, or manual dispatch | `publish` | builds and loads the image, runs `make verify-offline` offline inside it, pushes `ghcr.io/vidiko/pelorus-dev` by digest without a tag, requires the pushed digest to equal the loaded one, attests SLSA build provenance for that digest, and only then points the commit SHA and `latest` tags at it |
 
 To run the same smoke check locally:
 
@@ -1246,7 +1543,19 @@ Only `publish` holds `packages: write`, with `id-token`, `attestations`, and
 `artifact-metadata` for the attestation. Check a published digest with:
 
 ```bash
-gh attestation verify oci://ghcr.io/vmafx/pelorus-dev@sha256:<digest> --repo VMAFx/pelorus
+gh attestation verify oci://ghcr.io/vidiko/pelorus-dev@sha256:<digest> --owner vidiko \
+  --signer-workflow vidiko/pelorus/.github/workflows/devcontainer-image.yml
+```
+
+The owner is the one that published the digest, and `--signer-workflow` accepts
+only an attestation made by the image workflow of this repository. The
+repository moved from `VMAFx` to `vidiko`, and GitHub answers 404 for `--repo`
+on attestations made before the move. Check an image published before it, such
+as the pinned base image below, with the old names:
+
+```bash
+gh attestation verify oci://ghcr.io/vmafx/pelorus-dev@sha256:<digest> --owner VMAFx \
+  --signer-workflow VMAFx/pelorus/.github/workflows/devcontainer-image.yml
 ```
 
 A failed gate, digest comparison or attestation stops `publish` before any tag
@@ -1258,16 +1567,16 @@ commit SHA tag belongs to the failed run's commit alone: point it back at the
 gated digest and check that it prints that digest:
 
 ```bash
-docker buildx imagetools create --prefer-index=false --tag ghcr.io/vmafx/pelorus-dev:<commit-sha> ghcr.io/vmafx/pelorus-dev@sha256:<digest>
-docker buildx imagetools inspect --format '{{.Manifest.Digest}}' ghcr.io/vmafx/pelorus-dev:<commit-sha>
+docker buildx imagetools create --prefer-index=false --tag ghcr.io/vidiko/pelorus-dev:<commit-sha> ghcr.io/vidiko/pelorus-dev@sha256:<digest>
+docker buildx imagetools inspect --format '{{.Manifest.Digest}}' ghcr.io/vidiko/pelorus-dev:<commit-sha>
 ```
 
 Every publish moves `latest`, so a later run may own it by now. List the
 publishing runs, pushes to `master` and manual dispatches:
 
 ```bash
-gh run list --repo VMAFx/pelorus --workflow devcontainer-image.yml --event push --json databaseId,headSha,status,conclusion,updatedAt
-gh run list --repo VMAFx/pelorus --workflow devcontainer-image.yml --event workflow_dispatch --json databaseId,headSha,status,conclusion,updatedAt
+gh run list --repo vidiko/pelorus --workflow devcontainer-image.yml --event push --json databaseId,headSha,status,conclusion,updatedAt
+gh run list --repo vidiko/pelorus --workflow devcontainer-image.yml --event workflow_dispatch --json databaseId,headSha,status,conclusion,updatedAt
 ```
 
 While one of them is queued or in progress, wait for it. If a run updated after
@@ -1277,8 +1586,8 @@ failed run is the last one to reach `Promote tags`, point `latest` back too and
 check it:
 
 ```bash
-docker buildx imagetools create --prefer-index=false --tag ghcr.io/vmafx/pelorus-dev:latest ghcr.io/vmafx/pelorus-dev@sha256:<digest>
-docker buildx imagetools inspect --format '{{.Manifest.Digest}}' ghcr.io/vmafx/pelorus-dev:latest
+docker buildx imagetools create --prefer-index=false --tag ghcr.io/vidiko/pelorus-dev:latest ghcr.io/vidiko/pelorus-dev@sha256:<digest>
+docker buildx imagetools inspect --format '{{.Manifest.Digest}}' ghcr.io/vidiko/pelorus-dev:latest
 ```
 
 The bundle builds on that image. `.devcontainer/Dockerfile.praetor` and the
@@ -1294,12 +1603,15 @@ Refresh the pin whenever `.devcontainer/base/Containerfile` changes:
 
 1. Merge the Containerfile change to `master`; wait for `publish` to push.
 2. Read the new digest from the `publish` run summary, or from
-   `gh api 'orgs/VMAFx/packages/container/pelorus-dev/versions?per_page=5'`
+   `gh api 'orgs/vidiko/packages/container/pelorus-dev/versions?per_page=5'`
    (the version tagged with the commit SHA).
-3. Verify it: `gh attestation verify oci://ghcr.io/vmafx/pelorus-dev@sha256:<digest> --repo VMAFx/pelorus`.
+3. Verify it: `gh attestation verify oci://ghcr.io/vidiko/pelorus-dev@sha256:<digest> --owner vidiko --signer-workflow vidiko/pelorus/.github/workflows/devcontainer-image.yml`.
 4. Re-render, never hand-edit:
    `praetorctl devcontainer --force --source-root <Praetor checkout at the pin>
-   --base-image ghcr.io/vmafx/pelorus-dev@sha256:<digest>`.
+   --base-image ghcr.io/vidiko/pelorus-dev@sha256:<digest>`.
+   The digest must resolve without a login: GHCR creates a package as private,
+   so the first pin to `ghcr.io/vidiko/pelorus-dev` needs its visibility set to
+   public in the package settings first.
 5. Run `praetorctl audit --offline` and confirm `DevContainer bundle` reports in sync.
 
 #### Licence record and notices
@@ -1338,6 +1650,50 @@ docker build --file .devcontainer/base/Containerfile \
 
 Neither image passes a GPU through: the Vulkan shaders compile, the GPU tests
 do not run.
+
+## Documentation site
+
+`docs/` is published at <https://vidiko.github.io/pelorus/>
+([ADR-0267](../adr/0267-docs-site.md)). To build it and read it locally:
+
+```bash
+make docs-site
+.cache/docs-venv/bin/mkdocs serve
+```
+
+`make docs-site` installs the locked generator into `.cache/docs-venv`
+(`DOCS_VENV`) and builds into `build-docs/site`. The lock is made for Python 3.12
+and later. Each dead link, each missing anchor, each font that differs from its
+`vendor.json` and each script, style, font or picture that the HTML or CSS of a
+page loads from another host fails the build. `make verify-native` and the docs job of `ci.yml`
+run the same target; `docs-site.yml` publishes `master`, and its "Run workflow"
+button publishes again without a new commit.
+
+- **Links.** Write them as the forge needs them, relative to the page. A link to
+  a file outside `docs/` goes to the default branch of the repository on the
+  site; `scripts/docs/site_hook.py` does that while the site builds. The build
+  does not check a link written as an HTML tag. Write a web address as
+  `<https://...>`; a bare one is a link on the forge only.
+- **Lists and alerts.** Write them as the forge needs them; the same script
+  fits them to the generator while the site builds. `scripts/docs/page_shape_hook.py`
+  then renders the source of each page as CommonMark too and compares the whole
+  text, headings, lists with their numbers, table cells, code, emphasis, alerts,
+  links and pictures. The first difference on a page fails the build and is quoted in
+  the message. A link into this repository is compared by its text and anchor
+  only. Attributes in braces (`{ .class }`) are text on the forge, so the site
+  reads them as text too.
+- **Not on the site.** The forge draws these, the site shows their source, and
+  nothing warns about it: a bare web address, the box of a task item (`- [x]`),
+  a footnote (`[^1]`), text struck with a single tilde, an emoji code
+  (`:warning:`), and code blocks in the languages `math` and `mermaid`. Write a formula as `$...$` or `$$...$$`, and a
+  diagram as a `figure` block.
+- **New pages.** Add a line to `nav` in `mkdocs.yml`. Decision records and
+  research digests need none.
+- **Fonts and colours.** `docs/stylesheets/site.css`; the fonts lie in
+  `docs/assets/fonts/`.
+
+A fork turns on Pages with "GitHub Actions" as the source in its repository
+settings and changes `site_url` and `repo_url` in `mkdocs.yml`.
 
 ## Dependency updates (Renovate)
 
@@ -1484,16 +1840,21 @@ SemVer tags `v<major>.<minor>.<patch>` and release candidates
 v0.1.0 (`PELORUS_ABI_MINOR` bumps on additions). The shared conformance fixture
 must pass in both Pelorus and vmafx before a release that touches the ABI.
 
-The `Release` workflow (`.github/workflows/release.yml`) runs three jobs in
-order ([ADR-0169](../adr/0169-release-provenance-slsa3.md)):
+The `Release` workflow (`.github/workflows/release.yml`) runs four jobs in
+order ([ADR-0169](../adr/0169-release-provenance-slsa3.md),
+[ADR-0266](../adr/0266-release-tag-identity.md)):
 
-1. `ci` calls the whole `CI` workflow (`uses: ./.github/workflows/ci.yml`:
+1. `tag-identity` asks GitHub for the tag and refuses it unless the tag is
+   annotated, verified, points at the commit of the run and names the tagger
+   declared in `scripts/release/release-tagger.json`. On a branch the job passes
+   without this check.
+2. `ci` (`needs: tag-identity`) calls the whole `CI` workflow (`uses: ./.github/workflows/ci.yml`:
    core, FFmpeg patch-stack regenerate, replay, link and smoke, the lavapipe
    lane, sanitizers, Windows, docs), so a tagged commit with a broken stack never builds a
    release. The call runs with the caller's `github` context, and `ci.yml`
    keys its concurrency group on the workflow name so it cannot cancel a push
    or pull-request run.
-2. `build` (`needs: ci`) calls the reusable `.github/workflows/release-build.yml`,
+3. `build` (`needs: ci`) calls the reusable `.github/workflows/release-build.yml`,
    whose only trigger is `workflow_call`. Its one job configures with
    `meson setup --werror build`, builds with `make build`, runs the fast suite,
    checks the rendered changelog, extracts the release notes from the
@@ -1520,12 +1881,12 @@ order ([ADR-0169](../adr/0169-release-provenance-slsa3.md)):
    before the attestation, so the attestation covers only what this job built.
    GitHub signs it with the reusable workflow's identity, isolated from the
    caller: SLSA Build Level 3, which `praetorctl audit` measures (HISS-11).
-3. `publish` (`needs: build`) runs only on a `v*` tag push. It downloads the
+4. `publish` (`needs: build`) runs only on a `v*` tag push. It downloads the
    artefact, re-checks `SHA256SUMS`, and runs `gh release create` with the
    archive, the SBOM, the provenance bundle, `SHA256SUMS`, and
    `SHA256SUMS.sigstore.json`. It is the only job with `contents: write`.
 
-A tag push first checks the tag shape and the rc numbering
+On a tag push, `build` first checks the tag shape and the rc numbering
 (`scripts/release/verify-release.py tag`, [release candidates](release.md)),
 then asserts that `${GITHUB_REF_NAME#v}` equals the version meson
 reports (`meson introspect --projectinfo build`; meson already fails
@@ -1533,8 +1894,12 @@ configuration if `pelorus.h` disagrees), that `pelorus.h` carries the same
 number for number, and fails with an `::error::` line on a mismatch. A
 `vX.Y.Z-rc.N` tag additionally runs the candidate legs check and publishes a
 prerelease that is never `latest`. A manual `workflow_dispatch` is a **non-publishing rehearsal**: it
-runs `ci` and `build`, including the attestation and the signature, skips only
-the tag assertion, and never runs `publish`. Review the tag and the
+runs `ci` and `build`, including the attestation and the signature, skips
+the tag assertion, and never runs `publish`. Dispatched on a branch, it also
+skips the tag identity check. Dispatched on a tag, it runs that check first, and
+neither `ci` nor `build` starts when the check refuses the tag or cannot read it.
+The workflow file comes from the tag, so tags cut before ADR-0266 (up to
+`v0.4.2`) have no such job ([rehearse](release.md#rehearse)). Review the tag and the
 `## [X.Y.Z]` notes before pushing a tag: a manual dispatch is not a
 substitute for the tag event and never publishes on its own.
 
@@ -1551,15 +1916,17 @@ Each release carries five files besides the notes. Verify them with the GitHub
 CLI, cosign v3 or newer, and `sha256sum`:
 
 ```bash
-TAG=v0.2.3
-gh release download "$TAG" --repo VMAFx/pelorus
+TAG=v0.4.1
+# the owner that made the release: VMAFx up to v0.4.1, vidiko from v0.4.2 on
+OWNER=VMAFx
+gh release download "$TAG" --repo vidiko/pelorus
 # SLSA provenance: signed by the reusable release build, built from the tag
-gh attestation verify "pelorus-ffmpeg-patches-$TAG.tar.gz" -R VMAFx/pelorus \
-  --signer-workflow VMAFx/pelorus/.github/workflows/release-build.yml \
+gh attestation verify "pelorus-ffmpeg-patches-$TAG.tar.gz" --owner "$OWNER" \
+  --signer-workflow "$OWNER/pelorus/.github/workflows/release-build.yml" \
   --source-ref "refs/tags/$TAG"
 # cosign signature over the checksums
 cosign verify-blob \
-  --certificate-identity "https://github.com/VMAFx/pelorus/.github/workflows/release-build.yml@refs/tags/$TAG" \
+  --certificate-identity "https://github.com/$OWNER/pelorus/.github/workflows/release-build.yml@refs/tags/$TAG" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --bundle SHA256SUMS.sigstore.json \
   SHA256SUMS

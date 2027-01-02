@@ -30,10 +30,10 @@ ADR: docs/adr/0126-scenecut-idr.md
  4 files changed, 116 insertions(+)
 
 diff --git a/configure b/configure
-index e6a586b344c86a1595af357cdb1cec2abe6b9500..e0ac83e40b2259f6d6e6d7f260ac86f19a3e8bee 100755
+index c51c6ac8dc77c35d30ec974f5b76ba4127dd3a7b..270a01d6fc112383651c3e4bfc2afc05308d3467 100755
 --- a/configure
 +++ b/configure
-@@ -7405,6 +7405,8 @@ pelorus_mc_vulkan_filter_extralibs="libpelorus_extralibs"
+@@ -7407,6 +7407,8 @@ pelorus_mc_vulkan_filter_extralibs="libpelorus_extralibs"
  enabled pelorus_mc_vulkan_filter && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/interop.h pel_blob_pack
  pelorus_fgs_bsf_extralibs="libpelorus_extralibs"
  enabled pelorus_fgs_bsf && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/grain_convert.h pel_grain_aom_to_h274
@@ -43,7 +43,7 @@ index e6a586b344c86a1595af357cdb1cec2abe6b9500..e0ac83e40b2259f6d6e6d7f260ac86f1
                                 require libvo_amrwbenc vo-amrwbenc/enc_if.h E_IF_init -lvo-amrwbenc; }
  enabled libvorbis         && require_pkg_config libvorbis vorbis vorbis/codec.h vorbis_info_init &&
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 6bb1d989a2570b1a6d69d19e3919ca3617889080..24f48088d3f9e89797ca225b0e21141eb4fd9ba1 100644
+index 93fe0428e43c3f5b5baa8d4345e6c2551dcd5c5b..8d0d85166756b374415347e0bd76e9068465498b 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -452,6 +452,7 @@ OBJS-$(CONFIG_PELORUS_DEHALO_VULKAN_FILTER)  += vf_pelorus_dehalo_vulkan.o vulka

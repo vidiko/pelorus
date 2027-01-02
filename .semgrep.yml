@@ -209,8 +209,8 @@ rules:
     message: >
       Wall-clock read ($CALL). Measure elapsed time with
       clock_gettime(CLOCK_MONOTONIC, ...) on POSIX or QueryPerformanceCounter
-      on Windows (mono_now() in ffmpeg-patches/test/mc_stats_test.c), and
-      check the call's result. A genuine wall-clock timestamp carries a
+      on Windows (the _WIN32 branch of bench_now() in
+      ffmpeg-patches/test/mc_stats_test.c), and check the call's result. A genuine wall-clock timestamp carries a
       nosemgrep marker that names why.
     languages: [c, cpp]
     severity: ERROR
@@ -301,7 +301,7 @@ rules:
       - pattern-not-inside: _partial_text($E.$ATTR)
 
   - id: pelorus-py-io-unpack-deadline
-    # The praetor HISS-02 Python scan (engine 4e6c6d9cbf9c,
+    # The praetor HISS-02 Python scan (engine 37f99c0218c6,
     # docs/standards/hiss-rule-matching.md) passes a subprocess, urlopen or
     # requests call with a top-level ** unpack as undecidable. The bench
     # runner ran every FFmpeg step through run(cmd, **kw) with no deadline
@@ -397,6 +397,189 @@ rules:
         - /scripts/**/*.sh
     pattern-regex: >-
       \bpel_(?:skip|fail)\b(?:[^\n"';\\]|\\\r?\n|"(?:[^\n"\\$]|\\.|\$(?!\()|\$\([^\n)]*\))*"|'[^'\n]*')*?(?:"(?:[^\n"\\$]|\\.|\$(?!\()|\$\([^\n)]*\))*?)?\$\([^\n)]*?\bhead\s+(?:[^\n)|]*?\s)?(?:-n\s*1|-1)\b[^\n)]*?\)
+  - id: pelorus-shell-pipe-into-grep-q
+    # grep -q leaves at the first match. A writer that still has output then
+    # dies of SIGPIPE, and under `set -o pipefail` the pipeline reports 141:
+    # a match reads as "not found", now and then, by scheduling. The arm64 job
+    # of CI run 52601228127 skipped the grain score smoke that way with "no
+    # psnr filter" on a build that has one. Read the file with grep or one awk
+    # program, or hand a variable over with a here-string or [[ ]].
+    # scripts/test-semgrep-pipe-grep-q.py plants each case.
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      Do not pipe into grep -q: grep leaves at the first match, the writer can
+      die of SIGPIPE, and pipefail then reports the match as a failure. Give
+      grep the file or a here-string, or use one awk program.
+    paths:
+      include:
+        - "*.sh"
+        - "**/*.sh"
+    # In order: skip comment lines; the pipe; what may stand in front of the
+    # command; grep; its words up to the quiet option. `--` ends the options,
+    # and the word after -e, -f, -m, -A, -B, -C, -d or -D is no option:
+    # `grep -eq x` and `grep -- -q` search for a text, they are not quiet.
+    # A # at the line start or after a blank, `;`, `&`, `|` or a round bracket
+    # starts a comment and hides the rest of its line. An escaped blank or a
+    # word character before it does not. A # inside quotes or `${x/ #/z}` looks
+    # like a comment here; the parsed rule below finds those pipes, except in
+    # script text it does not look into and in lines it cannot parse.
+    # A quiet rule is no proof: shell has more spellings than two patterns can
+    # hold. Kinds known to be missed by both rules, each planted in the test:
+    # - a comment inside backticks before the pipe
+    # - a quoted # before the pipe in script text: a `bash -c`, `ssh`, `trap` or
+    #   `eval` string, or a heredoc body
+    # - a quoted # before the pipe in a part of the file Semgrep cannot parse
+    # - a word of grep that is quoted in part around a blank, next to another
+    #   word, as in `grep a" -- "b -i -q`; or two words in double quotes, the
+    #   first word of grep being one that ends in a blank or starts with an
+    #   option and holds one, as in `grep "-e a -- b" x "c d" -q`; both only
+    #   with a quoted # before the pipe as well
+    # - a grep behind a wrapper command neither rule names, `eval`, `bash -c` or
+    #   a shell function
+    # - a grep in the body or condition of an `if`, `case` or loop after the pipe,
+    #   or after a `;` or line break in a group
+    # - a command name or option held in a variable or quoted in part
+    # - a grep in a process or command substitution that belongs to another
+    #   command, as in `tee >(grep -q x)` or `echo "$(grep -q x)"`
+    # - a heredoc body between the pipe and grep
+    # - a program of another name, such as `rg` or `ggrep`
+    # Quoted strings match in one atomic step (`++`, `*+`). Without that, one of
+    # 5,000 characters ends the search, and Semgrep then drops every finding of
+    # this rule in the file without an error.
+    pattern-regex: |-
+      (?mx)
+      ^[ \t]*\#[^\n]*(*SKIP)(*F)
+      |
+      (?<=[ \t;&|()])(?<!\\[ \t;&|()])\#[^\n]*(*SKIP)(*F)
+      |
+      (?<!\|)\|&?(?:\s|\\\r?\n|\#[^\n]*\n)*+
+      (?:(?:[!{(]|(?:command|exec|env|sudo|time|nice|stdbuf|timeout)(?:[ \t]+(?!\S*grep[ \t\\])(?:[-0-9."'$][^\s|;&]*|inf\w*))*+(?=\s)|[A-Za-z_]\w*=(?:[^\s|;&()"'\\]|\\.|"(?:[^"\\]++|\\.)*+"|'[^']*')*+)\s*+)*+
+      \\?(?:[\w.~$\{\}-]*/)*+[efz]?grep(?=[ \t\\])
+      (?>(?:
+        (?:[ \t]|\\\r?\n)++(?!\#)
+        (?:
+          [0-9]*(?:[<>]{1,3}&?|&>{1,2})[ \t]*(?:[^\s|;&<>()"'\\]|\\.|"(?:[^"\\]++|\\.)*+"|'[^']*')++
+          |
+          (?:["'](?=[^\s"']*["']))?(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories))["']?
+          (?:[ \t]|\\\r?\n)++
+          (?:\$\([^()]*\)|[^\s|;&<>()"'\\]|\\.|"(?:[^"\\]++|\\.)*+"|'[^']*')++
+          |
+          (?!["']?(?:-[abcg-ln-pr-zE-Z0-9]*q|--q|--si|--["']?(?:\s|$)))
+          (?:\$\([^()]*\)|[^\s|;&<>()"'\\]|\\.|"(?:[^"\\]++|\\.)*+"|'[^']*')++
+        )
+        (?:(?:[<>]{1,3}&?|&>{1,2})[ \t]*(?:[^\s|;&<>()"'\\]|\\.|"(?:[^"\\]++|\\.)*+"|'[^']*')++)*+
+      )*)
+      (?:[ \t]|\\\r?\n)++
+      ["']?(?:-[abcg-ln-pr-zE-Z0-9]*q[A-Za-z0-9]*|--q(?:u(?:i(?:e(?:t)?)?)?)?|--si(?:l(?:e(?:n(?:t)?)?)?)?)["']?(?=[\s;|&)<>`]|$)
+
+  - id: pelorus-shell-pipe-into-grep-q-parsed
+    # The same construct, read by Semgrep's bash parser: it knows a comment from
+    # a # in quotes, looks into `"$(...)"` and takes any option of a wrapper.
+    # Semgrep 1.182.1 cannot parse a redirect before a later option nor some case
+    # patterns, and may then skip statements after it in that file, at times
+    # without a parse error. It also gives up on a file with a pipe into some 200
+    # words. The regex rule above reads every line, so both rules stay.
+    # Known false reports: a wrapper that gets `grep` and -q as plain words, as in
+    # `sudo xargs grep -q`, `timeout 5 git grep -q` or `env -u "grep" -q`; and a
+    # search text -q after `--` or `-e`, behind a word with nested brackets, as in
+    # `grep -m $((n + 1)) -- -q`, or behind a double-quoted first word that
+    # ends in a blank, as in `grep "x " -- -q`, or that starts with an option
+    # and holds a blank if a later word is in double quotes too, as in
+    # `grep "-e a b" -- "-i" -q`, or behind `$'a\'b'` or `a" b"`.
+    # scripts/test-semgrep-pipe-grep-q.py plants each case (ADR-0270).
+    languages: [bash]
+    severity: ERROR
+    message: >-
+      Do not pipe into grep -q: grep leaves at the first match, the writer can
+      die of SIGPIPE, and pipefail then reports the match as a failure. Give
+      grep the file or a here-string, or use one awk program.
+    paths:
+      include:
+        - "*.sh"
+        - "**/*.sh"
+    # $...A holds the words between grep and the matched quiet option. Its
+    # expression walks them: after a `--`, or right after an option that takes a
+    # value, the match is a search text and no option. A word it cannot read ends
+    # the walk, and the pipe is then reported. Two habits of Semgrep shape this:
+    # it does not test an empty $...A, so grep with the quiet option first has
+    # patterns of its own; and it drops the outer double quotes of a plain string
+    # at either end of $...A. The expression therefore accepts a first word that
+    # lost its opening quote, and a single word before the option goes to $X.
+    # `-i a" -- "b`, a word quoted in part, looks the same. A first word that
+    # starts with an option and holds a blank is therefore read as one that lost
+    # its quote unless the text is complete shell words as it stands, with every
+    # quote closed, and the next word is not quoted.
+    # Other words quoted in part cannot be told apart. An option may have a quote
+    # in front only if it also has one behind: `'-e a'` is one word.
+    patterns:
+      - pattern-either:
+          - pattern: "... | $G $Q ..."
+          - pattern: "... | ! $G $Q ..."
+          - pattern: "... | { $G $Q ...; ...; }"
+          - pattern: "... | ($G $Q ...; ...)"
+          - patterns:
+              - pattern-either:
+                  - pattern: "... | $G $...A $Q ..."
+                  - pattern: "... | ! $G $...A $Q ..."
+                  - pattern: "... | { $G $...A $Q ...; ...; }"
+                  - pattern: "... | ($G $...A $Q ...; ...)"
+              - &grep_words_end_no_options
+                metavariable-regex:
+                  metavariable: $...A
+                  regex: |-
+                    (?sx)^(?!
+                      (?:(?!["']|-(?=(?:[^"\s\\]++|\\.)*+\s)(?:[^"'\\]++|\\.|'[^']*')*+"(?!\s+")(?:[^"\\]++|\\.)*+"(?:[^"'\\]++|\\.|'[^']*')*+(?:"(?:[^"\\]++|\\.)*+"(?:[^"'\\]++|\\.|'[^']*')*+)*+$|(?:--|(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories)))")(?:[^"\\]|\\.)*+(?<!\s)"(?:\s|\\\r?\n)++)?+
+                      (?:
+                        (?:["'](?=[^\s"']*["']))?(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories))["']?
+                        (?:\s|\\\r?\n)++(?:[$<>]\([^()]*\)|`[^`]*`|\\[^\r\n]|"(?:[^"\\]++|\\.)*+"|'[^']*'|[^\s"'\\`()$<>]++|[$<>])++(?:\s|\\\r?\n)++
+                        |
+                        (?!(?:["'](?=[^\s"']*["']))?(?:--|(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories)))["']?(?:\s|\\\r?\n|$))(?:[$<>]\([^()]*\)|`[^`]*`|\\[^\r\n]|"(?:[^"\\]++|\\.)*+"|'[^']*'|[^\s"'\\`()$<>]++|[$<>])++(?:\s|\\\r?\n)++
+                      )*+
+                      ["']?(?:--["']?(?:\s|\\\r?\n|$)|(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories))["']?\s*$)
+                    )
+          - patterns:
+              - pattern-either:
+                  - pattern: "... | $G $X $Q ..."
+                  - pattern: "... | ! $G $X $Q ..."
+                  - pattern: "... | { $G $X $Q ...; ...; }"
+                  - pattern: "... | ($G $X $Q ...; ...)"
+              - &grep_word_is_no_text_mark
+                metavariable-regex:
+                  metavariable: $X
+                  regex: ^(?!["']?(?:--|(?:-[abcg-ln-pr-zE-Z0-9]*[efmdABCD]|--(?:regexp|file|max-count|after-context|before-context|context|label|binary-files|devices|directories)))["']?$)
+          - patterns:
+              - pattern-either:
+                  - pattern: "... | $P ... $G $Q ..."
+                  - pattern: "... | ! $P ... $G $Q ..."
+                  - pattern: "... | { $P ... $G $Q ...; ...; }"
+                  - pattern: "... | ($P ... $G $Q ...; ...)"
+                  - patterns:
+                      - pattern-either:
+                          - pattern: "... | $P ... $G $...A $Q ..."
+                          - pattern: "... | ! $P ... $G $...A $Q ..."
+                          - pattern: "... | { $P ... $G $...A $Q ...; ...; }"
+                          - pattern: "... | ($P ... $G $...A $Q ...; ...)"
+                      - *grep_words_end_no_options
+                  - patterns:
+                      - pattern-either:
+                          - pattern: "... | $P ... $G $X $Q ..."
+                          - pattern: "... | ! $P ... $G $X $Q ..."
+                          - pattern: "... | { $P ... $G $X $Q ...; ...; }"
+                          - pattern: "... | ($P ... $G $X $Q ...; ...)"
+                      - *grep_word_is_no_text_mark
+              # Commands that hand their standard input to the command they
+              # start. xargs and git do not: their grep never reads the pipe.
+              - metavariable-regex:
+                  metavariable: $P
+                  regex: ^\\?["']?(?:.*/)?(?:command|exec|env|sudo|doas|time|nice|ionice|nohup|setsid|stdbuf|timeout)["']?$
+      - metavariable-regex:
+          metavariable: $G
+          regex: ^\\?["']?(?:.*/)?[efz]?grep["']?$
+      - metavariable-regex:
+          metavariable: $Q
+          regex: ^["']?(?:-[abcg-ln-pr-zE-Z0-9]*q|--q(?:u(?:i(?:e(?:t)?)?)?)?["']?$|--si(?:l(?:e(?:n(?:t)?)?)?)?["']?$)
+
   - id: pelorus-shell-splice-into-inline-source
     # Splicing a shell expansion directly into inline interpreter source
     # code by closing and reopening the outer single quote (`'"$var"'`,

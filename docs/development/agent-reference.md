@@ -63,7 +63,7 @@ Engine: pin = `PRAETOR_REF` in `.github/workflows/standards-gate.yml`. Make (`.c
 | `.claude/agents/`, `.codex/agents/`, `.github/agents/`, `.gemini/agents/` | generated persona projections |
 | `.claude/skills/`, `.claude/hooks/`, `.codex/hooks/`, `.gemini/settings.json` | agent skills + hooks; see below |
 | `.vscode/`, `.zed/`, `.idea/`, `.helix/`, `.fleet/`, `.nvim.lua`, `lua/`, `.dir-locals.el`, `standards.sublime-project` | reconciled editor settings |
-| `.github/workflows/` | `ci.yml` product jobs, `changelog-render-pr.yml` (hourly scheduled release-bot render PR, ADR-0252), `changelog-staleness.yml` (default branch 24 h debt check, ADR-0245), `standards-gate.yml`, locked `praetor-docs.yml`, `release.yml` (`ci` -> `build` -> tag-only `publish`), reusable `release-build.yml`: build, SBOM, SLSA L3 attestation, cosign; no artefact download or cache before attestation (ADR-0169); `devcontainer-image.yml` builds base image on PR, pushes + attests `ghcr.io/vmafx/pelorus-dev` from `master`; `windows-tester.yml` (path-filtered MSYS2 replay + tester zip artifact, no release); Praetor-rendered `reuse.yml` runs `reuse lint`; `codeql.yml` c-cpp, python, actions code scanning, contract `scripts/check-codeql-workflow.py` (ADR-0220) |
+| `.github/workflows/` | `ci.yml` product jobs, `changelog-render-pr.yml` (hourly scheduled release-bot render PR, ADR-0252), `changelog-staleness.yml` (default branch 24 h debt check, ADR-0245), `standards-gate.yml`, locked `praetor-docs.yml`, `release.yml` (`tag-identity` -> `ci` -> `build` -> tag-only `publish`), reusable `release-build.yml`: build, SBOM, SLSA L3 attestation, cosign; no artefact download or cache before attestation (ADR-0169); `devcontainer-image.yml` builds base image on PR, pushes + attests `ghcr.io/vidiko/pelorus-dev` from `master`; `windows-tester.yml` (path-filtered MSYS2 replay + tester zip artifact, no release); Praetor-rendered `reuse.yml` runs `reuse lint`; `docs-site.yml` publishes `make docs-site` of `master` to GitHub Pages, `ci.yml` docs job builds it on pull requests (ADR-0267); `codeql.yml` c-cpp, python, actions code scanning, contract `scripts/check-codeql-workflow.py` (ADR-0220) |
 | `.github/rulesets/main.json` | rendered `master` ruleset (0 reviews, signed commits, linear history, 16 checks); committed, applied only by maintainer `praetorctl sync --remote` |
 
 New top-level package: add row here. New module: scoped `AGENTS.md`.
@@ -127,9 +127,9 @@ Hooks: `.claude/hooks/` wired in `.claude/settings.json`; Codex twins in `.codex
 | Component | Pin |
 | --- | --- |
 | FFmpeg patch base | `n9.1` / `74e4393595cf2b5857f0da925c4e0dd74ea306e5` from `build-config.env` |
-| Shared FFmpeg fix series | vidiko/ffmpeg-patches `v0.8.0-rc.1` / `c35cab59cfd4590899b38d5d3a748ffa258cf27d`, tarball sha256 `4831ddb82d5e553d1c9e4f5032532d5b5142d4fa25988a2c49b2eb74e5a53234`, from `build-config.env`; hand bump, no Renovate ([ADR-0185](../adr/0185-shared-ffmpeg-fix-series.md)) |
+| Shared FFmpeg fix series | vidiko/ffmpeg-patches `v0.8.0` / `01fea6471dc955e8461843a5a26147ce8295a7b3`, tarball sha256 `0e5fb05d60a2281ba72ccb0802eba80857fcb07d9a6a545b5442138d4c949bce`, from `build-config.env`; hand bump, no Renovate ([ADR-0185](../adr/0185-shared-ffmpeg-fix-series.md)) |
 | FFmpeg Vulkan models | `vf_gblur_vulkan.c`, `vf_nlmeans_vulkan.c`, `vf_scdet_vulkan.c` |
 | AV1 grain ABI mirror | `libavutil/film_grain_params.h` |
 | vmafx control plane | `libvmaf_tune`, `/v1/score`, `vmaf-mcp` |
-| Praetor engine | `<!-- gen:engine-pin -->4e6c6d9cbf9cc8e634f2c9e4751706496278cd52<!-- /gen:engine-pin -->` from `.github/workflows/standards-gate.yml` |
+| Praetor engine | `<!-- gen:engine-pin -->159e6ea613fd149e1fcb0d73c9cbd6f04c2971b9<!-- /gen:engine-pin -->` from `.github/workflows/standards-gate.yml` |
 | Go for actionlint (`ci.yml` docs job) | `1.27.x`; change with `ACTIONLINT_GO_VERSION` in `scripts/check-build-config.py`; checker's Renovate manager keeps setup-go's `go` identity ([ADR-0151](../adr/0151-renovate-mirrors-checker-toolchain-pins.md)) |

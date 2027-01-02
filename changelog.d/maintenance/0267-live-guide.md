@@ -1,0 +1,1 @@
+- Check the published guide in Chrome after deployment and verify that the frame option link stays on the same page (ADR-0267).

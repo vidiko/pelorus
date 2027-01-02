@@ -32,10 +32,10 @@ ADR: docs/adr/0128-borderfix.md
  6 files changed, 365 insertions(+)
 
 diff --git a/configure b/configure
-index c101f89e02bb1be90cf8183fdbee876788790b9f..52f70104b1549e9b801ecc4ff4dfba5f2925a209 100755
+index 1f84c9cbf44db626bd9cbe53b9690d804e598974..5ba6ed0b5e9e5afa04700e3a83a0ba62da446381 100755
 --- a/configure
 +++ b/configure
-@@ -4231,6 +4231,7 @@ overlay_vaapi_filter_deps="vaapi VAProcPipelineCaps_blend_flags"
+@@ -4232,6 +4232,7 @@ overlay_vaapi_filter_deps="vaapi VAProcPipelineCaps_blend_flags"
  overlay_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_aa_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_analyze_vulkan_filter_deps="vulkan spirv_compiler"
@@ -44,7 +44,7 @@ index c101f89e02bb1be90cf8183fdbee876788790b9f..52f70104b1549e9b801ecc4ff4dfba5f
  pelorus_deblock_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_dehalo_vulkan_filter_deps="vulkan spirv_compiler"
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index b5db3013df63bf7752dee61420572e70865502a4..623ec5c2ebedc2f3f4f0b9a6ca146b49e8dd1a3b 100644
+index 2f8f6dd916cdab2b288b5ef06b61ad7fb1c833c2..117433ff986d192a86039abeec9cfd7c79e8884c 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -447,6 +447,7 @@ OBJS-$(CONFIG_PALETTEGEN_FILTER)             += vf_palettegen.o palette.o

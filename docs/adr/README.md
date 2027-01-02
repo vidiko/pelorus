@@ -153,7 +153,7 @@ sibling keep vmafx's number (e.g. 0100, 0108) for an easy cross-walk.
 | [0238](0238-agent-context-reference-split.md) | Move the agent reference tables out of `AGENTS.md` | Accepted |
 | [0239](0239-semgrep-float-identity-rule.md) | Adopt the VMAFx float-identity Semgrep rule in test suites | Accepted |
 | [0240](0240-doc-recipes-run-verbatim.md) | Run documented zero-copy recipes verbatim as hardware tests | Accepted |
-| [0241](0241-suppression-marker-binding.md) | Bind every nosemgrep and nosec marker to its start line, rule id and reason | Accepted; amended by [0256](0256-mc-sad-gain-wall-time-threshold.md) |
+| [0241](0241-suppression-marker-binding.md) | Bind every nosemgrep and nosec marker to its start line, rule id and reason | Accepted; amended by [0256](0256-mc-sad-gain-wall-time-threshold.md) (formatter suppression comments refused) and [0265](0265-js-suppression-marker-binding.md) |
 | [0242](0242-msvc-clang-cl-ci-leg.md) | Build and test libpelorus with cl.exe and clang-cl in CI | Accepted |
 | [0243](0243-ruff-zizmor-local-gate.md) | Run pinned Ruff and zizmor in the local gate | Accepted; amended by [0258](0258-changed-code-lint-gate.md) |
 | [0244](0244-python-argparse-gate.md) | Parse every Python command line with argparse | Accepted |
@@ -166,9 +166,18 @@ sibling keep vmafx's number (e.g. 0100, 0108) for an easy cross-walk.
 | [0251](0251-changelog-render-owed-on-pull-requests.md) | Pull requests fail while the default branch owes a changelog render for more than 20 h | Accepted |
 | [0252](0252-scheduled-changelog-render-pull-request.md) | A scheduled workflow opens the changelog render pull request as a signed bot commit | Accepted; amended by [0259](0259-render-schedule-best-effort.md) |
 | [0255](0255-mapped-memory-host-reads.md) | Copy mapped device memory before element-wise host reads | Accepted |
-| [0256](0256-mc-sad-gain-wall-time-threshold.md) | Guard the mc subgroup SAD gain with an in-binary wall-time ratio | Accepted |
+| [0256](0256-mc-sad-gain-wall-time-threshold.md) | Guard the mc subgroup SAD gain with an in-binary wall-time ratio | Accepted; measurement method and record superseded by [0264](0264-mc-gain-paired-comparison.md) |
 | [0257](0257-transcript-stdin-fixtures.md) | Transcript cases may feed one fixture file to the tool's stdin | Accepted |
 | [0258](0258-changed-code-lint-gate.md) | Lint changed code in the pre-push gate: cppcheck finding delta and ruff format on changed lines | Accepted |
 | [0259](0259-render-schedule-best-effort.md) | Keep the hourly changelog render schedule under best-effort platform delivery | Accepted |
-| [0260](0260-mc-gpu-predictors.md) | Compute the mc predictors on the GPU and hand motion to denoise | Accepted |
+| [0260](0260-mc-gpu-predictors.md) | Compute the mc predictors on the GPU and hand motion to denoise | Accepted; `meta=1` part of decision 8 replaced by [0262](0262-mc-deferred-readback.md) |
+| [0262](0262-mc-deferred-readback.md) | Defer the `meta=1` motion readback of `pelorus_mc_vulkan` | Proposed |
 | [0263](0263-zero-copy-device-input-legs.md) | Check hardware decode at the input to the zero-copy chain | Accepted |
+| [0264](0264-mc-gain-paired-comparison.md) | Compare the mc subgroup build with a barrier-tree build in every replay | Accepted |
+| [0265](0265-js-suppression-marker-binding.md) | Bind nosemgrep markers in JavaScript and TypeScript | Accepted |
+| [0266](0266-release-tag-identity.md) | A release tag names the declared tagger and the forge reads it as verified | Accepted |
+| [0267](0267-docs-site.md) | The documentation is served as a website from the repository | Accepted |
+| [0268](0268-site-commonmark-comparison.md) | The site build compares every page with a CommonMark rendering | Proposed |
+| [0269](0269-noisy-corpus-byte-range.md) | The `noisy` corpus set is a byte range of a raw master, cropped at native resolution | Accepted |
+| [0270](0270-semgrep-bash-parser-grep-rule.md) | The pipe-into-`grep -q` check reads scripts with Semgrep's bash parser and a regular expression | Accepted |
+| [0271](0271-deband-comparison-method.md) | Debanders are compared after the encoder, at equal bitrate, from pre-rendered inputs | Accepted |

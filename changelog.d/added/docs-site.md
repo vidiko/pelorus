@@ -1,0 +1,1 @@
+- Documentation website at <https://vidiko.github.io/pelorus/> with search, a front page, a start page and a status page, built from `docs/` on every pull request and published from `master` ([ADR-0267](docs/adr/0267-docs-site.md)).

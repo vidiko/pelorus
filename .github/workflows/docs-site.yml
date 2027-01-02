@@ -1,0 +1,71 @@
+---
+# Publishes the documentation site (ADR-0267) to GitHub Pages after each push to
+# master. Pull requests build the same site in the docs job of ci.yml.
+name: Docs site
+
+'on':
+  push:
+    branches: ['master']
+  # Publishes again without a new commit, for example after Pages was turned on.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Docs site build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the site
+        run: make docs-site
+      - name: Check guide layout in Chrome before publication
+        run: make docs-layout
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: build-docs/site
+
+  deploy:
+    name: Docs site deploy
+    needs: build
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    # On this job only: a manual run from another branch skips it and so cannot
+    # push a waiting publication of master out of the queue.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  check-live:
+    name: Published guide layout
+    needs: deploy
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the published guide in Chrome
+        env:
+          PAGES_SITE_URL: ${{ needs.deploy.outputs.page_url }}
+        run: make docs-layout

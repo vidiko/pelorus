@@ -2,7 +2,7 @@
 # ADR-0223: Noisy-Source Reference Method and Result-Record Validator
 
 - **Status**: Accepted
-- **Implementation**: partial: reference run done on an unpinned local clip (research [0131](../research/0131-noisy-source-reference-run.md)); a pinned noisy corpus clip is pending
+- **Implementation**: partial: reference run done on an unpinned local clip (research [0131](../research/0131-noisy-source-reference-run.md)); the pinned noisy clip exists (`chimera-dinner`, [ADR-0269](0269-noisy-corpus-byte-range.md)), the reference run on it is pending
 - **Date**: 2026-10-18
 - **Deciders**: Lusoris
 - **Tags**: bench, metrics, validation, schema, nvenc

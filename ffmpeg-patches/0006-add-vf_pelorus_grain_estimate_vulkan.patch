@@ -68,10 +68,10 @@ ADR: docs/adr/0230-grain-gate-chain.md
  6 files changed, 1208 insertions(+)
 
 diff --git a/configure b/configure
-index 770d7203d282fdd469d149ecb717086650036f22..a8f746f27ab0533b511a2c96fcbd4d53c46da16e 100755
+index 0ce8e0ce218318daaa0c06713e126277d3172373..805248b96ecf56293d6166d1ddec0a5fbea39d6d 100755
 --- a/configure
 +++ b/configure
-@@ -4225,6 +4225,7 @@ overlay_vulkan_filter_deps="vulkan spirv_compiler"
+@@ -4226,6 +4226,7 @@ overlay_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_analyze_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_deband_vulkan_filter_deps="vulkan spirv_compiler"
  pelorus_denoise_vulkan_filter_deps="vulkan spirv_compiler"
@@ -79,7 +79,7 @@ index 770d7203d282fdd469d149ecb717086650036f22..a8f746f27ab0533b511a2c96fcbd4d53
  owdenoise_filter_deps="gpl"
  pad_opencl_filter_deps="opencl"
  pan_filter_deps="swresample"
-@@ -7388,6 +7389,8 @@ pelorus_analyze_vulkan_filter_extralibs="libpelorus_extralibs"
+@@ -7390,6 +7391,8 @@ pelorus_analyze_vulkan_filter_extralibs="libpelorus_extralibs"
  enabled pelorus_analyze_vulkan_filter && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/interop.h pel_blob_pack
  pelorus_denoise_vulkan_filter_extralibs="libpelorus_extralibs"
  enabled pelorus_denoise_vulkan_filter && require_pkg_config libpelorus "libpelorus >= 0.2.0" pelorus/interop.h pel_blob_pack
@@ -89,7 +89,7 @@ index 770d7203d282fdd469d149ecb717086650036f22..a8f746f27ab0533b511a2c96fcbd4d53
                                 require libvo_amrwbenc vo-amrwbenc/enc_if.h E_IF_init -lvo-amrwbenc; }
  enabled libvorbis         && require_pkg_config libvorbis vorbis vorbis/codec.h vorbis_info_init &&
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 0068574ee6cee48c1cfc0362f2f35d5ebfeabad2..ecf6b2e823be18347586678439d71c8dc6d1e66a 100644
+index fd4f2d0d9eae331a09e188a8a25668bf4aec19d3..89baec2e07c44624319843b7ec848c12f07dfc62 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -448,6 +448,7 @@ OBJS-$(CONFIG_PALETTEUSE_FILTER)             += vf_paletteuse.o framesync.o pale

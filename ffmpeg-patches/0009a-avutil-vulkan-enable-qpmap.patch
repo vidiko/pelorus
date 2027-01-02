@@ -17,7 +17,7 @@ feature as well as the extension
  3 files changed, 20 insertions(+)
 
 diff --git a/libavutil/hwcontext_vulkan.c b/libavutil/hwcontext_vulkan.c
-index eaddf7a28db63cf69eb5fbc3c893d4c75e6336fb..1089988ea86e17a4f43c295dadd23c310955bcc0 100644
+index 5f90142d0174518e4e704ac32a16cf7fe39b96cc..b6e27af1b7376d7bc44a76a8a6fea0640d3963d8 100644
 --- a/libavutil/hwcontext_vulkan.c
 +++ b/libavutil/hwcontext_vulkan.c
 @@ -124,6 +124,11 @@ typedef struct VulkanDeviceFeatures {
@@ -32,7 +32,7 @@ index eaddf7a28db63cf69eb5fbc3c893d4c75e6336fb..1089988ea86e17a4f43c295dadd23c31
  
      VkPhysicalDeviceShaderObjectFeaturesEXT shader_object;
      VkPhysicalDeviceCooperativeMatrixFeaturesKHR cooperative_matrix;
-@@ -316,6 +321,11 @@ static void device_features_init(AVHWDeviceContext *ctx, VulkanDeviceFeatures *f
+@@ -318,6 +323,11 @@ static void device_features_init(AVHWDeviceContext *ctx, VulkanDeviceFeatures *f
      FF_VK_STRUCT_EXT(s, &feats->device, &feats->av1_encode, FF_VK_EXT_VIDEO_ENCODE_AV1,
                       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_ENCODE_AV1_FEATURES_KHR);
  #endif
@@ -44,7 +44,7 @@ index eaddf7a28db63cf69eb5fbc3c893d4c75e6336fb..1089988ea86e17a4f43c295dadd23c31
  
      FF_VK_STRUCT_EXT(s, &feats->device, &feats->shader_object, FF_VK_EXT_SHADER_OBJECT,
                       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OBJECT_FEATURES_EXT);
-@@ -422,6 +432,9 @@ static void device_features_copy_needed(VulkanDeviceFeatures *dst, VulkanDeviceF
+@@ -424,6 +434,9 @@ static void device_features_copy_needed(VulkanDeviceFeatures *dst, VulkanDeviceF
  #ifdef VK_KHR_video_encode_av1
      COPY_VAL(av1_encode.videoEncodeAV1);
  #endif
@@ -54,7 +54,7 @@ index eaddf7a28db63cf69eb5fbc3c893d4c75e6336fb..1089988ea86e17a4f43c295dadd23c31
  
      COPY_VAL(shader_object.shaderObject);
  
-@@ -829,6 +842,9 @@ static const VulkanOptExtension optional_device_exts[] = {
+@@ -833,6 +846,9 @@ static const VulkanOptExtension optional_device_exts[] = {
  #endif
  #ifdef VK_KHR_video_encode_av1
      { VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME,                 FF_VK_EXT_VIDEO_ENCODE_AV1       },
