@@ -92,8 +92,17 @@ jobs:
       # alone would also revoke every baselined finding in a touched file
       # (zero-debt mode, still deferred); the debt-delta reason instead fails a
       # touched file only when one of its rules gains a finding.
+      #
+      # The audit reads the shared Renovate preset over the forge API. Without a
+      # token that read is anonymous, and a runner address over the anonymous
+      # limit fails the gate with HTTP 403. The token also turns on the read-only
+      # comparison of live branch protection and repository visibility. It is set
+      # on this step, not on the job; scripts/check-standards-gate-token.py refuses
+      # an audit step without it, either token name on the job or workflow, and
+      # an `if:` on this step or its job.
       - name: Audit HISS invariants against baseline
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           AUDIT_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.merge_group.base_sha || github.event.before }}
           DEBT_DELTA_REASON: >-
             ADR-0145 baseline ratchet; touched files keep baselined debt
