@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 MD060 -->
 # ADR-0256: Guard the mc subgroup SAD gain with an in-binary wall-time ratio
 
-- **Status**: Accepted
+- **Status**: Accepted; measurement method and record superseded by [ADR-0264](0264-mc-gain-paired-comparison.md)
 - **Date**: 2026-11-12
 - **Deciders**: Lusoris
 - **Tags**: vulkan, performance, testing
