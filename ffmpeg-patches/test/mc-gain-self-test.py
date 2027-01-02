@@ -110,15 +110,17 @@ def invalid_mutations() -> tuple[tuple[str, Callable, str], ...]:
         dict(d(b), device_id=i) for i in ("0x13c0", "0x13C0")
     )
     ratio_error = "ratio must lie between 0 and 1"
-    one = lambda b: d(b).update(ratio=1.0)
-    zero = lambda b: d(b).update(ratio=0.0)
+    ratio = lambda value: lambda b: d(b).update(ratio=value)
     issue_error = "unguarded reason must name #N"
     date_error = "invalid runs or measured date"
     return (
         ("missing-key", lambda b: b.pop("workload"), keys),
         ("extra-key", lambda b: b.update(extra=True), keys),
-        ("bad-ratio", one, ratio_error),
-        ("bad-ratio-zero", zero, ratio_error),
+        ("bad-ratio", ratio(1.0), ratio_error),
+        ("bad-ratio-zero", ratio(0.0), ratio_error),
+        ("bad-ratio-negative", ratio(-0.5), ratio_error),
+        ("bad-ratio-nan", ratio(math.nan), ratio_error),
+        ("bad-ratio-inf", ratio(math.inf), ratio_error),
         (
             "old-schema",
             lambda b: b.update(schema_version=1),
@@ -312,19 +314,21 @@ def ratio_case(runner: ModuleType, unity: bool = False) -> tuple[int, str]:
 
 
 def measurement_case(
-    runner: ModuleType, record: dict, folder: Path, alternating: bool
+    runner: ModuleType, record: dict, folder: Path, mode: str
 ) -> tuple[int, str]:
-    """Pin retained sample counts, total calls, and the first two measured orders."""
+    """Pin sample and call counts, the alternating order, and every timed chain."""
     entry = record["devices"][0]
     scenario, env = stub_fixture(runner, folder, [entry], 0.5)
     device = runner.Device(0, entry["name"], entry["device_id"])
     arms = runner.measurement_arms(STUB_FFMPEG, tree_stub(folder))
     samples = runner.measure(device, record["workload"], arms, 5, env)
     calls = scenario.with_suffix(".calls").read_text().splitlines()
-    roles = [line.split()[0] for line in calls]
-    if alternating:
+    roles, chains = zip(*(line.split(" ", 1) for line in calls), strict=True)
+    if mode == "chains":
+        return expect(set(chains) == {runner.chain(8)}, "measured-chains")
+    if mode == "order":
         return expect(
-            roles[2:6] == ["sub", "tree", "tree", "sub"], "alternating-rounds"
+            roles[2:6] == ("sub", "tree", "tree", "sub"), "alternating-rounds"
         )
     return expect(
         len(calls) == 2 * (5 + 1) and all(len(v) == 5 for v in samples.values()),
@@ -388,10 +392,13 @@ def regression_cases(runner: ModuleType, record: dict, folder: Path) -> list[tup
         ("ratio-unity", partial(ratio_case, runner, True), "ratio-error-exact"),
         ("record-id-uppercase", partial(id_call, True), "PASS"),
         ("printed-id-uppercase", partial(id_call, False), "PASS"),
-        ("warmup-discarded", partial(measured, False), "warmup"),
-        ("alternating-rounds", partial(measured, True), "alternating"),
+        ("warmup-discarded", partial(measured, "counts"), "warmup"),
+        ("alternating-rounds", partial(measured, "order"), "alternating"),
+        ("measured-chains", partial(measured, "chains"), "measured-chains"),
     )
     cases = [(n, call, 0, msg) for n, call, msg in rows]
+    short = partial(runner.paired_ratio, paired([1.0, 1.0], [2.0]))
+    cases.append(("ratio-unequal-rounds", short, 1, "zip() argument 2 is shorter"))
     for mode in ("emit", "noise", "collapse", "schema", "empty"):
         call = partial(record_case, runner, record, mode)
         msg = "record-line-exact" if mode == "emit" else mode
@@ -454,7 +461,7 @@ def self_test(runner: ModuleType) -> int:
         review = importlib.import_module("mc-gain-self-test-review")
         cases += review.review_cases(runner, record, folder)
         passed = [run_case(*case) for case in cases]
-        assert len(passed) == 142, f"unexpected case count: {len(passed)}"
+        assert len(passed) == 147, f"unexpected case count: {len(passed)}"
         print(f"{sum(passed)}/{len(passed)} cases passed")
         return 0 if all(passed) else 1
 

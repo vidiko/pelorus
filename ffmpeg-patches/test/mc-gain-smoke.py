@@ -316,7 +316,8 @@ def stats(values: list[float]) -> tuple[float, float, float]:
 
 def paired_ratio(samples: dict) -> tuple[float, float]:
     """Return the median per-round subgroup / tree ratio and its standard error."""
-    ratios = [sub / tree for sub, tree in zip(samples["sub"], samples["tree"])]
+    rounds = zip(samples["sub"], samples["tree"], strict=True)
+    ratios = [sub / tree for sub, tree in rounds]
     median, _, se = stats(ratios)
     return median, se
 
