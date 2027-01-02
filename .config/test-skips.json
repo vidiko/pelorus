@@ -12,7 +12,7 @@
   {
     "test": "pelorus:mc-gain",
     "reason": "SKIP: FFMPEG_BIN unset or not found",
-    "issue": "ADR-0256: the mc subgroup SAD wall-time guard runs on workstations with a patched ffmpeg and a recorded GPU; CI and make verify-native set no FFMPEG_BIN, and pelorus:mc-gain-self-test covers the decision logic there. Any other skip reason, such as no guarded device with FFMPEG_BIN set, fails"
+    "issue": "ADR-0264: the mc subgroup SAD wall-time guard runs on workstations with a patched ffmpeg, its barrier-tree build and a recorded GPU; CI and make verify-native set no FFMPEG_BIN, and pelorus:mc-gain-self-test covers the decision logic there. Any other skip reason, such as no guarded device with FFMPEG_BIN set, fails"
   },
   {
     "test": "pelorus:enc-telemetry-adapters-locale",
