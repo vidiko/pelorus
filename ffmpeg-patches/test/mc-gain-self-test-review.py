@@ -434,7 +434,7 @@ def paired_specs(record: dict) -> list[tuple[str, dict]]:
         ("same-path", 1, 0, (same,), {"tree": "shipped", "error": True}),
         ("identical-content", 1, 0, (same,), {"tree": "identical", "error": True}),
         ("planted-loss", 1, 12, ("FAIL", "R=1,"), {"sub": [1.0]}),
-        ("half-gain-lost", 1, 12, ("FAIL", "limit=0.8205"), {"sub": [0.821]}),
+        ("just-above-half-lost", 1, 12, ("FAIL", "limit=0.8205"), {"sub": [0.821]}),
         ("below-half-lost", 0, 12, ("PASS", "limit=0.8205"), {"sub": [0.82]}),
         ("at-limit", 0, 12, ("PASS", "limit=0.75"), {"ratio": 0.5, "sub": [0.75]}),
         ("above-limit", 1, 12, ("FAIL",), {"ratio": 0.5, "sub": [0.750001]}),
