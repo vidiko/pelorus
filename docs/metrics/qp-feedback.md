@@ -138,7 +138,7 @@ prints `honored_fraction` as `0.0000  (no requested map supplied)`.
   than 128 characters are refused with the `invalid value` message and exit 1;
   see the shared parser in
   [`tools/pelorus_tool_common.c`](../../tools/pelorus_tool_common.c)
-  ([issue 583](https://github.com/VMAFx/pelorus/issues/583)).
+  ([issue 583](https://github.com/vidiko/pelorus/issues/583)).
 - **Frame cap:** the tool reads at most 4096 frame rows (`MAX_FRAMES` in
   `tools/pelorus_qp_report.c`). A longer CSV prints `pelorus_qp_report: warning:
   <csv> has more than 4096 frame rows; the report covers the first 4096` on

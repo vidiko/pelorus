@@ -133,7 +133,7 @@ not from `imageSize()`. On NVIDIA, `imageSize()` of an nv12 or nv24 plane view
 reports a padded width when the frame width is not a multiple of 64, and edge
 reads clamped to it took samples past the frame
 ([ADR-0202](../adr/0202-vulkan-plane-size-spec-constants.md),
-[#358](https://github.com/VMAFx/pelorus/issues/358)). A new shader that reads
+[#358](https://github.com/vidiko/pelorus/issues/358)). A new shader that reads
 its plane size uses `pel_plane_size()`.
 
 Interlaced frames (`AV_FRAME_FLAG_INTERLACED`): deband, denoise, mc, dehalo, aa

@@ -33,7 +33,7 @@ Verified on an RTX 4090 with a 10-bit HEVC input under the separate device setup
 (exit code 0, 120 frames, no `hwdownload`); 10-bit under the derived device was
 not measured. The NVENC hop derives Vulkan from CUDA (`vulkan=vk@cu`) and copies
 within VRAM ([the zero-copy pipeline](ffmpeg.md#nvenc-nvdec--vulkan-filters--nvenc),
-[#296](https://github.com/VMAFx/pelorus/issues/296), [ADR-0191](../adr/0191-nvenc-hop-derived-vulkan-device.md)).
+[#296](https://github.com/vidiko/pelorus/issues/296), [ADR-0191](../adr/0191-nvenc-hop-derived-vulkan-device.md)).
 
 The pixel-processing chain is codec-agnostic: swap `hevc_nvenc` for
 `av1_nvenc`, `hevc_qsv` / `av1_qsv`, or native `hevc_vulkan`. Encoder ROI

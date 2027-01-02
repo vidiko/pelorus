@@ -42,7 +42,7 @@ Prefer these (and the in-tree reference implementations) over recall.
   differences between RD-curves", VCEG-M33.
 - Grain scoring recipe: [grain-scoring.md](metrics/grain-scoring.md)
   (evaluating decoded synthesis vs reconstruction; VMAFx issue
-  [#2144](https://github.com/VMAFx/vmafx/issues/2144)).
+  [#2144](https://github.com/vidiko/vmafx/issues/2144)).
 
 ## Hardware encoders
 

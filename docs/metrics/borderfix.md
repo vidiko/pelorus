@@ -89,7 +89,7 @@ Verified on an RTX 4090 (exit code 0, 120 frames, no `hwdownload`, no CUDA hop).
 The same two passes also run behind NVDEC with NVENC when the Vulkan device is
 derived from the decoder's CUDA device (`vulkan=vk@cu`, 120 frames; see
 [the zero-copy pipeline](../usage/ffmpeg.md#nvenc-nvdec--vulkan-filters--nvenc),
-[#296](https://github.com/VMAFx/pelorus/issues/296) and
+[#296](https://github.com/vidiko/pelorus/issues/296) and
 [ADR-0191](../adr/0191-nvenc-hop-derived-vulkan-device.md)). With a separate
 Vulkan device they failed on that hop after 2 to 37 frames.
 

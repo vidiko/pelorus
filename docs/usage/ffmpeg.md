@@ -87,7 +87,7 @@ With
 separate devices (`-init_hw_device vulkan=vk:0,disable_multiplane=1`),
 `hwupload=derive_device=cuda` creates a second CUDA context with foreign
 semaphores, causing `cuWaitExternalSemaphoresAsync` to fail with
-`CUDA_ERROR_INVALID_VALUE` (exit 187; [#296](https://github.com/VMAFx/pelorus/issues/296), [ADR-0191](../adr/0191-nvenc-hop-derived-vulkan-device.md)).
+`CUDA_ERROR_INVALID_VALUE` (exit 187; [#296](https://github.com/vidiko/pelorus/issues/296), [ADR-0191](../adr/0191-nvenc-hop-derived-vulkan-device.md)).
 
 With the Vulkan device derived from `cu`, `hwupload=derive_device=cuda` returns
 `cu` itself, so both hops use one CUDA context; every measured chain passes (table
@@ -145,7 +145,7 @@ and `pelorus_mc_vulkan=meta=1,pelorus_denoise_vulkan=prev=3:mc=1` also ran 3000
 frames.
 
 Every output is HEVC Main 10, `yuv420p10le`
-([#310](https://github.com/VMAFx/pelorus/issues/310)). Not measured: software
+([#310](https://github.com/vidiko/pelorus/issues/310)). Not measured: software
 decode on the derived device, and 10-bit input behind NVDEC.
 
 Behind NVDEC on an RTX 4090 with a 120-frame 8-bit HEVC clip into `hevc_nvenc`
@@ -175,7 +175,7 @@ Behind NVDEC on the separate device, a single Pelorus writing filter (deband,
 aa, `mc` + deband) passed 3000 frames, but a single stock `gblur_vulkan` fails at
 frame 33, so the old one-writing-filter rule is not a safe guide. The defect is in
 stock FFmpeg (`libavutil/hwcontext_vulkan.c`) and reproduces with stock filters on
-unpatched `n9.0.2` and FFmpeg master `ebfc9497f7` ([#296](https://github.com/VMAFx/pelorus/issues/296), [ADR-0191](../adr/0191-nvenc-hop-derived-vulkan-device.md)).
+unpatched `n9.0.2` and FFmpeg master `ebfc9497f7` ([#296](https://github.com/vidiko/pelorus/issues/296), [ADR-0191](../adr/0191-nvenc-hop-derived-vulkan-device.md)).
 
 ## Full zero-copy: Vulkan decode → filters → Vulkan HW encode
 
@@ -1006,7 +1006,7 @@ LIBVA_DRIVER_NAME=iHD ffmpeg -init_hw_device vaapi=va:/dev/dri/renderD130 -init_
 ### QSV: the SEI space per picture
 
 The QSV runtime has a fixed amount of room for SEI in each picture
-([#286](https://github.com/VMAFx/pelorus/issues/286), [research 0286](../research/0286-qsv-udu-sei-budget.md)).
+([#286](https://github.com/vidiko/pelorus/issues/286), [research 0286](../research/0286-qsv-udu-sei-budget.md)).
 The room is per picture, not per payload: it is the sum of the SEI messages as handed to the runtime
 (type byte, size bytes and payload), and on `h264_qsv` it also counts the emulation prevention bytes.
 

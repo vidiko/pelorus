@@ -8,11 +8,11 @@ rules are in [tester kit stages](../usage/tester.md). The images that bundle
 the kit are described under [tester images](../usage/tester.md#tester-images):
 `generic` (CPU), `nvidia` and `intel` ([ADR-0180](../adr/0180-tester-vendor-images.md));
 AMD and arm64 are later children of
-[#108](https://github.com/VMAFx/pelorus/issues/108) (native arm64 lane in
-CI: [#170](https://github.com/VMAFx/pelorus/issues/170),
+[#108](https://github.com/vidiko/pelorus/issues/108) (native arm64 lane in
+CI: [#170](https://github.com/vidiko/pelorus/issues/170),
 [ADR-0203](../adr/0203-arm64-ci-lane.md)). `libpelorus_suite` and
 `registration` have built-in runners in tool 0.4.10
-([#302](https://github.com/VMAFx/pelorus/issues/302)).
+([#302](https://github.com/vidiko/pelorus/issues/302)).
 
 | Platform | What runs | What does not run | Notes |
 | --- | --- | --- | --- |
@@ -153,7 +153,7 @@ counts as `source`.
 
 ## 3. File it
 
-Open a [hardware report issue](https://github.com/VMAFx/pelorus/issues/new?template=hardware_report.yml)
+Open a [hardware report issue](https://github.com/vidiko/pelorus/issues/new?template=hardware_report.yml)
 and attach `report.json`, or open a pull request that adds it to
 [`docs/hardware-reports/`](../hardware-reports/index.md) as an intake record.
 The record format, the checks, the tool hash and the credit rule (an empty

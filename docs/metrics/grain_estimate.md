@@ -460,5 +460,5 @@ fraction: scale 5 moves the strength by 20% per step.
 ## Scoring
 
 For quality scoring of decoded synthesised grain vs the encoder's reconstruction,
-see [grain-scoring.md](grain-scoring.md) ([#82](https://github.com/VMAFx/pelorus/issues/82),
+see [grain-scoring.md](grain-scoring.md) ([#82](https://github.com/vidiko/pelorus/issues/82),
 [ADR-0207](../adr/0207-grain-scoring-decoded-output.md)).

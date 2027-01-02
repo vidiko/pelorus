@@ -5,9 +5,9 @@ Pelorus plans its work on the forge and keeps this page as the map. Work lives i
 issues, the order lives here, and the reasons live in
 [ADR-0172](adr/0172-roadmap-milestone-map.md).
 
-- **Milestones**: [all milestones](https://github.com/VMAFx/pelorus/milestones).
+- **Milestones**: [all milestones](https://github.com/vidiko/pelorus/milestones).
 - **Epics**: issues labelled
-  [`epic`](https://github.com/VMAFx/pelorus/issues?q=is%3Aissue+label%3Aepic).
+  [`epic`](https://github.com/vidiko/pelorus/issues?q=is%3Aissue+label%3Aepic).
   Each epic lists its children as native sub-issues. This page links the epic and
   states its child count on 2026-10-08; it does not copy the children.
 - **Labels**: `area:*` (subsystem), `priority:P0` to `P3`, `release-blocker`,
@@ -18,7 +18,7 @@ issues, the order lives here, and the reasons live in
   bodies refer to them.
 
 Pelorus is the pre-encode half of a pair. The sibling
-[VMAFx/vmafx](https://github.com/VMAFx/vmafx) is the quality oracle and
+[vidiko/vmafx](https://github.com/vidiko/vmafx) is the quality oracle and
 autotune control plane, and the two meet in the `PelorusSideData` interop ABI
 ([ADR-0103](adr/0103-interop-sidedata-abi.md)). Milestones that vmafx depends on
 say which vmafx milestone they serve.
@@ -37,22 +37,22 @@ say which vmafx milestone they serve.
 
 | Milestone | Theme | vmafx milestone | Epics |
 | --- | --- | --- | --- |
-| [0.3](https://github.com/VMAFx/pelorus/milestone/1) | Hardened release | none | [#92](https://github.com/VMAFx/pelorus/issues/92) |
-| [0.4](https://github.com/VMAFx/pelorus/milestone/2) | Telemetry schemas and tester kit | `1.0.0-rc.4` | [#93](https://github.com/VMAFx/pelorus/issues/93), [#108](https://github.com/VMAFx/pelorus/issues/108) |
-| [0.5](https://github.com/VMAFx/pelorus/milestone/3) | Zero-copy and live integration | 0.10.0 | [#193](https://github.com/VMAFx/pelorus/issues/193), [#195](https://github.com/VMAFx/pelorus/issues/195) |
-| [0.6](https://github.com/VMAFx/pelorus/milestone/4) | Conformance and encoder feedback | 0.4.0 | [#196](https://github.com/VMAFx/pelorus/issues/196) |
-| [0.7](https://github.com/VMAFx/pelorus/milestone/5) | Multi-backend compute | 0.2.0 (`libgpudispatch`) | [#176](https://github.com/VMAFx/pelorus/issues/176) |
-| [0.8](https://github.com/VMAFx/pelorus/milestone/6) | Codec and encoder breadth | codec adapters | [#177](https://github.com/VMAFx/pelorus/issues/177) |
-| [0.9](https://github.com/VMAFx/pelorus/milestone/7) | Stable contract | 1.0.0 | [#182](https://github.com/VMAFx/pelorus/issues/182), [#189](https://github.com/VMAFx/pelorus/issues/189), [#194](https://github.com/VMAFx/pelorus/issues/194) |
-| [0.10](https://github.com/VMAFx/pelorus/milestone/8) | Content-adaptive tuning | none | [#112](https://github.com/VMAFx/pelorus/issues/112) |
-| [0.11](https://github.com/VMAFx/pelorus/milestone/9) | Integrations and packaging | none | [#113](https://github.com/VMAFx/pelorus/issues/113) |
-| [0.12](https://github.com/VMAFx/pelorus/milestone/10) | Breaking changes | none | [#114](https://github.com/VMAFx/pelorus/issues/114) |
-| [0.13](https://github.com/VMAFx/pelorus/milestone/11) | Rust interop crate | 0.6.0 (Rust P2) | [#115](https://github.com/VMAFx/pelorus/issues/115) |
-| [0.14](https://github.com/VMAFx/pelorus/milestone/12) | Rust host runtime | 1.1.0 (Rust P4 and P5) | [#116](https://github.com/VMAFx/pelorus/issues/116) |
-| [0.15](https://github.com/VMAFx/pelorus/milestone/13) | Host C removed | 1.2.0 (host C and C++ removed) | [#118](https://github.com/VMAFx/pelorus/issues/118) |
+| [0.3](https://github.com/vidiko/pelorus/milestone/1) | Hardened release | none | [#92](https://github.com/vidiko/pelorus/issues/92) |
+| [0.4](https://github.com/vidiko/pelorus/milestone/2) | Telemetry schemas and tester kit | `1.0.0-rc.4` | [#93](https://github.com/vidiko/pelorus/issues/93), [#108](https://github.com/vidiko/pelorus/issues/108) |
+| [0.5](https://github.com/vidiko/pelorus/milestone/3) | Zero-copy and live integration | 0.10.0 | [#193](https://github.com/vidiko/pelorus/issues/193), [#195](https://github.com/vidiko/pelorus/issues/195) |
+| [0.6](https://github.com/vidiko/pelorus/milestone/4) | Conformance and encoder feedback | 0.4.0 | [#196](https://github.com/vidiko/pelorus/issues/196) |
+| [0.7](https://github.com/vidiko/pelorus/milestone/5) | Multi-backend compute | 0.2.0 (`libgpudispatch`) | [#176](https://github.com/vidiko/pelorus/issues/176) |
+| [0.8](https://github.com/vidiko/pelorus/milestone/6) | Codec and encoder breadth | codec adapters | [#177](https://github.com/vidiko/pelorus/issues/177) |
+| [0.9](https://github.com/vidiko/pelorus/milestone/7) | Stable contract | 1.0.0 | [#182](https://github.com/vidiko/pelorus/issues/182), [#189](https://github.com/vidiko/pelorus/issues/189), [#194](https://github.com/vidiko/pelorus/issues/194) |
+| [0.10](https://github.com/vidiko/pelorus/milestone/8) | Content-adaptive tuning | none | [#112](https://github.com/vidiko/pelorus/issues/112) |
+| [0.11](https://github.com/vidiko/pelorus/milestone/9) | Integrations and packaging | none | [#113](https://github.com/vidiko/pelorus/issues/113) |
+| [0.12](https://github.com/vidiko/pelorus/milestone/10) | Breaking changes | none | [#114](https://github.com/vidiko/pelorus/issues/114) |
+| [0.13](https://github.com/vidiko/pelorus/milestone/11) | Rust interop crate | 0.6.0 (Rust P2) | [#115](https://github.com/vidiko/pelorus/issues/115) |
+| [0.14](https://github.com/vidiko/pelorus/milestone/12) | Rust host runtime | 1.1.0 (Rust P4 and P5) | [#116](https://github.com/vidiko/pelorus/issues/116) |
+| [0.15](https://github.com/vidiko/pelorus/milestone/13) | Host C removed | 1.2.0 (host C and C++ removed) | [#118](https://github.com/vidiko/pelorus/issues/118) |
 
 Release candidates (`vX.Y.Z-rc.N`, from 0.4) are published as prereleases and
-are never `latest` ([#108](https://github.com/VMAFx/pelorus/issues/108)).
+are never `latest` ([#108](https://github.com/vidiko/pelorus/issues/108)).
 
 ## 0.3 Hardened release
 
@@ -69,7 +69,7 @@ Exit criteria:
 - Hooks and the Makefile run the engine pinned at `PRAETOR_REF`, not the one on
   `PATH`.
 
-Epic [#92](https://github.com/VMAFx/pelorus/issues/92), 8 children. ADRs:
+Epic [#92](https://github.com/vidiko/pelorus/issues/92), 8 children. ADRs:
 [0155](adr/0155-fgs-bsf-rdd5-profile.md),
 [0161](adr/0161-grain-estimate-rounding-and-h274-mapping.md),
 [0163](adr/0163-dehalo-gate-and-pull.md),
@@ -95,9 +95,9 @@ Exit criteria:
   and provenance.
 - v0.4.0 is released after the release candidate.
 
-Epics: [#93](https://github.com/VMAFx/pelorus/issues/93) telemetry and
+Epics: [#93](https://github.com/vidiko/pelorus/issues/93) telemetry and
 provenance schemas, 8 children;
-[#108](https://github.com/VMAFx/pelorus/issues/108) tester kit and release
+[#108](https://github.com/vidiko/pelorus/issues/108) tester kit and release
 candidates, 13 children. Design:
 [tester programme](research/0172-tester-programme.md).
 
@@ -111,13 +111,13 @@ Exit criteria:
 - A zero-copy chain test is green on NVIDIA and on Intel or AMD Linux.
 - No documented recipe uses `hwupload` or `hwdownload` except for software
   encoders.
-- LCEVC metadata ([#87](https://github.com/VMAFx/pelorus/issues/87)) lands.
+- LCEVC metadata ([#87](https://github.com/vidiko/pelorus/issues/87)) lands.
 - The tester Windows zip and arm64 image are published; the MoltenVK spike has
   a verdict.
 
-Epics: [#193](https://github.com/VMAFx/pelorus/issues/193) 100 percent
+Epics: [#193](https://github.com/vidiko/pelorus/issues/193) 100 percent
 zero-copy pipeline, 7 children;
-[#195](https://github.com/VMAFx/pelorus/issues/195) interchange and live
+[#195](https://github.com/vidiko/pelorus/issues/195) interchange and live
 integration, 12 children. Break list and hop matrix:
 [zero-copy audit](research/0172-zero-copy-audit.md).
 
@@ -128,25 +128,25 @@ report back what they did, and vmafx consumes it.
 
 Exit criteria:
 
-- The conformance harness ([#80](https://github.com/VMAFx/pelorus/issues/80))
+- The conformance harness ([#80](https://github.com/vidiko/pelorus/issues/80))
   reports the honoured fraction per encoder.
 - Quality-window stream, recon-frame handoff and bit-exact filter mode
-  ([#83](https://github.com/VMAFx/pelorus/issues/83),
-  [#84](https://github.com/VMAFx/pelorus/issues/84),
-  [#85](https://github.com/VMAFx/pelorus/issues/85)) land.
+  ([#83](https://github.com/vidiko/pelorus/issues/83),
+  [#84](https://github.com/vidiko/pelorus/issues/84),
+  [#85](https://github.com/vidiko/pelorus/issues/85)) land.
 - QP feedback readers exist for QSV, NVENC and Vulkan, and the exact-class
   parity gate runs.
 - vmafx reads the remaining interop sections (`QPREPORT`, `MOTION_CONF`,
   `DENOISE`, `FILMGRAIN`, `MOTION`).
 - Encoder adapters fill the ABI 1.4 sections that v0.4.0-rc.1 shipped: stats
   adapters for libx264, libx265 and libsvtav1
-  ([#263](https://github.com/VMAFx/pelorus/issues/263)), NVENC, QSV and Vulkan
-  Video adapters ([#264](https://github.com/VMAFx/pelorus/issues/264)), and
+  ([#263](https://github.com/vidiko/pelorus/issues/263)), NVENC, QSV and Vulkan
+  Video adapters ([#264](https://github.com/vidiko/pelorus/issues/264)), and
   encode-record option-string parsers
-  ([#265](https://github.com/VMAFx/pelorus/issues/265)). They moved here from
+  ([#265](https://github.com/vidiko/pelorus/issues/265)). They moved here from
   0.4 to follow the VMAFx 0.4.0 and 0.10.0 adapter work.
 
-Epic [#196](https://github.com/VMAFx/pelorus/issues/196), 18 children.
+Epic [#196](https://github.com/vidiko/pelorus/issues/196), 18 children.
 
 ## 0.7 Multi-backend compute
 
@@ -161,7 +161,7 @@ Exit criteria:
 - The tester images cover each backend.
 - Frames reach vmafx's matching backend without interop.
 
-Epic [#176](https://github.com/VMAFx/pelorus/issues/176), 10 children. Scope
+Epic [#176](https://github.com/vidiko/pelorus/issues/176), 10 children. Scope
 source: [vmafx scope gap](research/0172-vmafx-scope-gap.md).
 
 ## 0.8 Codec and encoder breadth
@@ -172,7 +172,7 @@ tunes.
 Exit criteria: VVC, VP9, H.264 grain, SVT-AV1 and hardware AV1 grain legs, AMF,
 VAAPI and VideoToolbox steering each ship with conformance numbers.
 
-Epic [#177](https://github.com/VMAFx/pelorus/issues/177), 10 children.
+Epic [#177](https://github.com/vidiko/pelorus/issues/177), 10 children.
 
 ## 0.9 Stable contract
 
@@ -185,16 +185,16 @@ complete. macOS is listed only if the 0.5 spike passes.
 
 Exit criteria:
 
-- The stable-contract ADR ([#152](https://github.com/VMAFx/pelorus/issues/152)) is Accepted and `soversion` is 1.
+- The stable-contract ADR ([#152](https://github.com/vidiko/pelorus/issues/152)) is Accepted and `soversion` is 1.
 - Every filter carries a proven or experimental label with its stance.
 - A CI job proves each supported platform.
 - Licence provenance, credits and notices are in every artifact, and the patent
-  review in [#194](https://github.com/VMAFx/pelorus/issues/194) has a decision recorded before any quality claim.
+  review in [#194](https://github.com/vidiko/pelorus/issues/194) has a decision recorded before any quality claim.
 
-Epics: [#182](https://github.com/VMAFx/pelorus/issues/182) frozen contract, 5
-children; [#189](https://github.com/VMAFx/pelorus/issues/189) platforms,
+Epics: [#182](https://github.com/vidiko/pelorus/issues/182) frozen contract, 5
+children; [#189](https://github.com/vidiko/pelorus/issues/189) platforms,
 distribution and docs, 6 children;
-[#194](https://github.com/VMAFx/pelorus/issues/194) licensing and notices, 4
+[#194](https://github.com/vidiko/pelorus/issues/194) licensing and notices, 4
 children (1 closed).
 
 ## After 0.9
@@ -204,12 +204,12 @@ created when a milestone becomes the next one.
 
 | Milestone | Outcome | Epic |
 | --- | --- | --- |
-| 0.10 Content-adaptive tuning | `tune=auto` router, luma mask, demosquito, fade compensation, denoise motion taps, learned pre-processor study, per-shot autotune with vmafx | [#112](https://github.com/VMAFx/pelorus/issues/112) |
-| 0.11 Integrations and packaging | GStreamer element, HandBrake recipe, VapourSynth and OBS feasibility, package channels, filter metrics export | [#113](https://github.com/VMAFx/pelorus/issues/113) |
-| 0.12 Breaking changes | ABI 2 consolidation, soversion 2, removal of deprecated options and names | [#114](https://github.com/VMAFx/pelorus/issues/114) |
-| 0.13 Rust interop crate | Dependency-free crate for the interop ABI with conformance vectors shared with the C fixture, so vmafx can drop the C mirror ([ADR-0197](adr/0197-vmafx-interop-mirror-host-c-exception.md)) | [#115](https://github.com/VMAFx/pelorus/issues/115) |
-| 0.14 Rust host runtime | Host dispatch on `libgpudispatch-rs` and libpelorus host code in Rust behind the C ABI; FFmpeg-tree files stay C | [#116](https://github.com/VMAFx/pelorus/issues/116) |
-| 0.15 Host C removed | Host C deleted outside a named FFmpeg-tree exception list | [#118](https://github.com/VMAFx/pelorus/issues/118) |
+| 0.10 Content-adaptive tuning | `tune=auto` router, luma mask, demosquito, fade compensation, denoise motion taps, learned pre-processor study, per-shot autotune with vmafx | [#112](https://github.com/vidiko/pelorus/issues/112) |
+| 0.11 Integrations and packaging | GStreamer element, HandBrake recipe, VapourSynth and OBS feasibility, package channels, filter metrics export | [#113](https://github.com/vidiko/pelorus/issues/113) |
+| 0.12 Breaking changes | ABI 2 consolidation, soversion 2, removal of deprecated options and names | [#114](https://github.com/vidiko/pelorus/issues/114) |
+| 0.13 Rust interop crate | Dependency-free crate for the interop ABI with conformance vectors shared with the C fixture, so vmafx can drop the C mirror ([ADR-0197](adr/0197-vmafx-interop-mirror-host-c-exception.md)) | [#115](https://github.com/vidiko/pelorus/issues/115) |
+| 0.14 Rust host runtime | Host dispatch on `libgpudispatch-rs` and libpelorus host code in Rust behind the C ABI; FFmpeg-tree files stay C | [#116](https://github.com/vidiko/pelorus/issues/116) |
+| 0.15 Host C removed | Host C deleted outside a named FFmpeg-tree exception list | [#118](https://github.com/vidiko/pelorus/issues/118) |
 
 0.13 to 0.15 follow vmafx's Rust phases; see
 [post-1.0 and Rust coupling](research/0172-post-1-0-rust-coupling.md).
@@ -221,10 +221,10 @@ improvement.
 
 | Bucket | Purpose | Epic |
 | --- | --- | --- |
-| [Proven filters](https://github.com/VMAFx/pelorus/milestone/14) | Measured BD-rate evidence, including negative results, on a public corpus with noisy-source references and the encoders' own temporal-filter baselines. No filter claims to beat an encoder before the method item lands. Method and claims ladder: [competitive audit](research/0172-competitive-audit.md) | [#123](https://github.com/VMAFx/pelorus/issues/123), 11 children |
-| [Code health and deduplication](https://github.com/VMAFx/pelorus/milestone/15) | Duplicate and dead code, oversized dependencies, unification candidates, HISS baseline, tidy findings, exceptions before expiry (the FFmpeg-tree tidy lane, [#94](https://github.com/VMAFx/pelorus/issues/94), covers all 15 FFmpeg-tree units, `vulkan-export-contract.c` included), Praetor and Renovate drift | [#126](https://github.com/VMAFx/pelorus/issues/126), 8 children |
-| [Upstream and rebases](https://github.com/VMAFx/pelorus/milestone/16) | FFmpeg rebases, upstream bug reports, upstream zero-copy interop work, patch submissions | [#129](https://github.com/VMAFx/pelorus/issues/129), 4 children |
-| [Research and upstream watch](https://github.com/VMAFx/pelorus/milestone/17) | Quarterly competitor, upstream and patent refresh; issues carry the `research-watch` label. Ideas wait here until a premise check passes and they move to a milestone | [#121](https://github.com/VMAFx/pelorus/issues/121), checklist |
+| [Proven filters](https://github.com/vidiko/pelorus/milestone/14) | Measured BD-rate evidence, including negative results, on a public corpus with noisy-source references and the encoders' own temporal-filter baselines. No filter claims to beat an encoder before the method item lands. Method and claims ladder: [competitive audit](research/0172-competitive-audit.md) | [#123](https://github.com/vidiko/pelorus/issues/123), 11 children |
+| [Code health and deduplication](https://github.com/vidiko/pelorus/milestone/15) | Duplicate and dead code, oversized dependencies, unification candidates, HISS baseline, tidy findings, exceptions before expiry (the FFmpeg-tree tidy lane, [#94](https://github.com/vidiko/pelorus/issues/94), covers all 15 FFmpeg-tree units, `vulkan-export-contract.c` included), Praetor and Renovate drift | [#126](https://github.com/vidiko/pelorus/issues/126), 8 children |
+| [Upstream and rebases](https://github.com/vidiko/pelorus/milestone/16) | FFmpeg rebases, upstream bug reports, upstream zero-copy interop work, patch submissions | [#129](https://github.com/vidiko/pelorus/issues/129), 4 children |
+| [Research and upstream watch](https://github.com/vidiko/pelorus/milestone/17) | Quarterly competitor, upstream and patent refresh; issues carry the `research-watch` label. Ideas wait here until a premise check passes and they move to a milestone | [#121](https://github.com/vidiko/pelorus/issues/121), checklist |
 
 ## How to propose a change
 

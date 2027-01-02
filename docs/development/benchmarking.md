@@ -86,7 +86,7 @@ noise into a real clip; both give a clean monotonic grain response.
 
 Each proof item names the content class it needs; `scripts/bench/corpus.categories`
 maps every class to the pinned sets that cover it ([ADR-0228](../adr/0228-bench-corpus-categories.md),
-[#135](https://github.com/VMAFx/pelorus/issues/135)). Every set is downloaded by the person
+[#135](https://github.com/vidiko/pelorus/issues/135)). Every set is downloaded by the person
 who runs the bench and checked against its sha256; the extracted YUV stays local and is
 never redistributed. The licence column quotes the copyright file next to each download,
 read on 2026-10-19 unless the row says otherwise.

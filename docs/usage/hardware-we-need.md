@@ -26,7 +26,7 @@ and is welcome too.
 ## What to do
 
 1. Run the kit and keep `report.json`: [tester kit](../development/tester.md).
-2. Open a [hardware report issue](https://github.com/VMAFx/pelorus/issues/new?template=hardware_report.yml)
+2. Open a [hardware report issue](https://github.com/vidiko/pelorus/issues/new?template=hardware_report.yml)
    and attach the file. Say which package and machine you used. A report with
    verdict `fail` is welcome.
 3. Optional: give a name or GitHub handle to be credited. Leave it empty to be

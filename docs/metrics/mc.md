@@ -357,7 +357,7 @@ hence `-extra_hw_frames 5` ([frames the filters keep](../usage/ffmpeg.md#frames-
 
 NVENC zero-copy path (NVDEC → Vulkan → NVENC): with the derived Vulkan device
 (`vulkan=vk@cu`), `mc` with denoise passes all 120 frames without CUDA errors
-([#296](https://github.com/VMAFx/pelorus/issues/296), [ADR-0191](../adr/0191-nvenc-hop-derived-vulkan-device.md); see [NVENC](../usage/ffmpeg.md#nvenc-nvdec--vulkan-filters--nvenc)):
+([#296](https://github.com/vidiko/pelorus/issues/296), [ADR-0191](../adr/0191-nvenc-hop-derived-vulkan-device.md); see [NVENC](../usage/ffmpeg.md#nvenc-nvdec--vulkan-filters--nvenc)):
 
 ```bash
 # Verified on an RTX 4090, exit code 0, NVDEC, 120 frames.

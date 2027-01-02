@@ -15,7 +15,7 @@ passes on an RTX 4090 and the Intel kit on an Arc A380 (`xe` kernel driver, no H
 through `intel-media-va-driver-non-free`
 ([research 0229](../research/0229-tester-vendor-images.md)). The hosted
 build, push, signature and attestations ran end to end for `v0.4.0-rc.3`
-([run 38149990882](https://github.com/VMAFx/pelorus/actions/runs/38149990882),
+([run 38149990882](https://github.com/vidiko/pelorus/actions/runs/38149990882),
 commit `7cae980e`): the three kit images and their `-source` images pass the
 checks under [Verify an image](#verify-an-image).
 
@@ -72,7 +72,7 @@ docker build -f tools/tester/Containerfile --target final-nvidia \
 
 ## arm64
 
-The `generic` kit image is built natively on `ubuntu-26.04-arm` on every qualifying pull request and on the nightly schedule ([ADR-0208](../adr/0208-arm64-tester-image.md), issue [#170](https://github.com/VMAFx/pelorus/issues/170)). It pushes nothing.
+The `generic` kit image is built natively on `ubuntu-26.04-arm` on every qualifying pull request and on the nightly schedule ([ADR-0208](../adr/0208-arm64-tester-image.md), issue [#170](https://github.com/vidiko/pelorus/issues/170)). It pushes nothing.
 
 Two receipts verify the execution:
 

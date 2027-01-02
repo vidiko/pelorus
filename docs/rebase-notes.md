@@ -335,7 +335,7 @@ Compare depths with `ffmpeg-patches/test/mc-readback-ab.py` and run the `mc_fall
 
 - **Base**: the stack no longer applies to stock `n9.0.2`. It applies to
   `n9.0.2` plus the shared FFmpeg fix series
-  [VMAFx/ffmpeg-patches](https://github.com/VMAFx/ffmpeg-patches)
+  [vidiko/ffmpeg-patches](https://github.com/vidiko/ffmpeg-patches)
   `v0.1.0-rc.1` (four patches), pinned in `build-config.env` (`FFMPEG_SERIES_*`)
   and fetched and verified by `scripts/fetch-ffmpeg-series.sh`. `generate.sh`
   applies the series and formats the range above its tip.

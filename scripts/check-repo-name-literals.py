@@ -10,6 +10,9 @@ in workflows, where github.repository names the running repository. A
 `github.repository == 'vidiko/pelorus'` gate stays allowed: it keeps a job
 upstream-only on purpose. The same gate on the old owner never runs, so it fails.
 
+The issue chooser and contributor instructions may link upstream, but must
+not direct contributors to the former organization.
+
 Usage:
     python3 -I scripts/check-repo-name-literals.py
     python3 -I scripts/check-repo-name-literals.py [path ...]
@@ -42,6 +45,10 @@ FORBIDDEN_LITERALS = (
     "ghcr.io/vidiko/pelorus",
 )
 
+ROUTING_FILES = {"AGENTS.md", ".github/ISSUE_TEMPLATE/config.yml"}
+OLD_ROUTE = re.compile(
+    r"(?<![\w.-])vmafx/(?:pelorus|vmafx|ffmpeg-patches)(?![\w-])", re.IGNORECASE
+)
 WORKFLOW_PREFIX = ".github/workflows/"
 BARE_REPO = re.compile(r"(?<![\w./-])(?:vmafx|vidiko)/pelorus(?!\w)", re.IGNORECASE)
 UPSTREAM_GATE = "github.repository == 'vidiko/pelorus'"
@@ -115,6 +122,19 @@ def check_file_content(path: pathlib.Path, rel_path: str) -> list[str]:
     return violations
 
 
+def check_routing(path: pathlib.Path, rel: str) -> list[str]:
+    """Check contributor destinations independently of upstream literal exemptions."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as exc:
+        return [f"{rel}: could not read: {exc}"]
+    return [
+        f"{rel}:{number}: obsolete repository owner in {match.group()}"
+        for number, line in enumerate(lines, start=1)
+        if (match := OLD_ROUTE.search(line))
+    ]
+
+
 def check_paths(
     paths: list[pathlib.Path],
     repo_root: pathlib.Path,
@@ -131,6 +151,8 @@ def check_paths(
         except ValueError:
             rel = path.as_posix()
 
+        if rel in ROUTING_FILES:
+            violations.extend(check_routing(path, rel))
         if rel.startswith("docs/") or rel.endswith(".md"):
             continue
 
@@ -167,6 +189,37 @@ def check_paths(
 _SELF_CASES: tuple[
     tuple[str, dict[str, str], dict[str, str], bool, str | None], ...
 ] = (
+    (
+        "old contact despite allow-list",
+        {".github/ISSUE_TEMPLATE/config.yml": "url: https://github.com/VMAFx/vmafx"},
+        {".github/ISSUE_TEMPLATE/config.yml": "upstream links"},
+        False,
+        "config.yml:1: obsolete repository owner",
+    ),
+    (
+        "old contributor command",
+        {"AGENTS.md": "gh repo set-default vmafx/pelorus"},
+        {},
+        False,
+        "AGENTS.md:1: obsolete repository owner",
+    ),
+    (
+        "old shared patches",
+        {"AGENTS.md": "Generic fix -> VMAFx/ffmpeg-patches."},
+        {},
+        False,
+        "AGENTS.md:1: obsolete repository owner",
+    ),
+    (
+        "current routes and unrelated names",
+        {
+            "AGENTS.md": "vidiko/vmafx vidiko/pelorus vidiko/ffmpeg-patches vmafx/pelorus-dev",
+            ".github/ISSUE_TEMPLATE/config.yml": "url: https://github.com/vidiko/pelorus",
+        },
+        {".github/ISSUE_TEMPLATE/config.yml": "upstream links"},
+        True,
+        None,
+    ),
     (
         "workflow literal",
         {

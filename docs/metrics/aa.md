@@ -73,7 +73,7 @@ ffmpeg -init_hw_device cuda=cu:0 -init_hw_device vulkan=vk@cu -filter_hw_device 
 
 Verified on an RTX 4090 (exit code 0, 120 frames, no `hwdownload` in the graph).
 The NVENC hop derives Vulkan from CUDA (`vulkan=vk@cu`) and copies within VRAM; see
-[the zero-copy pipeline](../usage/ffmpeg.md#nvenc-nvdec--vulkan-filters--nvenc) ([#296](https://github.com/VMAFx/pelorus/issues/296), [ADR-0191](../adr/0191-nvenc-hop-derived-vulkan-device.md)).
+[the zero-copy pipeline](../usage/ffmpeg.md#nvenc-nvdec--vulkan-filters--nvenc) ([#296](https://github.com/vidiko/pelorus/issues/296), [ADR-0191](../adr/0191-nvenc-hop-derived-vulkan-device.md)).
 
 Output: a de-aliased (and optionally line-darkened) video stream. The filter
 adds **no side data** — it is a pure pixel transform, so it does not link

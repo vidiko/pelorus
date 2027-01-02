@@ -377,7 +377,7 @@ bsize=8/32; the command validates rounded JSON lines and fails if none are emitt
 
 Pelorus's 23 patches do not apply to stock FFmpeg. They apply on top of the
 shared FFmpeg fix series, a separate release of
-[VMAFx/ffmpeg-patches](https://github.com/VMAFx/ffmpeg-patches) that holds the
+[vidiko/ffmpeg-patches](https://github.com/vidiko/ffmpeg-patches) that holds the
 FFmpeg fixes every VMAFx project needs
 ([ADR-0185](../adr/0185-shared-ffmpeg-fix-series.md)). You do not download it
 by hand: `generate.sh`, `test/build-and-run.sh` and
@@ -942,7 +942,7 @@ direct commands too (`sh .config/lefthook/engine.sh audit`): a `praetorctl` on
 hooks always run the pin. The override is not version-checked and prints
 nothing. Agent hooks (`.claude/settings.json`) still call `praetorctl` by name from
 `PATH`. The PATH coupling is reported upstream as
-[cordanaLLM/praetor#906](https://github.com/cordanaLLM/praetor/issues/906).
+[tekmora/praetor#906](https://github.com/tekmora/praetor/issues/906).
 The documentation targets need Node.js 22.12 or newer; the gate installs its own
 locked `markdownlint-cli2` 0.23.2 dependency tree into a temporary directory.
 
@@ -961,7 +961,7 @@ The baseline accepts <!-- gen:baseline-count -->0<!-- /gen:baseline-count --> ex
 `scripts/docs/render-counts.py` renders that number from
 `.standards-baseline.json`. It is a non-regression ceiling, not a claim of zero debt or whole-tree
 source coverage. Fingerprints are keyed by file and line
-([Praetor issue 29](https://github.com/cordanaLLM/praetor/issues/29)), so
+([Praetor issue 29](https://github.com/tekmora/praetor/issues/29)), so
 moving a legacy function can surface it as new.
 
 The local target and the hosted job apply that ceiling differently:
@@ -1725,7 +1725,7 @@ name (`CARGO_VERSION`, `MIN_GO_VERSION`), and with `GO_VERSION=1.27.4` pinned,
 `GO_VERSION=1.27.40` is another pin and passes, as does
 `FFMPEG_SERIES_TAG=v1.2.3-rc.1` against `v1.2.3`. A self-test fixture holding
 that literal stops matching on the next bump and turns the bump PR red for the
-wrong reason ([#609](https://github.com/VMAFx/pelorus/pull/609)). Fixtures that
+wrong reason ([#609](https://github.com/vidiko/pelorus/pull/609)). Fixtures that
 edit `build-config.env` read the pin from it (`go_pin_literal()` in
 `scripts/check-build-config.py` returns the Go line); fixtures on a synthetic
 pin map keep key and value as separate strings so the synthetic value never
