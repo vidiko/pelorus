@@ -384,10 +384,10 @@ def paired_case(
 ) -> tuple[int, str]:
     """Compare exit code, output fragments and arm call count with the spec."""
     code, output, errors, calls = main_run(runner, record, folder, spec)
-    text = output + errors
-    found = all(fragment in text for fragment in spec["text"])
+    stream = errors if spec.get("error") else output
+    found = all(fragment in stream for fragment in spec["text"])
     good = code == spec["rc"] and found and len(calls) == spec["calls"]
-    return expect(good, f"rc={code} calls={len(calls)} {text!r}")
+    return expect(good, f"rc={code} calls={len(calls)} {output!r} {errors!r}")
 
 
 def paired_order_case(
@@ -431,8 +431,8 @@ def paired_specs(record: dict) -> list[tuple[str, dict]]:
     same = "same build as FFMPEG_BIN"
     spread = [0.2, 0.2, 0.5, 0.8, 1.1, 1.4]
     rows = (
-        ("same-path", 1, 0, (same,), {"tree": "shipped"}),
-        ("identical-content", 1, 0, (same,), {"tree": "identical"}),
+        ("same-path", 1, 0, (same,), {"tree": "shipped", "error": True}),
+        ("identical-content", 1, 0, (same,), {"tree": "identical", "error": True}),
         ("planted-loss", 1, 12, ("FAIL", "R=1,"), {"sub": [1.0]}),
         ("half-gain-lost", 1, 12, ("FAIL", "limit=0.8205"), {"sub": [0.821]}),
         ("below-half-lost", 0, 12, ("PASS", "limit=0.8205"), {"sub": [0.82]}),
@@ -450,15 +450,27 @@ def paired_specs(record: dict) -> list[tuple[str, dict]]:
             {"tree": "unset", "names": unguarded},
         ),
         ("driver-mismatch", 0, 12, ("NOTE:", "driver new", "PASS"), {"driver": "new"}),
-        ("record-unseparated", 1, 12, ("no gain on",), {"make": True, "sub": spread}),
+        (
+            "record-unseparated",
+            1,
+            12,
+            ("no gain on",),
+            {"make": True, "sub": spread, "error": True},
+        ),
         (
             "record-rounds-to-one",
             1,
             12,
             ("no gain on",),
-            {"make": True, "sub": [0.9996]},
+            {"make": True, "sub": [0.9996], "error": True},
         ),
-        ("record-same-build", 1, 0, (same,), {"make": True, "tree": "identical"}),
+        (
+            "record-same-build",
+            1,
+            0,
+            (same,),
+            {"make": True, "tree": "identical", "error": True},
+        ),
     )
     return [
         (name, dict(spec, rc=rc, calls=calls, text=text))

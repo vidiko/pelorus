@@ -333,7 +333,7 @@ def judge(samples: dict, entry: dict) -> tuple[int, str]:
         return 0, f"PASS: {detail}"
     message = (
         f"FAIL: {detail}; record driver={entry['driver']}, "
-        f"date={entry['measured']}; ADR-0264: block_sad lost at least half of "
+        f"date={entry['measured']}; ADR-0264: block_sad lost more than half of "
         "its recorded subgroup gain"
     )
     return 1, message

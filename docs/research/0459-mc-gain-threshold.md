@@ -96,7 +96,7 @@ Check mode owns one monotonic `RUN_BUDGET_S = 540` deadline for driver metadata,
 
 ### Method
 
-The shipped build and a barrier-tree build of the same stack are timed in the same rounds. Each guarded device runs one discarded warm-up per binary, then 15 rounds (bounded to 5–50). A round runs `pelorus_mc_vulkan=bsize=8` once with each binary, in alternating order, on 64 frames of `testsrc2=size=1280x720:rate=30`. The statistic is the median over the rounds of `rtime(subgroup) / rtime(tree)`, with `se = 1.2533 × 1.4826 × MAD / sqrt(n)` of the per-round ratios. A device passes at or below `(1 + ratio) / 2`.
+The shipped build and a barrier-tree build of the same stack are timed in the same rounds. Each guarded device runs one discarded warm-up per binary, then 15 rounds (bounded to 5–50). A round runs `pelorus_mc_vulkan=bsize=8:async_depth=1` once with each binary, in alternating order, on 64 frames of `testsrc2=size=1280x720:rate=30`. The statistic is the median over the rounds of `rtime(subgroup) / rtime(tree)`, with `se = 1.2533 × 1.4826 × MAD / sqrt(n)` of the per-round ratios. A device passes at or below `(1 + ratio) / 2`.
 
 ### Measurements
 

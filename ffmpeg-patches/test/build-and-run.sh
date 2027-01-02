@@ -346,10 +346,12 @@ configure_ffmpeg() (
         echo "enabling libdav1d $(pkg-config --modversion dav1d)"
         configure_extra+=(--enable-libdav1d)
     fi
-    # GNU ld stamps the link time into a PE image; a zero stamp keeps a relink
+    # GNU ld stamps the link time into a PE image, and a plain GNU strip stamps
+    # its own run time. A zero link stamp that strip -p keeps makes a relink
     # byte-identical, which the mc gain tree build requires (ADR-0264).
     if (( IS_WINDOWS )); then
         configure_extra+=('--extra-ldflags=-Wl,--no-insert-timestamp')
+        configure_extra+=('--strip=strip -p')
     fi
     exec ./configure \
         --prefix="$FFMPEG_PREFIX" \

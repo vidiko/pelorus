@@ -75,7 +75,7 @@ def canned_cases(runner: ModuleType, record: dict) -> list[tuple]:
     entry = dict(record["devices"][0], ratio=0.5)
     decisions = (
         ("pass", 0.5, 0, "PASS"),
-        ("fail", 1.0, 1, "block_sad lost at least half"),
+        ("fail", 1.0, 1, "block_sad lost more than half"),
         ("boundary", 0.75, 0, "PASS"),
         ("boundary-epsilon", 0.75 + 1e-9, 1, "FAIL"),
         ("stale-range-pass", 0.01, 0, "PASS"),

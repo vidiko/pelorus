@@ -858,7 +858,7 @@ and requires `OpGroupNonUniformFAdd` in the compiled SPIR-V. The wall-time check
 runs `bsize=8` with the shipped build and with a barrier-tree build in each
 round, and takes the median of the per-round subgroup / tree ratios. A device
 passes at or below `(1 + ratio) / 2`, where `ratio` is its recorded value, so
-losing half of the recorded gain fails. A driver that differs from the record is
+losing more than half of the recorded gain fails. A driver that differs from the record is
 noted and measured. The Meson `mc-gain` test runs serially to protect GPU wall
 times (`meson.build`).
 Arc A380 (ANV) inverts the gain and remains unguarded
